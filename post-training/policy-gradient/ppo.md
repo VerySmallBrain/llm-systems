@@ -313,6 +313,8 @@ $$
 \hat A_t^{(n)}=G_t^{(n)}-V_{\phi_{\mathrm{old}}}(S_t).
 $$
 
+That chapter set $\gamma=1$. With a general discount, each step into the future is multiplied by $\gamma$, so the residual $l$ steps ahead enters GAE with weight $(\gamma\lambda)^l$ instead of $\lambda^l$; setting $\gamma=1$ recovers the earlier formulas.
+
 The n-step return provides a bootstrapped regression target for the critic.
 
 **Construction of the GAE-based value target**
