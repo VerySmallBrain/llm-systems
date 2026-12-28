@@ -8,6 +8,106 @@
 - An estimator with the right mean for every prefix and token also gives zero mean per prefix and the right gradient.
 :::
 
+## Conceptual progression
+
+::::::{container} sketch-chart
+:::::{container} row
+::::{container} box
+**Return-to-go as credit**
+
+$\nabla_\theta J=\mathbb E_\pi\left[\sum_t G_tu_t\right]$
+
+Valid, but it judges a token by one sampled continuation
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Subtract a baseline**
+
+$\mathbb E_\pi[V^\pi(S_t)u_t\mid S_t]=0$
+
+The prefix is fixed, so the baseline cancels
+::::
+::::{container} box
+**Average the continuations**
+
+$\mathbb E_\pi[G_t\mid S_t,A_t]=Q^\pi$
+
+The token is fixed, so its score is too
+::::
+:::::
+:::::{container} row
+::::{container} box
+**The true advantage**
+
+$A^\pi=Q^\pi-V^\pi$
+
+$\nabla_\theta J=\mathbb E_\pi\left[\sum_t A^\pi u_t\right]$
+
+Same gradient, new credit
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Fix the prefix and token**
+
+$\mathbb E_\pi[A^\pi\mid S_t,A_t]=A^\pi$
+
+The target for any estimator
+::::
+::::{container} box
+**Fix only the prefix**
+
+$\mathbb E_\pi[A^\pi\mid S_t]=0$
+
+Better and worse tokens balance out
+::::
+:::::
+:::::{container} row
+::::{container} box
+**The learning signal**
+
+$\mathbb E_\pi[A^\pi u_t\mid S_t]=\sum_a Q^\pi\,\nabla_\theta\pi_\theta$
+
+Zero-mean credit can still give a nonzero gradient
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Replace the advantage with an estimate**
+
+$\mathbb E_\pi[\widehat A_t\mid S_t,A_t]=A^\pi$
+
+Assume it is right on average for every prefix and token
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Zero mean follows**
+
+$\mathbb E_\pi[\widehat A_t\mid S_t]=0$
+
+Not enough alone: $\widehat A_t=0$ teaches nothing
+::::
+::::{container} box
+**Unbiased gradient follows**
+
+$\mathbb E_\pi\left[\sum_t\widehat A_tu_t\right]=\nabla_\theta J$
+
+Also holds for $A^\pi+c(S_t)$, which is biased
+::::
+:::::
+:::::{container} row
+::::{container} box plain
+**Next: how do we estimate it from rollouts?**
+
+$A^\pi\longrightarrow\widehat A_t$
+
+{doc}`Advantage estimation <estimation>`
+::::
+:::::
+::::::
+
 ## 0 Preliminaries
 
 In {doc}`Policy gradient derivation <derivation>`, a token’s **credit** $\Psi_t$ is the weight multiplying its policy score in [(18)](#eq-18). We showed that the return-to-go $G_t$ is valid credit. Here we show that weighting the score by the change in **expected** return from choosing that token preserves the same policy gradient.

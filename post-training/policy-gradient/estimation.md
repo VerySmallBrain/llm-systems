@@ -8,6 +8,110 @@
 - In GAE, $\lambda$ moves between one-step TD ($\lambda=0$) and Monte Carlo ($\lambda=1$).
 :::
 
+## Conceptual progression
+
+::::::{container} sketch-chart
+:::::{container} row
+::::{container} box
+**The target**
+
+$A^\pi=Q^\pi-V^\pi$
+
+Both terms are averages we cannot compute exactly
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Learned critic**
+
+$V_\phi=V^\pi+\epsilon$
+
+Predicts the state value, with error $\epsilon$
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Monte Carlo**
+
+$\widehat A_t^{\mathrm{MC}}=G_t-V_\phi(S_t)$
+
+Bias: $-\epsilon(S_t)$
+
+Same shift for every token, so the gradient stays unbiased
+::::
+::::{container} box
+**One-step TD**
+
+$\delta_t=r_t+V_\phi(S_{t+1})-V_\phi(S_t)$
+
+Bias: $\mathbb E_\pi[\epsilon(S_{t+1})\mid S_t,A_t]-\epsilon(S_t)$
+
+The next error can depend on the token, so the gradient can be biased
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Generalised advantage estimation**
+
+$\widehat A_t^{\mathrm{GAE}}=\sum_{k\ge t}\lambda^{k-t}\delta_k$
+
+$\lambda=0$ is one-step TD, $\lambda=1$ is Monte Carlo
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Which critic errors remain?**
+
+$\widehat A_t^{\mathrm{GAE}}=\widehat A_t^{\mathrm{GAE},\pi}-\epsilon(S_t)+F_t^\lambda$
+
+The current error cancels in the gradient; future errors $F_t^\lambda$ may not
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Gradient bias**
+
+$\Delta_\lambda=\mathbb E_\pi\left[\sum_t F_t^\lambda u_t\right]$
+
+Zero at $\lambda=1$ or with exact values
+::::
+::::{container} box
+**Sampling variance**
+
+$\sum_k\lambda^{2(k-t)}\operatorname{Var}_\pi(\delta_k^\pi)$
+
+For one token's credit with exact values: never falls as $\lambda$ grows
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Is the update still useful?**
+
+$g^\top(g+\Delta_\lambda)>0$
+
+The expected step must still point uphill
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Actor loss**
+
+$\mathcal L_{\mathrm{actor}}=-\frac1B\sum_{i,t}\operatorname{stopgrad}(\widehat A_{i,t})\,\ell_{i,t}$
+
+Treat each estimate as a fixed weight
+::::
+:::::
+:::::{container} row
+::::{container} box plain
+**Next: can one batch support several updates?**
+
+$\pi_{\mathrm{old}}\longrightarrow\pi_\theta$
+
+{doc}`Proximal policy optimisation (PPO) <ppo>`
+::::
+:::::
+::::::
+
 Equation [(21)](#eq-21) in {doc}`Properties of the true advantage <advantage>` gives the exact credit $A^\pi(S_t,A_t)$. We now estimate it from rollouts sampled under $\pi=\pi_\theta$.
 
 ## Four properties of an advantage estimator

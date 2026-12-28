@@ -8,6 +8,126 @@
 - For RLHF, the reward model's score and a KL penalty become token-level rewards.
 :::
 
+## Conceptual progression
+
+::::::{container} sketch-chart
+:::::{container} row
+::::{container} box
+**Every update needs new rollouts**
+
+$\nabla_\theta J=\sum_t\mathbb E_{\pi_\theta}[A^{\pi_\theta}\nabla_\theta\log\pi_\theta]$
+
+The samples must come from the current policy
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Importance-weighted surrogate**
+
+$\rho_t=\pi_\theta/\pi_{\mathrm{old}}$
+
+$L^{\mathrm{IS}}=\mathbb E_{\pi_{\mathrm{old}}}\left[\sum_t\rho_t\hat A_t\right]$
+
+Reuse old samples by reweighting each action
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Gradients match at the start**
+
+$\nabla_\theta L^{\mathrm{IS}}(\theta_{\mathrm{old}})=\nabla_\theta J(\theta_{\mathrm{old}})$
+
+With exact advantages
+::::
+::::{container} box
+**Objectives match nearby**
+
+$J(\theta)-J(\theta_{\mathrm{old}})\approx L^{\mathrm{IS}}(\theta)$
+
+While the state distributions stay similar
+::::
+:::::
+:::::{container} row
+::::{container} box
+**What breaks after an update?**
+
+$\displaystyle\frac{p_\theta(S_t,a_t)}{p_{\mathrm{old}}(S_t,a_t)}=\underbrace{\prod_{u<t}\rho_u}_{\text{omitted}}\;\underbrace{\rho_t}_{\text{kept}}$
+
+The surrogate ignores how the prefix probability changed
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Clipped surrogate**
+
+$L^{\mathrm{CLIP}}=\mathbb E_{\pi_{\mathrm{old}}}\left[\sum_t\min(\rho_t\hat A_t,\operatorname{clip}(\rho_t)\hat A_t)\right]$
+
+No reward for pushing a ratio further than the clipping range
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Critic target**
+
+$\hat V_t^{\mathrm{target}}=\hat A_t+V_{\phi_{\mathrm{old}}}(S_t)$
+
+Reuses the advantage estimate
+::::
+::::{container} box
+**Actor–critic loss**
+
+$\mathcal L=-L^{\mathrm{CLIP}}+c_vL^V$
+
+Trains the policy and the critic together
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Token-level rewards for RLHF**
+
+$r_t^{\mathrm{KL}}=-\beta\log(\pi_{\mathrm{old}}/\pi_{\mathrm{ref}})$
+
+$\sum_t r_t=R_\psi(x,y)+\sum_t r_t^{\mathrm{KL}}$
+
+Every token gets a KL reward; the last one also gets the reward model's score
+::::
+:::::
+:::::{container} row
+::::{container} box
+**The reward now depends on the policy**
+
+$\mathbb E_{p_\theta}[\nabla_\theta R_\theta(x,y)]=0$
+
+The extra gradient term vanishes on average
+::::
+:::::
+:::::{container} row
+::::{container} box
+**At the rollout policy**
+
+$\nabla_\theta L^{\mathrm{CLIP}}_{\mathrm{RLHF}}=\nabla_\theta J_{\mathrm{RLHF}}$
+
+The gradients still match
+::::
+::::{container} box
+**After an update**
+
+$J_{\mathrm{RLHF}}=\tilde J_{\mathrm{RLHF}}-\beta\,\mathbb E_x[D_{\mathrm{KL}}(p_\theta\Vert p_{\mathrm{old}})]$
+
+Fixed rewards leave out this KL term
+::::
+:::::
+:::::{container} row
+::::{container} box plain
+**Putting it together**
+
+Outer loop: sample with $\pi_{\mathrm{old}}$, then fix $r_t$, $\hat A_t$ and $\hat V_t^{\mathrm{target}}$
+
+Inner loop: update $\theta$ and $\phi$ several times on that batch
+::::
+:::::
+::::::
+
 ## 0. Computational motivation
 
 As in the previous chapters, $T$ denotes the final action index: actions run from $a_0$ to $a_T$, and $S_{T+1}$ is the terminal state.

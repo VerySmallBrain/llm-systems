@@ -39,9 +39,18 @@ document.addEventListener("DOMContentLoaded", () => {
           line(a, top, a, bar); line(b, top, b, bar); line(a, bar, b, bar);
           top = bar;
         }
-        line(mid, top, mid, end);
-        line(mid - 6, end - 8, mid, end);
-        line(mid + 6, end - 8, mid, end);
+        const arrow = (x, from) => {
+          line(x, from, x, end);
+          line(x - 6, end - 8, x, end);
+          line(x + 6, end - 8, x, end);
+        };
+        const next = rows[i + 1];
+        // One box leading to two side by side splits into two arrows
+        if (row.length === 1 && next.length > 1 && next[0].y === next[1].y) {
+          const a = next[0].x + next[0].w / 2, b = next[1].x + next[1].w / 2, bar = top + 10;
+          line(mid, top, mid, bar); line(a, bar, b, bar);
+          arrow(a, bar); arrow(b, bar);
+        } else arrow(mid, top);
       });
     };
     new ResizeObserver(draw).observe(chart);
