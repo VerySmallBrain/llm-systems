@@ -51,8 +51,9 @@ html[data-theme="dark"] {
 /* Tables */
 .bd-article table.table { font-size: 14px; border-collapse: collapse; }
 .bd-article table.table > thead > tr > th, .bd-article table.table > tbody > tr > td { border: 1px solid var(--pst-color-border); padding: 7px 9px; background: none; color: var(--pst-color-text-base); }
-.bd-article table.table > thead > tr > th { background: var(--pst-color-surface); font-weight: 500; border-bottom: 1px solid var(--pst-color-border); }
-.bd-article table.table > thead { border-bottom: 0; }
+.bd-article table.table > thead > tr > th { background: var(--pst-color-surface); font-weight: 500; border-bottom: 1px solid var(--pst-color-border) !important; }
+.bd-article table.table > thead > tr, .bd-article table.table > tbody { border-top: 0 !important; border-bottom: 0 !important; }
+.bd-article table.table > thead { border-bottom: 0 !important; }
 .bd-article table.table > tbody > tr, .bd-article table.table > tbody > tr > td { background: none !important; --bs-table-accent-bg: transparent; box-shadow: none; }
 .bd-article table.table > :not(:first-child) { border-top: 0; }
 .bd-article table.table p { margin: 0; line-height: 21px; }
