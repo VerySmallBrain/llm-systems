@@ -1,0 +1,47 @@
+// Colours Python code the way VS Code does (Light+ and Dark+ themes, via Shiki).
+// Rebuild: npm i shiki esbuild && npx esbuild source.js --bundle --minify --format=iife --outfile=vscode-code.js
+import { createHighlighterCoreSync } from "shiki/core";
+import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+import python from "@shikijs/langs/python";
+import light from "@shikijs/themes/light-plus";
+import dark from "@shikijs/themes/dark-plus";
+const hl = createHighlighterCoreSync({ themes: [light, dark], langs: [python], engine: createJavaScriptRegexEngine() });
+
+// VS Code's Python extension also colours plain names by what they are. Same colours, simple rules.
+const NAME = { variable: ["#001080", "#9CDCFE"], call: ["#795E26", "#DCDCAA"], type: ["#267F99", "#4EC9B0"], constant: ["#0070C1", "#4FC1FF"] };
+const MODULES = new Set(["torch", "nn", "F", "dist", "np", "mp", "tl", "triton", "xxhash", "pickle", "os", "math"]);
+const kind = (name, next) =>
+  MODULES.has(name) ? "type"
+  : /^_?[A-Z][A-Z0-9_]+$/.test(name) ? "constant"
+  : /^_?[A-Z]\w*[a-z]/.test(name) ? "type"
+  : /^\s*\(/.test(next) ? "call"
+  : "variable";
+const paint = (code) => {
+  const spans = [...code.querySelectorAll(".line > span")];
+  spans.forEach((span) => {
+    const plain = span.style.getPropertyValue("--shiki-dark").toUpperCase() === "#D4D4D4";
+    if (!plain || !/[A-Za-z_]/.test(span.textContent)) return;
+    let after = "";
+    for (let n = span.nextSibling; n && after.trim() === ""; n = n.nextSibling) after += n.textContent;
+    const text = span.textContent, parts = [];
+    let at = 0;
+    for (const m of text.matchAll(/[A-Za-z_]\w*/g)) {
+      if (m.index > at) parts.push(text.slice(at, m.index));
+      const el = document.createElement("span"), end = m.index + m[0].length;
+      const [l, d] = NAME[kind(m[0], text.slice(end) + after)];
+      el.textContent = m[0];
+      el.style.setProperty("--shiki-light", l);
+      el.style.setProperty("--shiki-dark", d);
+      parts.push(el);
+      at = end;
+    }
+    span.replaceChildren(...parts, text.slice(at));
+  });
+};
+document.querySelectorAll(".highlight-python pre, .highlight-default pre").forEach((pre) => {
+  const html = hl.codeToHtml(pre.textContent.replace(/\n$/, ""), { lang: "python", themes: { light: "light-plus", dark: "dark-plus" }, defaultColor: false });
+  const code = new DOMParser().parseFromString(html, "text/html").querySelector("code");
+  paint(code);
+  pre.replaceChildren(...code.childNodes, "\n");
+  pre.classList.add("vscode");
+});

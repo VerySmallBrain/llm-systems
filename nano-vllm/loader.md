@@ -23,20 +23,28 @@ How does `llm = LLM(model_path, tensor_parallel_size=4)` reach `load_model` when
 Starting from the inference script, follow these excerpts from `llm.py`, `llm_engine.py` and `model_runner.py`. Each comes from a separate file, with unrelated setup omitted.
 
 ```python
-# Inference script
 llm = LLM(model_path, tensor_parallel_size=4)
+```
 
-# llm.py
+```python
 class LLM(LLMEngine):
     pass
+```
 
-# llm_engine.py — LLMEngine.__init__
-# self is the new LLM instance, model is model_path
+Inside the inherited engine constructor, `self` is the new `LLM` instance and `model` is the path supplied by the caller.
+
+```python
+# LLMEngine.__init__()
+
 config = Config(model, **config_kwargs)
 self.model_runner = ModelRunner(config, 0, self.events)
+```
 
-# model_runner.py — ModelRunner.__init__
-# self is the new ModelRunner instance
+Inside the runner’s constructor, `self` now refers to the new `ModelRunner` instance.
+
+```python
+# ModelRunner.__init__()
+
 hf_config = config.hf_config
 self.model = Qwen3ForCausalLM(hf_config)
 load_model(self.model, config.model)
@@ -44,7 +52,7 @@ load_model(self.model, config.model)
 
 **Inheritance.** `LLM` is a class defined when Python executes `llm.py`, normally during import. Calling `LLM(model_path, tensor_parallel_size=4)` creates an instance and runs the inherited `LLMEngine.__init__()`. The instance already exists as `self` inside the constructor, while the external assignment to `llm` awaits its completion.
 
-**Nested construction.** The engine's argument `model` holds the path supplied by the caller. The engine passes the path to `Config` as its first argument and `tensor_parallel_size=4` through `**config_kwargs`. It starts worker processes for ranks 1 to 3. The excerpt follows the runner on rank 0. Python evaluates the right-hand side of `self.model_runner = ModelRunner(...)` first. The new runner receives its own `self` and constructs the entire Qwen model using `config.hf_config`. Once the Qwen constructor returns, the runner attaches the completed model as `self.model` and calls `load_model` with that model and the checkpoint path `config.model`.
+**Nested construction.** The engine passes the path to `Config` as its first argument and `tensor_parallel_size=4` through `**config_kwargs`. It starts worker processes for ranks 1 to 3. The excerpt follows the runner on rank 0. Python evaluates the right-hand side of `self.model_runner = ModelRunner(...)` first. The new runner receives its own `self` and constructs the entire Qwen model using `config.hf_config`. Once the Qwen constructor returns, the runner attaches the completed model as `self.model` and calls `load_model` with that model and the checkpoint path `config.model`.
 
 **By the time `load_model` runs, the Qwen model and all of its parameters have been constructed.** The enclosing `ModelRunner` and `LLM` constructors are still executing. After both complete, the very same Qwen instance can be reached as `llm.model_runner.model`. Within `load_model(model, path)`, the local argument `model` already refers directly to that instance.
 
@@ -56,6 +64,7 @@ from glob import glob
 import torch
 from torch import nn
 from safetensors import safe_open
+
 
 def default_weight_loader(param: nn.Parameter, loaded_weight: torch.Tensor):
     param.data.copy_(loaded_weight)
@@ -79,7 +88,7 @@ def load_model(model: nn.Module, path: str):
                     weight_loader(param, f.get_tensor(weight_name))
 ```
 
-### Construct parameters and associate loading methods
+## Construct parameters and associate loading methods
 
 :::{admonition} Question
 :class: question
@@ -87,43 +96,61 @@ def load_model(model: nn.Module, path: str):
 How does model construction allocate the appropriate local weights and associate each nn.Parameter with the correct linear-layer loading method, even though the parameter itself has no inheritance relationship with the linear layer?
 :::
 
-#### Trace the construction of a named parameter
+### Trace the construction of a named parameter
 
 Starting from the `Qwen3ForCausalLM` instance received as `model`, we can follow its child attributes down to a particular parameter.
 
-How does a name like `model.layers.0.mlp.gate_up_proj.weight` arise? Follow the assignments in {doc}`qwen3.py <qwen3>` down to the weight allocated in `linear.py`. Each excerpt comes from a separate constructor. The comments show how to reach each object from the completed model.
+How does a name like `model.layers.0.mlp.gate_up_proj.weight` arise? Follow the assignments in {doc}`qwen3.py <qwen3>` down to the weight allocated in `linear.py`. Each excerpt comes from a separate constructor. After each assignment, follow the path from the completed model to the newly constructed object.
 
 ```python
-# Qwen3ForCausalLM.__init__
-self.model = Qwen3Model(config)
-# model.model
+# Qwen3ForCausalLM.__init__()
 
-# Qwen3Model.__init__
+self.model = Qwen3Model(config)
+```
+
+The inner `Qwen3Model` is accessible as `model.model`.
+
+```python
+# Qwen3Model.__init__()
+
 self.layers = nn.ModuleList([
     Qwen3DecoderLayer(config) for _ in range(config.num_hidden_layers)
 ])
-# model.model.layers[0]
+```
 
-# Qwen3DecoderLayer.__init__
+The first of the 28 decoder layers is `model.model.layers[0]`.
+
+```python
+# Qwen3DecoderLayer.__init__()
+
 self.mlp = Qwen3MLP(
     hidden_size=config.hidden_size,
     intermediate_size=config.intermediate_size,
     hidden_act=config.hidden_act,
 )
-# model.model.layers[0].mlp
+```
 
-# Qwen3MLP.__init__
+Its MLP is `model.model.layers[0].mlp`.
+
+```python
+# Qwen3MLP.__init__()
+
 self.gate_up_proj = MergedColumnParallelLinear(
     hidden_size,
     [intermediate_size] * 2,
     bias=False,
 )
-# model.model.layers[0].mlp.gate_up_proj
-
-# LinearBase.__init__ on the MergedColumnParallelLinear instance
-self.weight = nn.Parameter(torch.empty(output_size, input_size))
-# model.model.layers[0].mlp.gate_up_proj.weight
 ```
+
+The resulting projection is `model.model.layers[0].mlp.gate_up_proj`. The inherited constructor now initialises this same `MergedColumnParallelLinear` instance.
+
+```python
+# LinearBase.__init__()
+
+self.weight = nn.Parameter(torch.empty(output_size, input_size))
+```
+
+The parameter is accessible as `model.model.layers[0].mlp.gate_up_proj.weight`.
 
 In `model.model`, the first `model` is the loader’s local variable. The second is the child module registered by `self.model = Qwen3Model(config)`. PyTorch registers each child module and parameter under its attribute name. `ModuleList` registers the first decoder layer under the string `"0"`, which explains why `layers[0]` appears as `layers.0` in the path.
 
@@ -138,7 +165,8 @@ Each child constructor receives its own instance as `self`. Once `Qwen3MLP` cons
 The attention module constructs its packed projection in the same way.
 
 ```python
-# Qwen3Attention.__init__
+# Qwen3Attention.__init__()
+
 self.qkv_proj = QKVParallelLinear(
     hidden_size,
     self.head_dim,
@@ -146,10 +174,11 @@ self.qkv_proj = QKVParallelLinear(
     self.total_num_kv_heads,
     bias=qkv_bias,
 )
-# model.model.layers[0].self_attn.qkv_proj
 ```
 
-#### Trace the inherited constructors
+The corresponding attention projection is `model.model.layers[0].self_attn.qkv_proj`.
+
+### Trace the inherited constructors
 
 Both packed projection classes inherit directly from `ColumnParallelLinear`, which inherits from `LinearBase`. `LinearBase` inherits directly from `nn.Module`.
 
@@ -161,10 +190,11 @@ nn.Module
         └── QKVParallelLinear
 ```
 
-Consider Qwen3-0.6B with four tensor-parallel ranks. The gate/up constructor receives input_size = 1024 and output_sizes = [3072, 3072].
+Consider Qwen3-0.6B with four tensor-parallel ranks. The gate/up constructor receives input_size = 1024 and output_sizes = \[3072, 3072\].
 
 ```python
-# MergedColumnParallelLinear.__init__ (excerpt)
+# MergedColumnParallelLinear.__init__()
+
 self.output_sizes = output_sizes
 super().__init__(input_size, sum(output_sizes), bias)
 ```
@@ -172,7 +202,8 @@ super().__init__(input_size, sum(output_sizes), bias)
 The constructor retains the list as an instance attribute and passes input_size = 1024 and output_size = 6144 to ColumnParallelLinear.
 
 ```python
-# ColumnParallelLinear.__init__ (excerpt)
+# ColumnParallelLinear.__init__()
+
 tp_size = dist.get_world_size()
 super().__init__(input_size, divide(output_size, tp_size), bias, 0)
 ```
@@ -180,7 +211,8 @@ super().__init__(input_size, divide(output_size, tp_size), bias, 0)
 The intermediate constructor divides the output size by four, passing input_size = 1024, output_size = 1536, bias = False and tp_dim = 0 to LinearBase. Here tp_size is a temporary local variable, not an instance attribute.
 
 ```python
-# LinearBase.__init__ (excerpt)
+# LinearBase.__init__()
+
 super().__init__()
 self.tp_dim = tp_dim
 self.tp_rank = dist.get_rank()
@@ -199,7 +231,8 @@ LinearBase records the tensor-parallel configuration, then creates an `nn.Parame
 For QKVParallelLinear, the first constructor instead records the attention-specific dimensions:
 
 ```python
-# QKVParallelLinear.__init__ (excerpt)
+# QKVParallelLinear.__init__()
+
 tp_size = dist.get_world_size()
 total_num_kv_heads = total_num_kv_heads or total_num_heads
 self.head_size = head_size
@@ -215,54 +248,105 @@ With Qwen3-0.6B's 16 query heads, eight KV heads and head size 128, this passes 
 
 The temporary `tp_size` in the intermediate constructors and the persistent `self.tp_size` in `LinearBase` have the same value under normal execution. The former is needed to calculate local dimensions before the base constructor runs. **LinearBase centralises the persistent attribute so every subclass receives it, even when a subclass does not need the world size during its own constructor.** For example, `ReplicatedLinear` passes its dimensions directly to `LinearBase` without first retrieving the world size.
 
-#### Attach the overridden loading method to the parameter
+### Attach the overridden loading method to the parameter
 
 **Why attach `weight_loader` to `self.weight` when the method is already accessible through `self`?**
 
-During model construction, `self` refers to the linear-layer instance, and `self.weight` is its `nn.Parameter`. The layer's loading method is already accessible through `self.weight_loader`.
+Return to the `MergedColumnParallelLinear` instance in the first decoder layer. The generic checkpoint loader will receive the registered name of a parameter. A call to `model.get_parameter()` gives it the parameter itself. How can the loader also recover the method defined on the enclosing layer?
 
-However, during checkpoint loading, `model.get_parameter(name)` retrieves only the `nn.Parameter`, not its enclosing linear layer. The loader could retrieve the enclosing module separately, but Nano-vLLM instead attaches the bound loading method to the parameter during construction.
-
-This allows the generic loader to retrieve both the destination tensor and its specialised loading procedure through the same object. The method remains bound to the original linear-layer instance and can therefore access its tensor-parallel configuration.
+#### Where does `param` originate?
 
 ```python
-self.weight = nn.Parameter(torch.empty(output_size, input_size))
+# LinearBase.__init__()
+
+self.weight = nn.Parameter(
+    torch.empty(output_size, input_size)
+)
+
 self.weight.weight_loader = self.weight_loader
 ```
 
-Both occurrences of `self` in the second statement refer to the same concrete linear-layer instance, even though the assignment takes place inside `LinearBase.__init__()`. The distinction between the parameter and the layer becomes clearer if we expand the assignment into three equivalent statements.
+The first statement creates an `nn.Parameter` containing an uninitialised tensor of shape `(1536, 1024)`. Assigning this parameter to `self.weight` registers it on the linear layer under the name `weight`.
+
+At this point, the parameter that the checkpoint loader will subsequently refer to as `param` already exists.
+
+To see this, follow the corresponding attribute of the constructed model.
 
 ```python
-param = self.weight
-method = self.weight_loader
+layer = model.model.layers[0].mlp.gate_up_proj
+param = layer.weight
+```
+
+Here, `layer` refers to the `MergedColumnParallelLinear` instance, while `param` refers to the `nn.Parameter` created inside its inherited constructor.
+
+During checkpoint loading, the same parameter is retrieved through its registered name.
+
+```python
+param = model.get_parameter(
+    "model.layers.0.mlp.gate_up_proj.weight"
+)
+```
+
+This is equivalent to accessing the parameter directly.
+
+```python
+param = model.model.layers[0].mlp.gate_up_proj.weight
+```
+
+Both expressions retrieve the original Python object created during construction. No additional parameter or weight matrix is allocated.
+
+#### Where does `weight_loader` come from?
+
+Return to the second statement in the constructor.
+
+```python
+self.weight.weight_loader = self.weight_loader
+```
+
+Substituting `layer` for `self` gives the equivalent assignment.
+
+```python
+layer.weight.weight_loader = layer.weight_loader
+```
+
+Since `param` refers to `layer.weight`, we can write the same assignment as follows.
+
+```python
+param.weight_loader = layer.weight_loader
+```
+
+We can further separate the retrieval of the method from its assignment to the parameter.
+
+```python
+param = layer.weight
+method = layer.weight_loader
 param.weight_loader = method
 ```
 
-Here `param` refers to the `nn.Parameter` created by `LinearBase.__init__()`. It is a tensor subclass registered on the module under the name `weight`.
+These are equivalent ways of reading the original constructor statement. The constructor performs the attachment once.
 
-**Inheritance and method overriding.** When Python evaluates `self.weight_loader`, it looks up the method on the concrete class of `self`. For the gate/up projection, this is `MergedColumnParallelLinear.weight_loader`; for the QKV projection, it is `QKVParallelLinear.weight_loader`. Both override the implementation in `ColumnParallelLinear`. The method is already defined on the class and requires no separate initialisation in the constructor.
+**Inheritance and method overriding.** When Python evaluates `layer.weight_loader`, it looks up the method using the concrete class of `layer`. Although the original assignment occurs inside `LinearBase.__init__()`, `self` continues to refer to the `MergedColumnParallelLinear` instance being constructed. Python therefore selects the overridden implementation of `weight_loader()` defined by `MergedColumnParallelLinear`.
 
-**Bound methods as first-class objects.** Evaluating `self.weight_loader` retrieves a method already bound to the concrete layer. For example, when constructing `QKVParallelLinear`, `self` inside `LinearBase.__init__()` is still the original `QKVParallelLinear` instance. The selected method retains a reference to that instance, which Python will automatically supply as `self` when the method is eventually called. There are no parentheses in the assignment, so the method is stored for later invocation.
+For the attention projection, the same statement inside `LinearBase.__init__()` selects `QKVParallelLinear.weight_loader()`. Both classes override the implementation defined by `ColumnParallelLinear`.
 
-**Dynamic attribute assignment.** The final statement attaches that bound method to the `nn.Parameter` as a new custom attribute. The inherited constructor performs the assignment, while the parameter itself inherits from `torch.Tensor`. Storing the method on the parameter preserves its original binding to the linear layer. For example, the two attribute names could differ. `self.weight.loading_function = self.weight_loader` would work if the loader subsequently retrieved `param.loading_function`.
+**Bound methods as first-class objects.** Evaluating `layer.weight_loader` without parentheses retrieves a bound method. A bound method combines the underlying function with a reference to the particular instance through which it was accessed.
 
-For the gate/up projection, the three objects can now be traced from the constructed model.
+Like other Python objects, a bound method can be assigned to a variable, stored as an attribute of another object and invoked later. When it is eventually invoked, Python automatically supplies the retained layer instance as `self`.
+
+**Dynamic attribute assignment.** The final statement creates a custom attribute named `weight_loader` on the existing `nn.Parameter` and assigns the bound method to it. The parameter remains an instance of `nn.Parameter`, which inherits from `torch.Tensor`. Storing the method on the parameter preserves its original binding to the layer.
+
+The identical attribute names on either side of the original assignment are a naming convention. The constructor could equally well use a different name for the new attribute.
 
 ```python
-gate_up_proj = model.model.layers[0].mlp.gate_up_proj
-param = gate_up_proj.weight
-method = param.weight_loader
+self.weight.loading_function = self.weight_loader
 ```
 
-Here `gate_up_proj` is the `MergedColumnParallelLinear` instance and `param` is its `nn.Parameter`. The bound method retains that layer as `method.__self__`.
-
-**Through that reference, the method can access all instance attributes established throughout the constructor chain, including `self.tp_dim`, `self.tp_rank`, `self.tp_size`, `self.weight`, `self.bias`, and the subclass-specific attributes `self.output_sizes` (MergedColumnParallelLinear) or `self.head_size`, `self.num_heads` and `self.num_kv_heads` (QKVParallelLinear). The local output and input sizes are available through `self.weight.shape`.** These attributes remain on the linear-layer instance. The parameter carries the bound method, giving it access to the layer's configuration without duplicating that configuration on the parameter.
-
-A minimal Python example shows the same behaviour without PyTorch.
+The checkpoint loader would then retrieve `param.loading_function`. We can isolate these three Python mechanisms using ordinary classes.
 
 ```python
 class Parameter:
     pass
+
 
 class Linear:
     def __init__(self):
@@ -272,18 +356,37 @@ class Linear:
     def weight_loader(self):
         print(type(self).__name__)
 
+
 class MergedLinear(Linear):
     def weight_loader(self):
         print("Merged loader:", type(self).__name__)
 
+
 layer = MergedLinear()
 param = layer.weight
-param.loading_function()  # Merged loader: MergedLinear
+
+assert param.loading_function.__self__ is layer
+
+param.loading_function()
 ```
 
-The inherited constructor attaches the overridden method to an otherwise empty Parameter instance. Calling it through the parameter still supplies the original MergedLinear instance as self.
+The example prints the following line.
 
-### Populate parameters from checkpoint weights
+```text
+Merged loader: MergedLinear
+```
+
+Although `MergedLinear` inherits its constructor from `Linear`, the expression `self.weight_loader` retrieves the overridden method defined by `MergedLinear`. Observe that `Parameter` is an entirely empty class. The inherited constructor dynamically attaches the bound method to its instance through `loading_function`.
+
+The first part of the output, `Merged loader`, identifies the overridden implementation that Python selected. The second, `MergedLinear`, identifies the class of the instance supplied as `self`.
+
+The assertion establishes something stronger. The retained instance is the very same object originally assigned to `layer`.
+
+**Consequently, retrieving the method through the parameter also gives us indirect access to the original linear-layer instance and all of its instance attributes.**
+
+In Nano-vLLM this is how the loading method can access `self.tp_rank`, `self.tp_size`, `self.tp_dim` and `self.output_sizes`. We can now follow the checkpoint loader as it retrieves the parameter by name and invokes the attached method.
+
+## Populate parameters from checkpoint weights
 
 :::{admonition} Question
 :class: question
@@ -291,7 +394,7 @@ The inherited constructor attaches the overridden method to an otherwise empty P
 Given a constructed model containing allocated parameters and their associated loading methods, how does the generic checkpoint loader identify the destination parameter and invoke the appropriate loading method without explicitly knowing its linear-layer class?
 :::
 
-#### Retrieve individual checkpoint weights
+### Retrieve individual checkpoint weights
 
 ```python
 for file in glob(os.path.join(path, "*.safetensors")):
@@ -312,17 +415,17 @@ Qwen3-0.6B/
 
 The outer loop uses `glob` to select the safetensors files. For each file, `safe_open(file, "pt", "cpu")` opens its contents through the PyTorch interface on CPU. The inner loop visits the individual tensor names returned by `f.keys()`. **A safetensors file contains a collection of named tensors.** For example, the Qwen3-0.6B checkpoint contains the following names and global shapes.
 
-| weight_name | Tensor shape |
-| --- | --- |
-| model.embed_tokens.weight | (151936, 1024) |
-| model.layers.0.self_attn.q_proj.weight | (2048, 1024) |
-| model.layers.0.self_attn.k_proj.weight | (1024, 1024) |
-| model.layers.0.self_attn.v_proj.weight | (1024, 1024) |
-| model.layers.0.self_attn.o_proj.weight | (1024, 2048) |
-| model.layers.0.mlp.gate_proj.weight | (3072, 1024) |
-| model.layers.0.mlp.up_proj.weight | (3072, 1024) |
-| model.layers.0.mlp.down_proj.weight | (1024, 3072) |
-| model.layers.0.input_layernorm.weight | (1024,) |
+| weight_name                            | Tensor shape   |
+|----------------------------------------|----------------|
+| model.embed_tokens.weight              | (151936, 1024) |
+| model.layers.0.self_attn.q_proj.weight | (2048, 1024)   |
+| model.layers.0.self_attn.k_proj.weight | (1024, 1024)   |
+| model.layers.0.self_attn.v_proj.weight | (1024, 1024)   |
+| model.layers.0.self_attn.o_proj.weight | (1024, 2048)   |
+| model.layers.0.mlp.gate_proj.weight    | (3072, 1024)   |
+| model.layers.0.mlp.up_proj.weight      | (3072, 1024)   |
+| model.layers.0.mlp.down_proj.weight    | (1024, 3072)   |
+| model.layers.0.input_layernorm.weight  | (1024,)        |
 
 Follow the gate projection from the first decoder layer.
 
@@ -333,7 +436,7 @@ loaded_weight = f.get_tensor(weight_name)
 
 The call returns the pretrained gate tensor of shape (3072, 1024) on CPU. The bound loading method receives this global tensor and selects the portion required by the current rank. Checkpoint file organisation is independent of tensor parallelism. The next step is to identify the destination parameter.
 
-#### Resolve checkpoint names to internal parameters
+### Resolve checkpoint names to internal parameters
 
 ```python
 packed_modules_mapping = getattr(model, "packed_modules_mapping", {})
@@ -381,35 +484,189 @@ The dictionary value is a pair, which Python unpacks into `v = "gate_up_proj"` a
 
 `model.get_parameter(param_name)` follows the registered path through its final `weight` component. Consequently, `param` is the very `nn.Parameter` allocated in `LinearBase.__init__()` and stored as `gate_up_proj.weight`. Its attached loading method can be retrieved directly as `param.weight_loader`.
 
-#### Retrieve and invoke the bound loading method
+### Retrieve and invoke the bound loading method
+
+The gate projection mapped to `gate_up_proj.weight` with `shard_id = 0`. Now follow the other entry, `up_proj.weight`, through the call. It resolves to the same parameter with `shard_id = 1`. We will follow rank 2 of the four tensor-parallel ranks so that we can distinguish the projection identifier from the rank.
 
 ```python
-weight_loader = getattr(param, "weight_loader")
-weight_loader(param, f.get_tensor(weight_name), shard_id)
-break
+weight_name = "model.layers.0.mlp.up_proj.weight"
+param_name = "model.layers.0.mlp.gate_up_proj.weight"
+shard_id = 1
 ```
 
-`getattr(param, "weight_loader")` retrieves the bound method stored on `param` during construction. It is equivalent to reading `param.weight_loader`. The second line invokes the method, passing `param`, the checkpoint tensor and `shard_id`. The equivalent call below makes the implicit `self` argument explicit.
+Returning to Qwen, let `layer` again denote `model.model.layers[0].mlp.gate_up_proj`. The original name identifies the pretrained up projection in the checkpoint. The mapped name identifies the packed parameter in the model. The checkpoint loader can now retrieve the parameter and invoke its associated method.
+
+```python
+param = model.get_parameter(param_name)
+weight_loader = getattr(param, "weight_loader")
+weight_loader(param, f.get_tensor(weight_name), shard_id)
+```
+
+The call to `getattr()` is equivalent to reading `param.weight_loader` directly. Recall that the constructor performed the equivalent of `param.weight_loader = layer.weight_loader`. Consequently, retrieving the attribute through `param` returns the method originally bound to `layer`.
+
+The selected method in `MergedColumnParallelLinear` has the following signature.
+
+```python
+def weight_loader(
+    self,
+    param: nn.Parameter,
+    loaded_weight: torch.Tensor,
+    loaded_shard_id: int,
+):
+    ...
+```
+
+The definition names four arguments, although the checkpoint loader supplies only three explicitly. The third explicit argument, `shard_id`, becomes `loaded_shard_id` inside the method. Python supplies the original linear-layer instance as `self`. We can make this implicit argument visible by calling the function through its class.
 
 ```python
 MergedColumnParallelLinear.weight_loader(
-    gate_up_proj,               # self
-    param,                      # param
-    f.get_tensor(weight_name),  # loaded_weight
-    0,                          # loaded_shard_id
+    layer,
+    layer.weight,
+    f.get_tensor("model.layers.0.mlp.up_proj.weight"),
+    1,
 )
 ```
 
-Python supplies `gate_up_proj` automatically in the original call. The other arguments match by position, which is why `shard_id` in `loader.py` becomes `loaded_shard_id` in `linear.py`.
+The first argument identifies the linear layer. The second identifies its destination parameter. The third supplies the pretrained checkpoint tensor of shape `(3072, 1024)`, and the fourth identifies the up projection within the packed parameter.
 
-**Why pass `param` when the method already knows the layer?** The binding identifies the layer whose partitioning rules apply. The explicit argument selects the destination. Here `param is self.weight`. A layer with a bias can attach the same method to `self.bias` and pass that parameter instead.
+#### Why must `param` be supplied explicitly?
 
-#### Copy the checkpoint values into the original parameter
+Since the loading method already has access to the original linear-layer instance through `self`, could it simply retrieve `self.weight.data` directly?
 
-The gate call enters `MergedColumnParallelLinear.weight_loader` in `linear.py`. Follow the two local names `param_data` and `loaded_weight` to the final line.
+For the gate/up projection considered here, this would indeed be possible. However, recall the more general constructor defined by `LinearBase`.
 
 ```python
-def weight_loader(self, param: nn.Parameter, loaded_weight: torch.Tensor, loaded_shard_id: int):
+# LinearBase.__init__()
+
+self.weight = nn.Parameter(
+    torch.empty(output_size, input_size)
+)
+
+self.weight.weight_loader = self.weight_loader
+
+if bias:
+    self.bias = nn.Parameter(torch.empty(output_size))
+    self.bias.weight_loader = self.weight_loader
+else:
+    self.register_parameter("bias", None)
+```
+
+When bias is enabled, the constructor creates two distinct parameters. Both carry a loading method bound to the same linear-layer instance.
+
+```python
+layer.weight.weight_loader = layer.weight_loader
+layer.bias.weight_loader = layer.weight_loader
+```
+
+The layer has access to both `self.weight` and `self.bias`. The remaining question is which of these two parameters the checkpoint loader currently intends to populate.
+
+Suppose we removed `param` from the method signature. One possible alternative implementation would use a flag to identify the destination.
+
+```python
+def weight_loader(self, loaded_weight, shard_id, is_bias):
+    if is_bias:
+        param_data = self.bias.data
+    else:
+        param_data = self.weight.data
+
+    ...
+```
+
+The caller would need to communicate which destination to select, and the loading method would need to distinguish between the two.
+
+However, the checkpoint loader has already resolved that destination through the registered parameter name.
+
+```python
+param = model.get_parameter(param_name)
+```
+
+For a registered name ending in `.weight`, this retrieves the layer’s weight.
+
+```python
+param = layer.weight
+```
+
+For the corresponding name ending in `.bias` on a layer with bias enabled, it retrieves the bias.
+
+```python
+param = layer.bias
+```
+
+Passing the retrieved parameter directly allows the same loading method to begin with the same statement for either destination.
+
+```python
+def weight_loader(self, param, loaded_weight, loaded_shard_id):
+    param_data = param.data
+    ...
+```
+
+**The destination has already been selected by the checkpoint loader. There is no need to select it again inside the loading method.**
+
+The linear-layer instance supplies the tensor-parallel configuration required to determine how the checkpoint tensor should be partitioned. The parameter supplies the destination into which those values should be copied.
+
+Qwen3’s gate/up projection uses `bias=False`. The bias example illustrates the general interface provided by `LinearBase`. A specialised loader may still need to handle a one-dimensional bias differently when partitioning its values.
+
+#### How does the loading method retain access to the original linear layer?
+
+The plain Python example showed how a bound method can retain its original instance. Where does that reference enter the calculation for the up projection? Consider again the three operations performed by the checkpoint loader.
+
+```python
+param = model.get_parameter(param_name)
+weight_loader = getattr(param, "weight_loader")
+weight_loader(param, loaded_weight, shard_id)
+```
+
+Here `loaded_weight` denotes the tensor returned by `f.get_tensor(weight_name)`. The loader never explicitly retrieves the `MergedColumnParallelLinear` instance. Recall the original assignment.
+
+```python
+self.weight.weight_loader = self.weight_loader
+```
+
+The bound method’s `__self__` attribute identifies the exact layer on which the method was originally retrieved.
+
+```python
+layer = model.model.layers[0].mlp.gate_up_proj
+param = layer.weight
+method = param.weight_loader
+
+assert method.__self__ is layer
+```
+
+Consequently, the following expressions retrieve the attributes established throughout the constructor chain.
+
+```python
+method.__self__.tp_rank
+method.__self__.tp_size
+method.__self__.tp_dim
+method.__self__.output_sizes
+method.__self__.weight
+method.__self__.bias
+```
+
+On rank 2, `LinearBase` recorded `tp_rank = 2`, `tp_size = 4` and `tp_dim = 0`. The original `MergedColumnParallelLinear` constructor recorded `output_sizes = [3072, 3072]`. When the method is invoked, Python supplies this same instance as `self`, so the implementation can access these attributes directly.
+
+```python
+shard_offset = sum(self.output_sizes[:loaded_shard_id]) // self.tp_size
+shard_size = self.output_sizes[loaded_shard_id] // self.tp_size
+```
+
+The parameter itself has never been assigned `tp_rank`, `tp_size`, `tp_dim` or `output_sizes`. These attributes remain on the original linear layer.
+
+**Retrieving a single parameter therefore gives the checkpoint loader access to both the destination tensor and, through its bound method, the original module containing all the information required to populate it.**
+
+### Copy the checkpoint values into the original parameter
+
+**How does the loading method determine which rows to copy?**
+
+Return to the up projection on rank 2. Follow the local variables `param_data` and `loaded_weight` through `MergedColumnParallelLinear.weight_loader()`.
+
+```python
+def weight_loader(
+    self,
+    param: nn.Parameter,
+    loaded_weight: torch.Tensor,
+    loaded_shard_id: int,
+):
     param_data = param.data
     shard_offset = sum(self.output_sizes[:loaded_shard_id]) // self.tp_size
     shard_size = self.output_sizes[loaded_shard_id] // self.tp_size
@@ -418,17 +675,30 @@ def weight_loader(self, param: nn.Parameter, loaded_weight: torch.Tensor, loaded
     param_data.copy_(loaded_weight)
 ```
 
-Recall how the destination parameter was constructed. `MergedColumnParallelLinear` passed the combined output size of 6144 to `ColumnParallelLinear`, which evaluated `divide(output_size, tp_size)` to obtain 1536 with four ranks. `LinearBase` therefore allocated `self.weight = nn.Parameter(torch.empty(1536, 1024))` on each rank. **Each rank constructs its own local-sized weight from the outset. The pretrained values have yet to be selected from the checkpoint and copied into that allocation.**
+Recall that `MergedColumnParallelLinear` passed the combined output size of 6,144 to `ColumnParallelLinear`. Dividing by four produced a local output size of 1,536. `LinearBase` therefore allocated `self.weight = nn.Parameter(torch.empty(1536, 1024))` on each rank.
 
-The earlier call to `model.get_parameter(param_name)` returned this very parameter. Consequently, `param_data = param.data` retrieves a tensor sharing its local `(1536, 1024)` storage without copying any values. The local variable `param_data` refers to this tensor, whose metadata describes the region of memory it accesses. For contiguous memory, a useful C++ analogy is `std::span` (introduced in C++20), a non-owning view represented conceptually by a pointer and an element count. PyTorch tensor views additionally describe multidimensional shape, strides and storage offset.
+**Each rank constructs its own local-sized weight from the outset.** The call to `model.get_parameter(param_name)` returned this very parameter. The first statement, `param_data = param.data`, retrieves a tensor sharing the parameter’s storage without copying any values.
 
-For the gate projection, `narrow()` returns a view of the first 768 rows of that same storage. Reassigning `param_data` to this smaller tensor view is analogous to `span = span.subspan(0, 768 * 1024)` in C++. **The local variable now refers to a smaller view, while `param` still refers to the original `(1536, 1024)` parameter and its values have yet to be changed.**
+For contiguous memory, a useful C++ analogy is `std::span`, a non-owning view represented conceptually by a pointer and an element count. PyTorch tensor views additionally describe multidimensional shape, strides and storage offset.
 
-On the source side, `loaded_weight` initially refers to the checkpoint tensor of shape `(3072, 1024)`. After `chunk(...)[self.tp_rank]` it refers to this rank’s `(768, 1024)` portion.
+The local packed parameter contains 1,536 rows. The gate projection occupies the first 768. For the up projection, `loaded_shard_id = 1`, so `self.output_sizes[:1]` contains the single preceding width, `[3072]`.
 
-**`param_data.copy_(loaded_weight)` is where the pretrained values enter the model.** This performs an in-place elementwise copy, analogous to `std::copy` into the destination span. Because that destination view shares storage with `gate_up_proj.weight`, writing into it updates the corresponding rows of the original parameter without replacing the parameter object. `QKVParallelLinear.weight_loader` likewise selects a destination view and ends with `param_data.copy_(loaded_weight)`.
+```python
+shard_offset = sum([3072]) // 4
+shard_size = 3072 // 4
+```
 
-#### Load successive projections into the same parameter
+Both expressions evaluate to 768. The first gives the starting row and the second the number of rows to write.
+
+On the destination side, `narrow(0, 768, 768)` selects local rows `[768, 1536)`. In a flat contiguous view of the same matrix, the corresponding operation would be `span = span.subspan(768 * 1024, 768 * 1024)`. The first argument skips the gate rows. The second selects the 768 rows belonging to the up projection.
+
+**The local variable now refers to a smaller view, while `param` still refers to the original `(1536, 1024)` parameter. Selecting the view has written no values.**
+
+On the source side, `loaded_weight` initially refers to the CPU checkpoint tensor of shape `(3072, 1024)`. The expression `chunk(4, 0)[2]` selects rows `[1536, 2304)`. The selected source and destination views both have shape `(768, 1024)`.
+
+**`param_data.copy_(loaded_weight)` is where the pretrained values enter the model.** It transfers the selected CPU values into the existing GPU allocation, analogous to `std::copy` into the destination span. Because the destination view shares storage with `gate_up_proj.weight`, the copy updates the corresponding rows of the original parameter in place. `QKVParallelLinear.weight_loader` likewise selects a destination view and ends with `param_data.copy_(loaded_weight)`.
+
+### Load successive projections into the same parameter
 
 :::{admonition} Question
 :class: question
@@ -436,7 +706,7 @@ On the source side, `loaded_weight` initially refers to the checkpoint tensor of
 Where is the second projection loaded when the packed weight loader has no loop over projections?
 :::
 
-The `break` in the packed branch exits the inner search through `packed_modules_mapping` as soon as the match has been handled. The outer `weight_name` loop continues over the checkpoint tensors. When it subsequently encounters `up_proj.weight`, the mapping resolves to the same allocated `gate_up_proj.weight`, this time with `shard_id = 1`.
+The `break` in the packed branch exits the inner search through `packed_modules_mapping` as soon as the match has been handled. The outer `weight_name` loop continues over the checkpoint tensors. The gate and up calls we have followed occur in separate iterations of that outer loop. Each resolves to the same allocated `gate_up_proj.weight` with its own projection identifier.
 
 ```python
 # Effective calls from separate iterations of the checkpoint loop
@@ -449,7 +719,7 @@ Both invocations use the bound method of the same layer and explicitly pass the 
 
 The QKV mapping follows the same mechanism through three checkpoint entries with identifiers `"q"`, `"k"` and `"v"`. The detailed tensor-parallel index calculations are explained in {doc}`linear.py <linear>`. The specialised method above completes the trace from allocation to in-place copying.
 
-#### Load parameters without packed mappings
+### Load parameters without packed mappings
 
 ```python
 # Inside the weight_name loop (packed branch abbreviated)
