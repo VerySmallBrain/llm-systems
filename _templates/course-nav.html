@@ -1,0 +1,11 @@
+<nav class="bd-links bd-docs-nav" aria-label="{{ course_title or 'Courses' }}">
+  <div class="bd-toc-item navbar-nav active course-nav">
+    {%- if course_title %}
+    <a class="course-back" href="{{ pathto(root_doc) }}">← All courses</a>
+    <a class="course-title" href="{{ pathto(course_index) }}">{{ course_title }}</a>
+    {%- else %}
+    <p class="caption" role="heading"><span class="caption-text">Courses</span></p>
+    {%- endif %}
+    {{ course_nav }}
+  </div>
+</nav>

@@ -59,9 +59,11 @@ div.admonition.overview ul { padding-left: 1.2rem; margin-left: 0; }
 /* Wide equations scroll instead of overflowing on phones */
 div.math { overflow-x: auto; overflow-y: hidden; }
 
-/* Sidebar: courses, then sections, then chapters */
-.bd-links__inner nav > ul > li.toctree-l1 > a, .bd-sidebar-primary li.toctree-l1 > a { font-weight: 600; color: var(--pst-color-text-base); }
-.bd-sidebar-primary li.toctree-l1 { margin-bottom: 0.4rem; }
+/* Flat course sidebar */
+.course-nav .course-back { display: block; font-size: 0.85em; margin-bottom: 0.75rem; color: var(--pst-color-text-muted); }
+.course-nav .course-title { display: block; font-size: 1.15em; font-weight: 600; color: var(--pst-color-text-base); text-decoration: none; }
+.course-nav p.caption { margin: 1.5rem 0 0.35rem; font-weight: 600; color: var(--pst-color-text-base); }
+.course-nav ul { list-style: none; padding-left: 0.6rem; margin: 0; }
 
 /* Pair-mask demo */
 .pair-mask { margin: 1.5rem 0; overflow-x: auto; }

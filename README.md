@@ -7,7 +7,7 @@ To preview on your computer:
 
 Then open `_build/html/index.html`.
 
-- One folder per course. Courses are listed in `index.md`; each course's sections are listed in its own `index.md`.
+- One folder per course. Courses are listed in `index.md`; each course's parts and chapters are listed in its own `index.md`, one captioned `toctree` per part. The sidebar shows only the current course.
 - To add a course: make a folder with an `index.md`, then add `folder/index` to the list at the bottom of the main `index.md`.
 - Site name and options: `conf.py`. Colours: `_static/custom.css`.
 - Publishing: push to `main`, then set Settings > Pages > Source to "GitHub Actions" once.
