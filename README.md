@@ -16,4 +16,4 @@ Then open `_build/html/index.html`.
 
 ## Licence
 
-Notes: CC BY-NC-SA 4.0 (`LICENSE-NOTES`). Code: MIT (`LICENSE-CODE`). Fonts: SIL Open Font License. KaTeX: MIT. Rough.js: MIT.
+Notes: CC BY-NC-SA 4.0 (`LICENSE-NOTES`). Code: MIT (`LICENSE-CODE`). Fonts: SIL Open Font License. KaTeX: MIT. nano-vLLM source quoted in `nano-vllm/`: MIT (`LICENSE-nano-vllm`). Rough.js: MIT.

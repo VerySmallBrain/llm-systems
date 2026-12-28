@@ -102,3 +102,30 @@ div.math .katex-display { margin: 0.6em 0; }
 /* Solid boxes mark the objective each stage works towards */
 .sketch-chart .goal, .sketch-chart .goal strong { color: var(--pst-color-background); }
 .sketch-chart:not(.drawn) .goal { background: var(--accent); }
+
+/* Question callouts */
+div.admonition.question { background: none; border: 0; border-left: 4px solid var(--accent); border-radius: 0; box-shadow: none !important; }
+div.admonition.question > .admonition-title { background: none; color: var(--accent); padding-left: 0.6rem; }
+div.admonition.question > .admonition-title::before, div.admonition.question > .admonition-title::after { display: none; }
+.bd-article h4 { font-size: 18px; font-weight: 500; }
+
+/* RoPE diagrams (drawn by rope-figures.js) */
+html[data-theme="light"] { --rope-0: #64748b; --rope-1: #2563eb; --rope-2: #0d9488; --rope-3: #d97706; --rope-4: #9333ea; }
+html[data-theme="dark"] { --rope-0: #94a3b8; --rope-1: #60a5fa; --rope-2: #2dd4bf; --rope-3: #fbbf24; --rope-4: #c084fc; }
+.bd-article .rope-figure { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 28px; width: auto; max-width: 720px; margin: 1.5rem auto 2rem; padding: 0; font-family: 'Excalifont', 'Poppins', sans-serif; }
+.rope-figure p { margin: 0; line-height: 1.6; }
+.rope-figure strong { font-weight: 400; font-size: 1.15em; color: var(--accent); }
+.rope-figure .plane { position: relative; aspect-ratio: 1; color: var(--pst-color-text-base); }
+.rope-figure .plane > svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.rope-figure .tag { position: absolute; transform: translate(-50%, -50%); white-space: nowrap; }
+.rope-figure .katex { font-size: 1.1em; }
+.rope-azimuth .plane { width: min(340px, 100%); }
+.rope-azimuth .facts strong { display: block; margin-bottom: 4px; }
+.rope-planes { align-items: flex-start; }
+.rope-planes .cell { width: 200px; text-align: center; }
+.rope-planes .note { color: var(--pst-color-text-muted); }
+.rope-planes .key { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 20px; margin-top: 8px; }
+.rope-planes .key i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; }
+/* Long code names wrap instead of running off a phone screen */
+.bd-article :not(pre) > code { overflow-wrap: anywhere; }
+.bd-article :not(pre) > code .pre { white-space: normal; }

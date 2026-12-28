@@ -17,7 +17,7 @@ html_static_path = ["_static"]
 templates_path = ["_templates"]
 html_sidebars = {"**": ["navbar-logo.html", "search-button-field.html", "course-nav.html"]}
 html_css_files = ["katex/katex.min.css", "custom.css"]
-html_js_files = ["katex/katex.min.js", "pair-mask.js", "course-nav.js", "rough.js", "sketch-chart.js"]
+html_js_files = ["katex/katex.min.js", "pair-mask.js", "course-nav.js", "rough.js", "sketch-chart.js", "rope-figures.js"]
 html_theme_options = {
     "show_toc_level": 2,
     "home_page_in_toc": False,
