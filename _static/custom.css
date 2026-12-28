@@ -1,77 +1,110 @@
-@font-face { font-family: 'Lora'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('fonts/lora-latin-ext-wght-normal.woff2') format('woff2'); unicode-range: U+0100-02AF, U+1E00-1EFF, U+2C60-2C7F, U+A720-A7FF; }
-@font-face { font-family: 'Lora'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('fonts/lora-latin-wght-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Lora'; font-style: italic; font-weight: 400 700; font-display: swap; src: url('fonts/lora-latin-wght-italic.woff2') format('woff2'); }
-
-
-@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/poppins-latin-ext-400-normal.woff2') format('woff2'); unicode-range: U+0100-02AF, U+1E00-1EFF, U+2C60-2C7F, U+A720-A7FF; }
-@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/poppins-latin-400-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 500; font-display: swap; src: url('fonts/poppins-latin-ext-500-normal.woff2') format('woff2'); unicode-range: U+0100-02AF, U+1E00-1EFF, U+2C60-2C7F, U+A720-A7FF; }
-@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 500; font-display: swap; src: url('fonts/poppins-latin-500-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 600; font-display: swap; src: url('fonts/poppins-latin-ext-600-normal.woff2') format('woff2'); unicode-range: U+0100-02AF, U+1E00-1EFF, U+2C60-2C7F, U+A720-A7FF; }
-@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 600; font-display: swap; src: url('fonts/poppins-latin-600-normal.woff2') format('woff2'); }
-
-/* Text is Lora; headings and menus are Poppins */
+/* The look follows Notion: its font list, sizes, colours and spacing. Code colours are VS Code's. */
 html[data-theme] {
-  /* VS Code's own default font list */
-  --pst-font-family-monospace: Consolas, Menlo, Monaco, 'Droid Sans Mono', 'Courier New', monospace;
-  --pst-font-family-base: 'Poppins', system-ui, sans-serif;
-  --pst-font-family-heading: 'Poppins', system-ui, sans-serif;
+  --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --pst-font-family-base: var(--sans);
+  --pst-font-family-heading: var(--sans);
+  --pst-font-family-monospace: "SFMono-Regular", Menlo, Consolas, "PT Mono", "Liberation Mono", Courier, monospace;
+  --pst-color-link: var(--pst-color-text-base);
+  --pst-color-link-hover: var(--pst-color-text-base);
+  --pst-color-primary: var(--pst-color-text-base);
 }
-.bd-article { font-family: 'Lora', Georgia, serif; font-size: 16px; }
-.bd-article p, .bd-article li { line-height: 1.5; }
-.bd-article h1, .bd-article h2, .bd-article h3 { font-weight: 500; letter-spacing: -0.02em; line-height: 1.25; }
-.bd-article h1 { font-size: 40px; }
-.bd-article h2 { font-size: 32px; }   /* 24pt */
-.bd-article h3 { font-size: 21px; }
+/* --accent colours the hand-drawn charts only */
+html[data-theme="light"] {
+  --pst-color-background: #ffffff; --pst-color-on-background: #ffffff;
+  --pst-color-text-base: #2c2c2b; --pst-color-text-muted: #7d7a75;
+  --pst-color-surface: #f9f8f7; --pst-color-border: rgba(55, 53, 47, 0.12);
+  --accent: #387dc9; --accent-soft: #e5f2fc;
+  --hover: rgba(42, 28, 0, 0.05); --selected: rgba(42, 28, 0, 0.08);
+  --code-ink: #cf5148; --code-tint: rgba(42, 28, 0, 0.055);
+}
+html[data-theme="dark"] {
+  --pst-color-background: #191919; --pst-color-on-background: #191919;
+  --pst-color-text-base: #e6e5e3; --pst-color-text-muted: #9b9a97;
+  --pst-color-surface: #252525; --pst-color-border: rgba(255, 255, 255, 0.13);
+  --accent: #5e9fe8; --accent-soft: #1f2d3d;
+  --hover: rgba(255, 255, 255, 0.055); --selected: rgba(255, 255, 255, 0.09);
+  --code-ink: #eb8a80; --code-tint: rgba(255, 255, 255, 0.09);
+}
+
+/* Page: a 704px column, 16px text on 24px lines */
+.bd-main .bd-content .bd-article-container { max-width: 832px; padding-left: 32px; padding-right: 32px; }
+.bd-article { font-size: 16px; padding-left: 0; padding-right: 0; }
+.bd-article p, .bd-article li { line-height: 24px; }
+.bd-article p { margin-bottom: 16px; }
+.bd-article h1, .bd-article h2, .bd-article h3, .bd-article h4 { font-weight: 600; letter-spacing: normal; line-height: 1.3; color: var(--pst-color-text-base); }
+.bd-article h1 { font-size: 40px; font-weight: 700; line-height: 1.2; margin: 8px 0 24px; }
+.bd-article h2 { font-size: 30px; margin: 48px 0 12px; }
+.bd-article h3 { font-size: 20px; margin: 34px 0 14px; }
+.bd-article h4 { font-size: 18px; margin: 28px 0 10px; }
+.bd-article strong { font-weight: 600; }
+.bd-article ul, .bd-article ol { padding-left: 26px; margin-bottom: 16px; }
+.bd-article li { margin: 4px 0; }
+.bd-article li > p { margin-bottom: 4px; }
+.bd-article a:not(.headerlink) { color: inherit; text-decoration: underline; text-decoration-color: var(--pst-color-text-muted); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.bd-article a:not(.headerlink):hover { background: var(--hover); border-radius: 3px; }
 @media (max-width: 600px) {
+  .bd-main .bd-content .bd-article-container { padding-left: 20px; padding-right: 20px; }
   .bd-article h1 { font-size: 32px; }
   .bd-article h2 { font-size: 26px; }
 }
-.bd-article .admonition-title { font-family: 'Poppins', system-ui, sans-serif; font-weight: 600; }
-.bd-sidebar-primary nav.bd-links, .bd-sidebar-secondary { font-size: 0.94em; }
-.pair-mask { font-family: 'Poppins', system-ui, sans-serif; font-size: 15px; }
 
-/* Site colours. Change --accent to restyle the whole site. */
-html[data-theme="light"] { --accent: #1f4e9c; --accent-soft: #ebf0f9; }
-html[data-theme="dark"]  { --accent: #8ab4f8; --accent-soft: #1a2740; }
-html[data-theme] {
-  --pst-color-primary: var(--accent);
-  --pst-color-link: var(--accent);
-}
+/* Tables */
+.bd-article table.table { font-size: 14px; border-collapse: collapse; }
+.bd-article table.table > thead > tr > th, .bd-article table.table > tbody > tr > td { border: 1px solid var(--pst-color-border); padding: 7px 9px; background: none; color: var(--pst-color-text-base); }
+.bd-article table.table > thead > tr > th { background: var(--pst-color-surface); font-weight: 500; border-bottom: 1px solid var(--pst-color-border); }
+.bd-article table.table > thead { border-bottom: 0; }
+.bd-article table.table > tbody > tr, .bd-article table.table > tbody > tr > td { background: none !important; --bs-table-accent-bg: transparent; box-shadow: none; }
+.bd-article table.table > :not(:first-child) { border-top: 0; }
+.bd-article table.table p { margin: 0; line-height: 21px; }
 
-/* Chapter boxes: overview at the top, key intuition at the end */
-div.admonition.overview, div.admonition.intuition {
-  background: var(--accent-soft);
-  border: 0;
-  border-radius: 6px;
-  box-shadow: none !important;
-}
-div.admonition.overview > .admonition-title,
-div.admonition.intuition > .admonition-title {
-  background: none;
-  color: var(--accent);
-  padding-left: 0.6rem;
-}
-div.admonition.overview > .admonition-title::before,
-div.admonition.overview > .admonition-title::after,
-div.admonition.intuition > .admonition-title::before,
-div.admonition.intuition > .admonition-title::after { display: none; }
+/* Callouts: every box is a plain grey one */
+.bd-article div.admonition { background: var(--pst-color-surface); border: 0; border-radius: 10px; box-shadow: none !important; margin: 16px 0; padding: 20px 24px; }
+.bd-article div.admonition > .admonition-title { background: none; color: inherit; font-weight: 600; margin: 0 0 6px; padding: 0; line-height: 24px; }
+.bd-article div.admonition > .admonition-title::before, .bd-article div.admonition > .admonition-title::after { display: none; }
+.bd-article div.admonition > :not(.admonition-title) { margin-left: 0; margin-right: 0; padding-right: 0; }
+.bd-article div.admonition > p:not(.admonition-title) { padding-left: 0; }
+.bd-article div.admonition > .admonition-title + * { margin-top: 0; padding-top: 0; }
+.bd-article div.admonition > :last-child { margin-bottom: 0; }
+.bd-article div.admonition ul { padding-left: 22px; }
+/* Question boxes run the title into the question, after a question mark */
+.bd-article div.admonition.question { position: relative; padding-left: 45px; }
+.bd-article div.admonition.question::before { content: "\2753"; position: absolute; left: 17px; top: 20px; font-size: 16px; line-height: 24px; }
+.bd-article div.admonition.question > .admonition-title { float: left; margin: 0 5px 0 0; }
+.bd-article div.admonition.question > .admonition-title::after { content: ":"; display: inline; position: static; font: inherit; color: inherit; background: none; opacity: 1; margin: 0; width: auto; }
 
-div.admonition.overview ul { padding-left: 1.2rem; margin-left: 0; }
+/* Inline code. Long names wrap instead of running off a phone screen */
+.bd-article :not(pre) > code { background: var(--code-tint); color: var(--code-ink); border: 0; border-radius: 4px; padding: 0.2em 0.4em; font-size: 85%; line-height: 1; font-weight: inherit; overflow-wrap: anywhere; }
+.bd-article :not(pre) > code .pre { white-space: normal; }
+.bd-sidebar-secondary code { background: none; border: 0; padding: 0; color: inherit; font-weight: inherit; }
 
-/* Wide equations scroll instead of overflowing on phones */
-div.math { display: block; position: relative; overflow-x: auto; overflow-y: hidden; padding: 2px 0; margin-bottom: 1rem; }
+/* Code blocks: Notion's box, VS Code's Light+ and Dark+ colours (shiki/vscode-code.js) */
+.bd-article div[class*="highlight-"] { margin: 16px 0; }
+html[data-theme] .bd-article div.highlight pre { background: var(--pst-color-surface); color: #000000; border: 0; border-radius: 10px; padding: 32px 22px; font-size: 13.6px; line-height: 20.4px; }
+html[data-theme="dark"] .bd-article div.highlight pre { color: #d4d4d4; }
+pre.vscode span { color: var(--shiki-light); }
+html[data-theme="dark"] pre.vscode span { color: var(--shiki-dark); }
+.bd-article div.highlight button.copybtn { background: var(--pst-color-surface); color: var(--pst-color-text-muted); border: 0; }
+
+/* Equations. Wide ones scroll instead of overflowing on phones */
+div.math { display: block; position: relative; overflow-x: auto; overflow-y: hidden; padding: 2px 0; margin-bottom: 16px; }
 div.math:focus, div.math:focus-visible, div.math:target { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; box-shadow: none; }
-div.math .katex-display { margin: 0.6em 0; }
+div.math .katex-display { margin: 20px 0; }
 /* On phones the equation number follows the equation instead of sitting on top of it */
 @media (max-width: 600px) { .katex-display > .katex > .katex-html > .tag { position: static; padding-left: 1.5em; } }
 
-/* Flat sidebar: course titles, then parts, then chapters */
-.course-nav .course-title { margin: 2.25rem 0 0; padding-bottom: 0.35rem; border-bottom: 1px solid var(--pst-color-border); font-size: 1.3em; font-weight: 600; line-height: 1.3; color: var(--accent); }
-.course-nav .course-title:first-child { margin-top: 0.5rem; }
-.course-nav .course-empty { margin: 0.6rem 0 0; color: var(--pst-color-text-muted); }
-.course-nav p.caption { margin: 1.1rem 0 0.3rem; font-weight: 600; color: var(--pst-color-text-base); }
-.course-nav ul { list-style: none; padding-left: 0.6rem; margin: 0; }
+/* Sidebar: flat, always open. Course titles, then parts, then chapters */
+.bd-sidebar-primary { background: var(--pst-color-surface); }
+html[data-theme="dark"] .bd-sidebar-primary { background: #202020; }
+.bd-sidebar-primary, .bd-sidebar-secondary { font-size: 14px; }
+.bd-sidebar-primary nav.bd-links { font-size: 14px; }
+.course-nav .course-title { margin: 34px 0 0; padding: 0 8px; font-size: 18px; font-weight: 700; line-height: 1.3; color: var(--pst-color-text-base); }
+.course-nav .course-title:first-child { margin-top: 8px; }
+.course-nav .course-empty { margin: 8px 0 0; padding: 0 8px; color: var(--pst-color-text-muted); }
+.course-nav p.caption { margin: 16px 0 3px; padding: 0 8px; font-size: 14px; font-weight: 600; color: var(--pst-color-text-base); }
+.course-nav ul { list-style: none; padding: 0 8px 0 0; margin: 0; }
+.course-nav ul li > a, .course-nav ul li > a.current { display: block; margin: 1px 0; padding: 4px 8px !important; border-radius: 6px; line-height: 20px; font-weight: 500; color: var(--pst-color-text-base); opacity: 0.82; text-decoration: none; box-shadow: none !important; }
+.course-nav ul li > a:hover { background: var(--hover); color: var(--pst-color-text-base); text-decoration: none; box-shadow: none; }
+.course-nav ul li > a.current, .course-nav ul li.current > a { background: var(--selected); opacity: 1; font-weight: 600; }
 
 /* Pair-mask demo */
 .pair-mask { margin: 1.5rem 0; overflow-x: auto; }
@@ -86,7 +119,7 @@ div.math .katex-display { margin: 0.6em 0; }
 
 /* Excalidraw-style concept charts (boxes and arrows drawn by sketch-chart.js) */
 @font-face { font-family: 'Excalifont'; font-display: swap; src: url('fonts/excalifont-latin.woff2') format('woff2'); }
-.bd-article .sketch-chart { position: relative; width: auto; padding: 0; max-width: 700px; margin: 1.5rem auto 2rem; --sketch-fill: var(--accent-soft); font-family: 'Excalifont', 'Lora', serif; text-align: center; }
+.bd-article .sketch-chart { position: relative; width: auto; padding: 0; max-width: 700px; margin: 1.5rem auto 2rem; --sketch-fill: var(--accent-soft); font-family: 'Excalifont', var(--sans); text-align: center; }
 .sketch-chart > svg { position: absolute; inset: 0; color: var(--pst-color-text-base); overflow: visible; pointer-events: none; }
 .sketch-chart .row { position: relative; display: flex; gap: 16px; margin: 0 0 44px; padding: 0; width: auto; }
 .sketch-chart .row:last-child { margin-bottom: 0; }
@@ -106,16 +139,10 @@ div.math .katex-display { margin: 0.6em 0; }
 .sketch-chart .goal, .sketch-chart .goal strong { color: var(--pst-color-background); }
 .sketch-chart:not(.drawn) .goal { background: var(--accent); }
 
-/* Question callouts */
-div.admonition.question { background: none; border: 0; border-left: 4px solid var(--accent); border-radius: 0; box-shadow: none !important; }
-div.admonition.question > .admonition-title { background: none; color: var(--accent); padding-left: 0.6rem; }
-div.admonition.question > .admonition-title::before, div.admonition.question > .admonition-title::after { display: none; }
-.bd-article h4 { font-size: 18px; font-weight: 500; }
-
 /* RoPE diagrams (drawn by rope-figures.js) */
 html[data-theme="light"] { --rope-0: #64748b; --rope-1: #2563eb; --rope-2: #0d9488; --rope-3: #d97706; --rope-4: #9333ea; }
 html[data-theme="dark"] { --rope-0: #94a3b8; --rope-1: #60a5fa; --rope-2: #2dd4bf; --rope-3: #fbbf24; --rope-4: #c084fc; }
-.bd-article .rope-figure { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 28px; width: auto; max-width: 720px; margin: 1.5rem auto 2rem; padding: 0; font-family: 'Excalifont', 'Lora', serif; }
+.bd-article .rope-figure { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 28px; width: auto; max-width: 720px; margin: 1.5rem auto 2rem; padding: 0; font-family: 'Excalifont', var(--sans); }
 .rope-figure p { margin: 0; line-height: 1.6; }
 .rope-figure strong { font-weight: 400; font-size: 1.15em; color: var(--accent); }
 .rope-figure .plane { position: relative; aspect-ratio: 1; color: var(--pst-color-text-base); }
@@ -129,13 +156,3 @@ html[data-theme="dark"] { --rope-0: #94a3b8; --rope-1: #60a5fa; --rope-2: #2dd4b
 .rope-planes .note { color: var(--pst-color-text-muted); }
 .rope-planes .key { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 20px; margin-top: 8px; }
 .rope-planes .key i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; }
-/* Long code names wrap instead of running off a phone screen */
-.bd-article :not(pre) > code { overflow-wrap: anywhere; }
-.bd-article :not(pre) > code .pre { white-space: normal; }
-
-/* Code blocks: VS Code's Dark+ colours in both site themes, applied by shiki/vscode-code.js */
-html[data-theme] .bd-article div.highlight pre { background: #1e1e1e; color: #d4d4d4; border-color: #1e1e1e; }
-html[data-theme="dark"] .bd-article div.highlight pre { border-color: var(--pst-color-border); }
-pre.vscode span { color: var(--shiki-dark); }
-.bd-article div.highlight button.copybtn { background: #2d2d2d; color: #d4d4d4; border-color: #454545; }
-.bd-article div.highlight pre { font-size: 14px; line-height: 1.4; }

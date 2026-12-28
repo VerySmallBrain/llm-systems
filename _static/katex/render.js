@@ -6,3 +6,8 @@ document.querySelectorAll(".math").forEach((el) => {
   katex.render(tex, el, { displayMode: el.tagName === "DIV", throwOnError: false });
   el.prepend(...anchors);
 });
+// An equation only slightly too wide for the column shrinks to fit. Much wider ones scroll.
+document.fonts.ready.then(() => document.querySelectorAll("div.math").forEach((el) => {
+  const fit = el.clientWidth / el.scrollWidth;
+  if (fit < 1 && fit > 0.85) el.style.fontSize = `${Math.floor(fit * 98)}%`;
+}));
