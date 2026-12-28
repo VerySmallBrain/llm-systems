@@ -15,7 +15,7 @@ html_static_path = ["_static"]
 templates_path = ["_templates"]
 html_sidebars = {"**": ["navbar-logo.html", "search-button-field.html", "course-nav.html"]}
 html_css_files = ["custom.css"]
-html_js_files = ["pair-mask.js"]
+html_js_files = ["pair-mask.js", "course-nav.js"]
 html_theme_options = {
     "show_toc_level": 2,
     "home_page_in_toc": False,
@@ -34,37 +34,36 @@ html_theme_options = {
 }
 
 
-# --- Flat sidebar: each page lists only the parts and chapters of its own course ---
-# A course is a folder with an index.md. Its parts are the captioned toctrees in that file.
+# --- Flat sidebar: every course, part and chapter, always visible ---
+# Courses come from the list in the main index.md. Their parts are the captioned
+# toctrees in each course's own index.md.
 def add_course_nav(app, pagename, templatename, context, doctree):
     from docutils import nodes
     from sphinx import addnodes
     from sphinx.environment.adapters.toctree import TocTree
 
     env = app.env
-    folder_index = pagename.split("/")[0] + "/index"
-    in_course = "/" in pagename and folder_index in env.found_docs
-    source = folder_index if in_course else env.config.root_doc
+    root = env.config.root_doc
+    # Pages Sphinx makes itself (such as search) have no document of their own.
+    current = pagename if pagename in env.found_docs else root
 
-    # On pages Sphinx makes itself (such as search) there is no document to resolve from.
-    current = pagename if pagename in env.found_docs else env.config.root_doc
-
-    html = ""
-    for node in env.get_doctree(source).findall(addnodes.toctree):
-        resolved = TocTree(env).resolve(
-            current, app.builder, node, prune=False, maxdepth=1,
-            titles_only=True, collapse=False, includehidden=True,
-        )
-        if resolved is not None:
+    courses = []
+    for course in env.toctree_includes.get(root, []):
+        html = ""
+        for node in env.get_doctree(course).findall(addnodes.toctree):
+            resolved = TocTree(env).resolve(
+                current, app.builder, node, prune=False, maxdepth=1,
+                titles_only=True, collapse=False, includehidden=True,
+            )
+            if resolved is None:
+                continue
             # Keep one level only, so nothing is ever nested.
             for nested in list(resolved.findall(nodes.bullet_list)):
                 if isinstance(nested.parent, nodes.list_item):
                     nested.parent.remove(nested)
             html += app.builder.render_partial(resolved)["fragment"]
-
-    context["course_nav"] = html
-    context["course_index"] = source
-    context["course_title"] = env.titles[source].astext() if in_course else ""
+        courses.append({"title": env.titles[course].astext(), "nav": html})
+    context["courses"] = courses
 
 
 def setup(app):
