@@ -27,7 +27,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (box.classList.contains("plain")) return;
           const c = Math.min(14, h / 4);
           const d = `M${x + c} ${y} H${x + w - c} Q${x + w} ${y} ${x + w} ${y + c} V${y + h - c} Q${x + w} ${y + h} ${x + w - c} ${y + h} H${x + c} Q${x} ${y + h} ${x} ${y + h - c} V${y + c} Q${x} ${y} ${x + c} ${y}Z`;
-          svg.append(pen.path(d, style({ fill: "var(--sketch-fill)", fillStyle: "solid" })));
+          svg.append(pen.path(d, style({ fill: box.classList.contains("goal") ? "var(--accent)" : "var(--sketch-fill)", fillStyle: "solid" })));
         });
         if (i === rows.length - 1) return;
         const mid = o.width / 2;

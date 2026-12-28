@@ -16,4 +16,4 @@ Then open `_build/html/index.html`.
 
 ## Licence
 
-Notes: CC BY-NC-SA 4.0 (`LICENSE-NOTES`). Code: MIT (`LICENSE-CODE`). Fonts: SIL Open Font License. MathJax: Apache 2.0. Rough.js: MIT.
+Notes: CC BY-NC-SA 4.0 (`LICENSE-NOTES`). Code: MIT (`LICENSE-CODE`). Fonts: SIL Open Font License. KaTeX: MIT. Rough.js: MIT.

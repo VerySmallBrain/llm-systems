@@ -13,11 +13,18 @@
 ::::::{container} sketch-chart
 :::::{container} row
 ::::{container} box
-**Every update needs new rollouts**
+**Policy gradient with advantages**
 
 $\nabla_\theta J=\sum_t\mathbb E_{\pi_\theta}[A^{\pi_\theta}\nabla_\theta\log\pi_\theta]$
 
 The samples must come from the current policy
+::::
+:::::
+:::::{container} row
+::::{container} box goal
+**Reuse the rollout data**
+
+Problem: after an update, the old samples come from the wrong policy
 ::::
 :::::
 :::::{container} row
@@ -28,7 +35,7 @@ $\rho_t=\pi_\theta/\pi_{\mathrm{old}}$
 
 $L^{\mathrm{IS}}=\mathbb E_{\pi_{\mathrm{old}}}\left[\sum_t\rho_t\hat A_t\right]$
 
-Reuse old samples by reweighting each action
+Reweight each action, keep the old states
 ::::
 :::::
 :::::{container} row
@@ -48,12 +55,19 @@ While the state distributions stay similar
 ::::
 :::::
 :::::{container} row
+::::{container} box goal
+**Discourage excessive updates**
+
+Problem: the match is only local, and repeated updates move away from it
+::::
+:::::
+:::::{container} row
 ::::{container} box
-**What breaks after an update?**
+**What the surrogate leaves out**
 
 $\displaystyle\frac{p_\theta(S_t,a_t)}{p_{\mathrm{old}}(S_t,a_t)}=\underbrace{\prod_{u<t}\rho_u}_{\text{omitted}}\;\underbrace{\rho_t}_{\text{kept}}$
 
-The surrogate ignores how the prefix probability changed
+How the probability of the prefix has changed
 ::::
 :::::
 :::::{container} row
@@ -62,7 +76,30 @@ The surrogate ignores how the prefix probability changed
 
 $L^{\mathrm{CLIP}}=\mathbb E_{\pi_{\mathrm{old}}}\left[\sum_t\min(\rho_t\hat A_t,\operatorname{clip}(\rho_t)\hat A_t)\right]$
 
-No reward for pushing a ratio further than the clipping range
+No gain from pushing a ratio past the clipping range
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Pessimistic**
+
+$L^{\mathrm{CLIP}}\le L^{\mathrm{IS}}$
+
+Once a token is clipped, its gradient is zero
+::::
+::::{container} box
+**Same starting gradient**
+
+$\nabla_\theta L^{\mathrm{CLIP}}(\theta_{\mathrm{old}})=\nabla_\theta J(\theta_{\mathrm{old}})$
+
+Every ratio is 1, so nothing is clipped
+::::
+:::::
+:::::{container} row
+::::{container} box goal
+**Train the actor and critic together**
+
+Problem: the advantage estimates need a critic, which must itself be learned
 ::::
 :::::
 :::::{container} row
@@ -74,16 +111,50 @@ $\hat V_t^{\mathrm{target}}=\hat A_t+V_{\phi_{\mathrm{old}}}(S_t)$
 Reuses the advantage estimate
 ::::
 ::::{container} box
-**Actor–critic loss**
+**Value regression**
 
-$\mathcal L=-L^{\mathrm{CLIP}}+c_vL^V$
+$L^V=\mathbb E_{\pi_{\mathrm{old}}}\left[\sum_t(V_\phi-\hat V_t^{\mathrm{target}})^2\right]$
 
-Trains the policy and the critic together
+The targets stay fixed
 ::::
 :::::
 :::::{container} row
 ::::{container} box
-**Token-level rewards for RLHF**
+**Actor–critic loss**
+
+$\mathcal L(\theta,\phi)=-L^{\mathrm{CLIP}}(\theta)+c_vL^V(\phi)$
+
+One loss trains both
+::::
+:::::
+:::::{container} row
+::::{container} box goal
+**Adapt PPO to RLHF**
+
+Problem: reward alone does not keep the policy near the reference model
+::::
+:::::
+:::::{container} row
+::::{container} box
+**KL-regularised objective**
+
+$J_{\mathrm{RLHF}}=\mathbb E[R_\psi]-\beta\,\mathbb E_x[D_{\mathrm{KL}}(p_\theta\Vert p_{\mathrm{ref}})]$
+
+Reward, minus a penalty for drifting
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Split the KL into tokens**
+
+$\displaystyle\log\frac{p_\theta(y\mid x)}{p_{\mathrm{ref}}(y\mid x)}=\sum_t\log\frac{\pi_\theta(a_t\mid S_t)}{\pi_{\mathrm{ref}}(a_t\mid S_t)}$
+
+The sequence ratio is a sum of token ratios
+::::
+:::::
+:::::{container} row
+::::{container} box
+**Token-level rewards**
 
 $r_t^{\mathrm{KL}}=-\beta\log(\pi_{\mathrm{old}}/\pi_{\mathrm{ref}})$
 
@@ -119,7 +190,7 @@ Fixed rewards leave out this KL term
 :::::
 :::::{container} row
 ::::{container} box plain
-**Putting it together**
+**Next: turn this into an algorithm**
 
 Outer loop: sample with $\pi_{\mathrm{old}}$, then fix $r_t$, $\hat A_t$ and $\hat V_t^{\mathrm{target}}$
 

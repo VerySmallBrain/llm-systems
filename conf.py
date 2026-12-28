@@ -6,7 +6,9 @@ copyright = "2026, VerySmallBrain"
 extensions = ["myst_parser", "sphinx_copybutton"]
 myst_enable_extensions = ["dollarmath", "amsmath", "colon_fence", "deflist"]
 myst_heading_anchors = 3
-mathjax_path = "mathjax/tex-mml-chtml.js"  # bundled copy, works offline
+# Equations: Sphinx loads this script on pages with maths; it draws them with KaTeX (bundled)
+mathjax_path = "katex/render.js"
+mathjax_options = {"defer": "defer"}
 exclude_patterns = ["_build", ".venv", "README.md"]
 
 html_theme = "sphinx_book_theme"
@@ -14,8 +16,8 @@ html_title = project
 html_static_path = ["_static"]
 templates_path = ["_templates"]
 html_sidebars = {"**": ["navbar-logo.html", "search-button-field.html", "course-nav.html"]}
-html_css_files = ["custom.css"]
-html_js_files = ["pair-mask.js", "course-nav.js", "rough.js", "sketch-chart.js"]
+html_css_files = ["katex/katex.min.css", "custom.css"]
+html_js_files = ["katex/katex.min.js", "pair-mask.js", "course-nav.js", "rough.js", "sketch-chart.js"]
 html_theme_options = {
     "show_toc_level": 2,
     "home_page_in_toc": False,

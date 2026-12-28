@@ -17,7 +17,14 @@
 
 $\nabla_\theta J=\mathbb E_\pi\left[\sum_t G_tu_t\right]$
 
-Valid, but it judges a token by one sampled continuation
+The result of the previous chapter
+::::
+:::::
+:::::{container} row
+::::{container} box goal
+**Show that the advantage is valid credit**
+
+Problem: the return-to-go judges a token by one sampled continuation
 ::::
 :::::
 :::::{container} row
@@ -38,13 +45,20 @@ The token is fixed, so its score is too
 :::::
 :::::{container} row
 ::::{container} box
-**The true advantage**
+**Advantage-weighted policy gradient**
 
 $A^\pi=Q^\pi-V^\pi$
 
 $\nabla_\theta J=\mathbb E_\pi\left[\sum_t A^\pi u_t\right]$
 
 Same gradient, new credit
+::::
+:::::
+:::::{container} row
+::::{container} box goal
+**Find what an estimate must preserve**
+
+Problem: the true advantage is an exact average we cannot compute
 ::::
 :::::
 :::::{container} row
@@ -74,11 +88,11 @@ Zero-mean credit can still give a nonzero gradient
 :::::
 :::::{container} row
 ::::{container} box
-**Replace the advantage with an estimate**
+**Conditional unbiasedness**
 
 $\mathbb E_\pi[\widehat A_t\mid S_t,A_t]=A^\pi$
 
-Assume it is right on average for every prefix and token
+An estimate that is right on average for every prefix and token
 ::::
 :::::
 :::::{container} row

@@ -13,45 +13,68 @@
 ::::::{container} sketch-chart
 :::::{container} row
 ::::{container} box
-**The target**
+**The true advantage**
 
 $A^\pi=Q^\pi-V^\pi$
 
-Both terms are averages we cannot compute exactly
+The credit we want for each token
+::::
+:::::
+:::::{container} row
+::::{container} box goal
+**Express it using state values only**
+
+Problem: $Q^\pi$ would need a second critic
 ::::
 :::::
 :::::{container} row
 ::::{container} box
-**Learned critic**
+**Bellman identity**
 
-$V_\phi=V^\pi+\epsilon$
+$Q^\pi=\mathbb E_\pi[r_t+V^\pi(S_{t+1})\mid S_t,A_t]$
 
-Predicts the state value, with error $\epsilon$
+One reward, then the value of the next prefix
+::::
+:::::
+:::::{container} row
+::::{container} box
+**The advantage as a mean TD residual**
+
+$\delta_t^\pi=r_t+V^\pi(S_{t+1})-V^\pi(S_t)$
+
+$A^\pi=\mathbb E_\pi[\delta_t^\pi\mid S_t,A_t]$
+
+One value function is enough
+::::
+:::::
+:::::{container} row
+::::{container} box goal
+**Build estimators and test them**
+
+Problem: neither these averages nor $V^\pi$ can be computed exactly
 ::::
 :::::
 :::::{container} row
 ::::{container} box
 **Monte Carlo**
 
-$\widehat A_t^{\mathrm{MC}}=G_t-V_\phi(S_t)$
+$G_t-V(S_t)$
 
-Bias: $-\epsilon(S_t)$
-
-Same shift for every token, so the gradient stays unbiased
+Observe every reward
 ::::
 ::::{container} box
 **One-step TD**
 
-$\delta_t=r_t+V_\phi(S_{t+1})-V_\phi(S_t)$
+$r_t+V(S_{t+1})-V(S_t)$
 
-Bias: $\mathbb E_\pi[\epsilon(S_{t+1})\mid S_t,A_t]-\epsilon(S_t)$
-
-The next error can depend on the token, so the gradient can be biased
+Observe one reward, predict the rest
 ::::
 :::::
 :::::{container} row
 ::::{container} box
-**Generalised advantage estimation**
+**Between the two: n-step and GAE**
+
+$\widehat A_t^{(n)}=\sum_{k=t}^{t+n-1}\delta_k$
 
 $\widehat A_t^{\mathrm{GAE}}=\sum_{k\ge t}\lambda^{k-t}\delta_k$
 
@@ -60,36 +83,45 @@ $\lambda=0$ is one-step TD, $\lambda=1$ is Monte Carlo
 :::::
 :::::{container} row
 ::::{container} box
-**Which critic errors remain?**
+**With exact values $V^\pi$**
+
+$\mathbb E_\pi[\widehat A_t^{\pi}\mid S_t,A_t]=A^\pi$
+
+Right on average, so zero mean and an unbiased gradient follow
+::::
+:::::
+:::::{container} row
+::::{container} box
+**With a learned critic $V_\phi=V^\pi+\epsilon$**
 
 $\widehat A_t^{\mathrm{GAE}}=\widehat A_t^{\mathrm{GAE},\pi}-\epsilon(S_t)+F_t^\lambda$
 
-The current error cancels in the gradient; future errors $F_t^\lambda$ may not
+Which properties survive the critic's errors?
 ::::
 :::::
 :::::{container} row
 ::::{container} box
-**Gradient bias**
+**Current error**
+
+$\mathbb E_\pi[\epsilon(S_t)u_t]=0$
+
+Biases the credit, but cancels in the gradient
+::::
+::::{container} box
+**Future errors**
 
 $\Delta_\lambda=\mathbb E_\pi\left[\sum_t F_t^\lambda u_t\right]$
 
-Zero at $\lambda=1$ or with exact values
-::::
-::::{container} box
-**Sampling variance**
-
-$\sum_k\lambda^{2(k-t)}\operatorname{Var}_\pi(\delta_k^\pi)$
-
-For one token's credit with exact values: never falls as $\lambda$ grows
+Can bias the gradient, except at $\lambda=1$
 ::::
 :::::
 :::::{container} row
 ::::{container} box
-**Is the update still useful?**
+**Bias and variance**
 
-$g^\top(g+\Delta_\lambda)>0$
+Larger $\lambda$ leans on sampled rewards, smaller $\lambda$ on the critic
 
-The expected step must still point uphill
+Still useful while $g^\top(g+\Delta_\lambda)>0$
 ::::
 :::::
 :::::{container} row
