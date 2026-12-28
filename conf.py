@@ -5,7 +5,7 @@ copyright = "2026, VerySmallBrain"
 
 extensions = ["myst_parser", "sphinx_copybutton"]
 myst_enable_extensions = ["dollarmath", "amsmath", "colon_fence", "deflist"]
-myst_heading_anchors = 3
+myst_heading_anchors = 4
 # Equations: Sphinx loads this script on pages with maths; it draws them with KaTeX (bundled)
 mathjax_path = "katex/render.js"
 mathjax_options = {"defer": "defer"}

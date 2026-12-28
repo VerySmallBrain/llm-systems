@@ -51,6 +51,7 @@ block_manager.py: cache blocks <block_manager>
 
 scheduler.py: scheduling <scheduler>
 model_runner.py: GPU execution <model_runner>
+llm_engine.py: life of a request <llm_engine>
 ```
 
 These notes quote the source of [nano-vLLM](https://github.com/GeeeekExplorer/nano-vllm), copyright (c) 2025 Xingkai Yu, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-nano-vllm).
