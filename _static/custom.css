@@ -3,16 +3,23 @@
 @font-face { font-family: 'Lora'; font-style: italic; font-weight: 400 700; font-display: swap; src: url('fonts/lora-latin-wght-italic.woff2') format('woff2'); }
 
 
-/* Lora everywhere, except code, equations and the hand-drawn charts */
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/poppins-latin-ext-400-normal.woff2') format('woff2'); unicode-range: U+0100-02AF, U+1E00-1EFF, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/poppins-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 500; font-display: swap; src: url('fonts/poppins-latin-ext-500-normal.woff2') format('woff2'); unicode-range: U+0100-02AF, U+1E00-1EFF, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 500; font-display: swap; src: url('fonts/poppins-latin-500-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 600; font-display: swap; src: url('fonts/poppins-latin-ext-600-normal.woff2') format('woff2'); unicode-range: U+0100-02AF, U+1E00-1EFF, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 600; font-display: swap; src: url('fonts/poppins-latin-600-normal.woff2') format('woff2'); }
+
+/* Text is Lora; headings and menus are Poppins */
 html[data-theme] {
   /* VS Code's own default font list */
   --pst-font-family-monospace: Consolas, Menlo, Monaco, 'Droid Sans Mono', 'Courier New', monospace;
-  --pst-font-family-base: 'Lora', Georgia, serif;
-  --pst-font-family-heading: 'Lora', Georgia, serif;
+  --pst-font-family-base: 'Poppins', system-ui, sans-serif;
+  --pst-font-family-heading: 'Poppins', system-ui, sans-serif;
 }
 .bd-article { font-family: 'Lora', Georgia, serif; font-size: 16px; }
 .bd-article p, .bd-article li { line-height: 1.5; }
-.bd-article h1, .bd-article h2, .bd-article h3 { font-weight: 600; letter-spacing: -0.01em; line-height: 1.25; }
+.bd-article h1, .bd-article h2, .bd-article h3 { font-weight: 500; letter-spacing: -0.02em; line-height: 1.25; }
 .bd-article h1 { font-size: 40px; }
 .bd-article h2 { font-size: 32px; }   /* 24pt */
 .bd-article h3 { font-size: 21px; }
@@ -20,9 +27,9 @@ html[data-theme] {
   .bd-article h1 { font-size: 32px; }
   .bd-article h2 { font-size: 26px; }
 }
-.bd-article .admonition-title { font-family: 'Lora', Georgia, serif; font-weight: 600; }
+.bd-article .admonition-title { font-family: 'Poppins', system-ui, sans-serif; font-weight: 600; }
 .bd-sidebar-primary nav.bd-links, .bd-sidebar-secondary { font-size: 0.94em; }
-.pair-mask { font-family: 'Lora', Georgia, serif; font-size: 15px; }
+.pair-mask { font-family: 'Poppins', system-ui, sans-serif; font-size: 15px; }
 
 /* Site colours. Change --accent to restyle the whole site. */
 html[data-theme="light"] { --accent: #1f4e9c; --accent-soft: #ebf0f9; }
@@ -103,7 +110,7 @@ div.math .katex-display { margin: 0.6em 0; }
 div.admonition.question { background: none; border: 0; border-left: 4px solid var(--accent); border-radius: 0; box-shadow: none !important; }
 div.admonition.question > .admonition-title { background: none; color: var(--accent); padding-left: 0.6rem; }
 div.admonition.question > .admonition-title::before, div.admonition.question > .admonition-title::after { display: none; }
-.bd-article h4 { font-size: 18px; font-weight: 600; }
+.bd-article h4 { font-size: 18px; font-weight: 500; }
 
 /* RoPE diagrams (drawn by rope-figures.js) */
 html[data-theme="light"] { --rope-0: #64748b; --rope-1: #2563eb; --rope-2: #0d9488; --rope-3: #d97706; --rope-4: #9333ea; }
@@ -126,9 +133,9 @@ html[data-theme="dark"] { --rope-0: #94a3b8; --rope-1: #60a5fa; --rope-2: #2dd4b
 .bd-article :not(pre) > code { overflow-wrap: anywhere; }
 .bd-article :not(pre) > code .pre { white-space: normal; }
 
-/* Code blocks: VS Code's Light+ and Dark+ colours, applied by shiki/vscode-code.js */
-pre.vscode span { color: var(--shiki-light); }
-html[data-theme="light"] .bd-article div.highlight pre { background: #ffffff; color: #000000; }
-html[data-theme="dark"] .bd-article div.highlight pre { background: #1e1e1e; color: #d4d4d4; }
-html[data-theme="dark"] pre.vscode span { color: var(--shiki-dark); }
+/* Code blocks: VS Code's Dark+ colours in both site themes, applied by shiki/vscode-code.js */
+html[data-theme] .bd-article div.highlight pre { background: #1e1e1e; color: #d4d4d4; border-color: #1e1e1e; }
+html[data-theme="dark"] .bd-article div.highlight pre { border-color: var(--pst-color-border); }
+pre.vscode span { color: var(--shiki-dark); }
+.bd-article div.highlight button.copybtn { background: #2d2d2d; color: #d4d4d4; border-color: #454545; }
 .bd-article div.highlight pre { font-size: 14px; line-height: 1.4; }
