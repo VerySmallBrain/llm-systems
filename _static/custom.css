@@ -76,3 +76,21 @@ div.math { overflow-x: auto; overflow-y: hidden; }
 .pair-mask select { font: inherit; color: inherit; background: var(--pst-color-background); border: 1px solid var(--pst-color-border); border-radius: 4px; padding: 0.2rem 0.4rem; }
 .pair-mask select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pair-mask .result { margin: 0.75rem 0 0; }
+
+/* Excalidraw-style concept charts (boxes and arrows drawn by sketch-chart.js) */
+@font-face { font-family: 'Excalifont'; font-display: swap; src: url('fonts/excalifont-latin.woff2') format('woff2'); }
+.bd-article .sketch-chart { position: relative; width: auto; padding: 0; max-width: 700px; margin: 1.5rem auto 2rem; --sketch-fill: var(--accent-soft); font-family: 'Excalifont', 'Poppins', sans-serif; text-align: center; }
+.sketch-chart > svg { position: absolute; inset: 0; color: var(--pst-color-text-base); overflow: visible; pointer-events: none; }
+.sketch-chart .row { position: relative; display: flex; gap: 16px; margin: 0 0 44px; padding: 0; width: auto; }
+.sketch-chart .row:last-child { margin-bottom: 0; }
+.sketch-chart .box { flex: 1 1 0; min-width: 0; max-width: none; width: auto; margin: 0; padding: 14px 12px; }
+.sketch-chart:not(.drawn) .box:not(.plain) { border: 1px solid var(--pst-color-border); border-radius: 12px; }
+.sketch-chart .box p { margin: 0 0 6px; line-height: 1.4; }
+.sketch-chart .box p:last-child { margin-bottom: 0; }
+.sketch-chart strong { font-weight: 400; font-size: 1.15em; color: var(--accent); }
+@media (max-width: 600px) {
+  .sketch-chart .row { flex-direction: column; }
+  .sketch-chart .box { flex: none; }
+}
+.sketch-chart .box .math { font-size: 1.35em; }
+.sketch-chart a { font-size: 1em; }

@@ -6,7 +6,7 @@ Working notes on how language models are trained, served and run on GPUs, organi
 
 | Course | What it covers | Status |
 |---|---|---|
-| {doc}`Post-training <post-training/index>` | KL divergence, supervised fine-tuning, reward models, RLHF and DPO | 12 chapters |
+| {doc}`Post-training <post-training/index>` | KL divergence, supervised fine-tuning, reward models, RLHF, DPO and PPO | 17 chapters |
 | {doc}`nano-vLLM <nano-vllm/index>` | How a small inference engine serves a model, file by file | In progress |
 | {doc}`GPU kernel programming <gpu-kernels/index>` | How the GPU runs a kernel, and how to write fast ones | Planned |
 
