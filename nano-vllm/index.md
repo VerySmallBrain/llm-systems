@@ -38,7 +38,7 @@ sequence.py: requests <sequence>
 block_manager.py: cache blocks <block_manager>
 scheduler.py: scheduling <scheduler>
 model_runner.py: GPU execution <model_runner>
-llm_engine.py: life of a request <llm_engine>
+llm_engine.py: generation loop <llm_engine>
 ```
 
 ```{toctree}

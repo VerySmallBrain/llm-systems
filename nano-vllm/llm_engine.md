@@ -1,4 +1,4 @@
-# llm_engine.py: the life of a request
+# llm_engine.py: the generation loop
 
 :::{admonition} Overview
 :class: overview
