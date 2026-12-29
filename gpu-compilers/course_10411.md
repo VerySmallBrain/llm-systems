@@ -62,6 +62,6 @@ The {doc}`nano-vLLM <../nano-vllm/index>` course follows Qwen3-0.6B through PyTo
 | Query, key and value | $(4096,1024)$ | $(1024,32,2,64)$ |
 | Gate and up | $(6144,1024)$ | $(1024,2,3072)$ |
 
-Both layouts hold the same number of values. nano-vLLM puts the output features first. The UOps version puts the 1024 inputs first and gives the heads their own axis: $32=16+8+8$ query, key and value heads, each with $2\times64=128$ features. The two halves of 64 are the pairs that rotary embedding rotates.
+Both layouts hold the same number of values. nano-vLLM puts the output features first. The UOps version puts the 1024 input features first and gives the heads their own axis: $32=16+8+8$ query, key and value heads, each with $2\times64=128$ output features. The two halves of 64 are the pairs that rotary embedding rotates.
 
 To compare them, read {doc}`qwen3.py <../nano-vllm/qwen3>` and {doc}`linear.py <../nano-vllm/linear>` first. Then {doc}`the Qwen3 chapter <qwen3>` puts both versions next to a third one, in tinygrad.

@@ -36,7 +36,7 @@ A **range** is one loop variable: `range 3` takes the values 0, 1 and 2. {doc}`r
 | Range | Values | Meaning |
 |---|---|---|
 | $i$ | 0, 1 | token |
-| $j$ | 0 to 7 | output column |
+| $j$ | 0 to 7 | output feature |
 | $k$ | 0, 1, 2 | input feature, the axis being summed |
 
 ## Turn output indices into input indices
@@ -156,7 +156,7 @@ $$
 Y[8i+j]=\sum_{k=0}^{2}X[3i+k]\;W[8k+j]
 $$
 
-Check the second number of token 1's key, at $i=1$, $j=5$. The sum reads positions 3, 4 and 5 of $X$, which hold 4, 5 and 6, and positions 5, 13 and 21 of $W$, which hold 3, $-2$ and 1. The result is $4\times3+5\times(-2)+6\times1=8$, written to position $8+5=13$ of $Y$.
+Check the second output feature of token 1's key, at $i=1$, $j=5$. The sum reads positions 3, 4 and 5 of $X$, which hold 4, 5 and 6, and positions 5, 13 and 21 of $W$, which hold 3, $-2$ and 1. The result is $4\times3+5\times(-2)+6\times1=8$, written to position $8+5=13$ of $Y$.
 
 ### 2.2 When division remains
 

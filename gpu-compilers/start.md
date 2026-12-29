@@ -12,13 +12,13 @@ This chapter goes through the whole path once, without details. The later chapte
 
 ## The calculation
 
-In nano-vLLM, a layer turns each token's features into queries, keys and values with one packed multiplication, explained in {doc}`linear.py <../nano-vllm/linear>`. Here is a version small enough to do by hand. Two tokens go in with three features each, one row of $X$ for each token.
+In nano-vLLM, a layer turns each token's input features into queries, keys and values with one packed multiplication, explained in {doc}`linear.py <../nano-vllm/linear>`. Here is a version small enough to do by hand. Two tokens go in with 3 input features each, one row of $X$ for each token.
 
 $$
 X=\begin{bmatrix}1&2&3\\4&5&6\end{bmatrix}
 $$
 
-The packed weight $W$ has one row for each input feature. Its eight columns belong to four heads: two for queries, one for keys and one for values. The head dimension is 2, so each head has two columns.
+The packed weight $W$ has one row for each input feature and one column for each output feature. The 8 output features belong to four heads: two for queries, one for keys and one for values. That makes 2 output features for each head, a number called the head dimension.
 
 $$
 \small
@@ -29,16 +29,16 @@ W=\left[\begin{array}{cc|cc|cc|cc}
 \end{array}\right]
 $$
 
-The weight is stored input by output, $(3,8)$, so the product is simply $Y=XW$, of shape $(2,8)$. Token 1 goes in as the three numbers 4, 5 and 6, and comes out as eight:
+The weight is stored input by output, $(3,8)$, so the product is simply $Y=XW$, of shape $(2,8)$. Token 1 goes in with the input features 4, 5 and 6, and comes out with 8 output features:
 
-| Head | Columns | Token 1 in $Y$ |
+| Head | Output features | Token 1 in $Y$ |
 |---|---|---|
 | Query 0 | 0–1 | 16, 11 |
 | Query 1 | 2–3 | 3, 12 |
 | Key | 4–5 | −1, **8** |
 | Value | 6–7 | 31, −2 |
 
-We follow one of these numbers throughout: the 8, in row 1 and column 5. It is the second number of token 1's key, and like every output it uses all three input features.
+We follow one of these numbers throughout: the 8, in row 1 and column 5. It is the second output feature of token 1's key. Like every output feature, it uses all 3 input features.
 
 $$
 \begin{aligned}
@@ -70,7 +70,7 @@ So the program has to become something like this.
 ```c
 // Simplified from the C that tinygrad generates
 for (int i = 0; i < 2; i++) {          // token
-  for (int j = 0; j < 8; j++) {        // output column
+  for (int j = 0; j < 8; j++) {        // output feature
     float total = 0;
     for (int k = 0; k < 3; k++) {      // input feature
       total = total + X[i*3 + k] * W[k*8 + j];
