@@ -23,6 +23,7 @@ import torch
 from torch import nn
 from safetensors import safe_open
 
+
 def default_weight_loader(param: nn.Parameter, loaded_weight: torch.Tensor):
     param.data.copy_(loaded_weight)
 
@@ -219,6 +220,7 @@ The checkpoint loader would then retrieve `param.loading_function`. We can isola
 class Parameter:
     pass
 
+
 class Linear:
     def __init__(self):
         self.weight = Parameter()
@@ -227,9 +229,11 @@ class Linear:
     def weight_loader(self):
         print(type(self).__name__)
 
+
 class MergedLinear(Linear):
     def weight_loader(self):
         print("Merged loader:", type(self).__name__)
+
 
 layer = MergedLinear()
 param = layer.weight
