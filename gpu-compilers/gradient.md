@@ -15,13 +15,21 @@ Source file: [mixin/gradient.py](https://github.com/tinygrad/tinygrad/blob/v0.15
 To train the packed weight $W$, we need to know how each of its 24 numbers affects the loss. We use the simplest possible loss, one output number:
 
 $$
-L=Y_{1,5}=X_{1,0}W_{0,5}+X_{1,1}W_{1,5}+X_{1,2}W_{2,5}=4\times3+5\times(-2)+6\times1=8
+\begin{aligned}
+L&=Y_{1,5}\\
+&=X_{1,0}W_{0,5}+X_{1,1}W_{1,5}+X_{1,2}W_{2,5}\\
+&=4\times3+5\times(-2)+6\times1\\
+&=8
+\end{aligned}
 $$
 
 The gradients can be read off. If $W_{2,5}$ grows by a small amount $\epsilon$, then $L$ grows by $6\epsilon$, because $W_{2,5}$ is multiplied by $X_{1,2}=6$. In the same way, $X_{1,2}$ is multiplied by $W_{2,5}=1$.
 
 $$
-\frac{\partial L}{\partial W_{k,5}}=X_{1,k}=(4,5,6),\qquad\frac{\partial L}{\partial X_{1,k}}=W_{k,5}=(3,-2,1)
+\begin{aligned}
+\frac{\partial L}{\partial W_{k,5}}&=X_{1,k}=(4,5,6)\\[4pt]
+\frac{\partial L}{\partial X_{1,k}}&=W_{k,5}=(3,-2,1)
+\end{aligned}
 $$
 
 All other gradients are 0. The question is how a program finds these numbers from the graph alone.
@@ -197,8 +205,12 @@ These are the steps for $L=Y_{1,5}$. The loss is written as `(y * mask).sum()`, 
 Between the multiplication and the last three rows, each gradient is summed to the shape of its input, as in section 1.5. The results are
 
 $$
-\frac{\partial L}{\partial X}=\begin{bmatrix}0&0&0\\3&-2&1\end{bmatrix},\qquad
-\frac{\partial L}{\partial W}=\left[\begin{array}{cccc|cc|cc}
+\frac{\partial L}{\partial X}=\begin{bmatrix}0&0&0\\3&-2&1\end{bmatrix}
+$$
+
+$$
+\small
+\frac{\partial L}{\partial W}=\left[\begin{array}{cc|cc|cc|cc}
 0&0&0&0&0&4&0&0\\
 0&0&0&0&0&5&0&0\\
 0&0&0&0&0&6&0&0

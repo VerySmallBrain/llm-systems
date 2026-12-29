@@ -120,7 +120,7 @@ These are the 18 kernels of one middle layer during prefill, in order.
 | 3 | the packed projection | `qkv_proj` |
 | 4 | the rows of the rotary table for these positions | `cos_sin_cache[positions]` |
 | 5, 6 | $\frac{1}{\text{RMS}}$ of each query head, then of each key head | `q_norm`, `k_norm` |
-| 7, 8 | queries, normalised and rotated, one half of the features each | `q_norm`, `rotary_emb` |
+| 7, 8 | queries, normalised and rotated, one half of the head dimension each | `q_norm`, `rotary_emb` |
 | 9, 10 | the same for keys | `k_norm`, `rotary_emb` |
 | 11 | scores: dot product, scale and mask | FlashAttention |
 | 12, 13 | the largest score of a row, then $\frac{1}{\text{sum}}$ of the exponentials | FlashAttention |
@@ -139,7 +139,7 @@ Every cut follows from the two rules in {doc}`rangeify.py <rangeify>`. A result 
 
 ### Three things that are never stored
 
-The C below comes from a smaller model, because its numbers are easier to read: 5 tokens, 4 query heads, 2 key heads and 6 features for each head. These are lines from kernel 11.
+The C below comes from a smaller model, because its numbers are easier to read: 5 tokens, 4 query heads, 2 key heads and a head dimension of 6. These are lines from kernel 11.
 
 ```c
 int alu2 = ((Lidx1*3)+Lidx0_1+(Lidx2*12));
@@ -196,7 +196,7 @@ return self.down_proj((gate.silu() * up).contiguous())
 
 These times are from one CPU with tinygrad's default optimisations. A GPU will give other numbers.
 
-The authors know about this. tinygrad's own language model code has the same `.contiguous()` in the same place, with a comment that the need for it should go away. Softmax has a smaller version of the problem: kernel 14 calculates each exponential again for every value feature. Storing the attention weights brings it from 10.7 to 2.3 ms.
+The authors know about this. tinygrad's own language model code has the same `.contiguous()` in the same place, with a comment that the need for it should go away. Softmax has a smaller version of the problem: kernel 14 calculates each exponential again for every column of the values. Storing the attention weights brings it from 10.7 to 2.3 ms.
 
 nano-vLLM doesn't have this problem. `F.linear` can only read numbers from memory, so `SiluAndMul` has to return a finished tensor. That is exactly the cut that is missing here. A boundary between two library calls looks like a limitation, and in this case it is the faster design.
 
@@ -234,7 +234,7 @@ $$
 
 The 32 heads are 16 for queries, 8 for keys and 8 for values. The two halves are the two parts that {doc}`rotary embedding <../nano-vllm/rotary_embedding>` combines, so $p$ and $i$ say which numbers rotate together. Choosing a query, key or value is now an index, not a split.
 
-You have already seen this layout. The weight $W$ of this book has 3 input features and 4 heads (Q, Q, K, V) with 2 features each. As $(3,4,2,1)$, its column is $j=2h+p$. The number that every chapter followed, $Y_{1,5}=8$, is token 1, head 2 and half 1: the second half of a key.
+You have already seen this layout. The weight $W$ of this book has 3 input features and 4 heads (Q, Q, K, V) of dimension 2. As $(3,4,2,1)$, its column is $j=2h+p$. The number that every chapter followed, $Y_{1,5}=8$, is token 1, head 2 and half 1: the second half of a key.
 
 ## What this chapter leaves out
 

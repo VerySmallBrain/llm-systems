@@ -12,23 +12,40 @@ This chapter goes through the whole path once, without details. The later chapte
 
 ## The calculation
 
-In nano-vLLM, a layer turns each token's features into queries, keys and values with one packed multiplication, explained in {doc}`linear.py <../nano-vllm/linear>`. Here is a version small enough to do by hand. Two tokens have three features each. The packed weight has eight output columns.
+In nano-vLLM, a layer turns each token's features into queries, keys and values with one packed multiplication, explained in {doc}`linear.py <../nano-vllm/linear>`. Here is a version small enough to do by hand. Two tokens go in with three features each, one row of $X$ for each token.
 
 $$
-X=\begin{bmatrix}1&2&3\\4&5&6\end{bmatrix},\qquad
-W=\left[\begin{array}{cccc|cc|cc}
-1&0&2&-1&0&3&1&2\\
-0&1&-1&2&1&-2&3&-2\\
-2&1&0&1&-1&1&2&0
+X=\begin{bmatrix}1&2&3\\4&5&6\end{bmatrix}
+$$
+
+The packed weight $W$ has one row for each input feature. Its eight columns belong to four heads: two for queries, one for keys and one for values. The head dimension is 2, so each head has two columns.
+
+$$
+\small
+W=\left[\begin{array}{cc|cc|cc|cc}
+1&0&2&\text{-}1&0&3&1&2\\
+0&1&\text{-}1&2&1&\text{-}2&3&\text{-}2\\
+2&1&0&1&\text{-}1&1&2&0
 \end{array}\right]
 $$
 
-Columns 0–3 hold two query heads, columns 4–5 one key head and columns 6–7 one value head. Each head has two features. The weight is stored input by output, $(3,8)$, so the product is simply $Y=XW$, of shape $(2,8)$.
+The weight is stored input by output, $(3,8)$, so the product is simply $Y=XW$, of shape $(2,8)$. Token 1 goes in as the three numbers 4, 5 and 6, and comes out as eight:
 
-We follow one number throughout: the second key feature of token 1. That is row 1, column 5.
+| Head | Columns | Token 1 in $Y$ |
+|---|---|---|
+| Query 0 | 0–1 | 16, 11 |
+| Query 1 | 2–3 | 3, 12 |
+| Key | 4–5 | −1, **8** |
+| Value | 6–7 | 31, −2 |
+
+We follow one of these numbers throughout: the 8, in row 1 and column 5. It is the second number of token 1's key, and like every output it uses all three input features.
 
 $$
-Y_{1,5}=\sum_{k=0}^{2}X_{1,k}\,W_{k,5}=4\times3+5\times(-2)+6\times1=8
+\begin{aligned}
+Y_{1,5}&=\sum_{k=0}^{2}X_{1,k}\,W_{k,5}\\
+&=4\times3+5\times(-2)+6\times1\\
+&=8
+\end{aligned}
 $$
 
 In tinygrad the whole calculation is one line.

@@ -74,7 +74,10 @@ These limits are called **bounds**. They may be wider than the true values, but 
 $3i+k$ lies between 0 and 5. Dividing any such number by 6 gives 0 with the number itself left over.
 
 $$
-(3i+k)\ //\ 6=0,\qquad (3i+k)\bmod6=3i+k
+\begin{aligned}
+(3i+k)\ //\ 6&=0\\
+(3i+k)\bmod6&=3i+k
+\end{aligned}
 $$
 
 In general, if the smallest and the largest value give the same quotient $q$, every value in between does too. Then $x\ //\ y=q$ and $x\bmod y=x-qy$.

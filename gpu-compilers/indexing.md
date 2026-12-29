@@ -126,7 +126,7 @@ Each product counts how many numbers lie between two neighbouring entries of tha
 **Pad** adds zeros around a tensor. With one column of zeros on the left of $X$, output column $c$ reads input column $c-1$. For $c=0$ that would be column $-1$, which doesn't exist. No arithmetic can fix this, because the zero isn't stored anywhere. The rule therefore returns an index together with a condition:
 
 $$
-(r,c)\ \longrightarrow\ \left(r,\ c-1\ \text{ if }c\ge1,\ \text{otherwise invalid}\right)
+(r,c)\ \longrightarrow\ \begin{cases}(r,\ c-1)&\text{if }c\ge1\\\text{invalid}&\text{otherwise}\end{cases}
 $$
 
 An invalid index means "don't read, use 0".
@@ -144,7 +144,10 @@ Each operation knows nothing about the others. How does a chain of them end as o
 Every rule takes a list of indices and returns a list of indices, so the result of one rule can be passed straight to the next. $W$ goes through two operations on its way from memory to the multiplication: a reshape, then a permute. The compiler starts at the multiplication, so it applies the rule for the permute first and the rule for the reshape second.
 
 $$
-(0,j,k)\ \xrightarrow{\ \text{permute }[0\ 2\ 1]\ }\ (0,k,j)\ \xrightarrow{\ \text{reshape }24\rightarrow1\times3\times8\ }\ 8k+j
+\begin{aligned}
+(0,j,k)&\ \xrightarrow{\ \text{permute }[0\ 2\ 1]\ }\ (0,k,j)\\
+&\ \xrightarrow{\ \text{reshape }24\rightarrow1\times3\times8\ }\ 8k+j
+\end{aligned}
 $$
 
 After the last rule, no movement operation is left. The matrix multiplication has become three positions:
@@ -153,7 +156,7 @@ $$
 Y[8i+j]=\sum_{k=0}^{2}X[3i+k]\;W[8k+j]
 $$
 
-Check the second key feature of token 1, at $i=1$, $j=5$. The sum reads positions 3, 4 and 5 of $X$, which hold 4, 5 and 6, and positions 5, 13 and 21 of $W$, which hold 3, $-2$ and 1. The result is $4\times3+5\times(-2)+6\times1=8$, written to position $8+5=13$ of $Y$.
+Check the second number of token 1's key, at $i=1$, $j=5$. The sum reads positions 3, 4 and 5 of $X$, which hold 4, 5 and 6, and positions 5, 13 and 21 of $W$, which hold 3, $-2$ and 1. The result is $4\times3+5\times(-2)+6\times1=8$, written to position $8+5=13$ of $Y$.
 
 ### 2.2 When division remains
 
