@@ -1,75 +1,131 @@
 # Compilers for GPU kernels
 
-How a compiler turns a model written as tensor operations into fast GPU kernels. This course follows [10-411: Compilers for Machine Learning](https://10-411.com/), which George Hotz teaches at Carnegie Mellon University in Spring 2027.
+How a compiler turns one line of tensor code into a kernel, file by file. The code explained here is **tinygrad v0.15.0**.
 
-The {doc}`GPU kernel programming <../gpu-kernels/index>` course writes kernels by hand. This one builds the program that writes them.
+The {doc}`GPU kernel programming <../gpu-kernels/index>` course is about writing kernels by hand. This one is about the program that writes them.
 
-## Links
+## The codebase
 
-| Link | What it is |
+[tinygrad](https://github.com/tinygrad/tinygrad) is a deep learning framework by George Hotz's company, tiny corp. Its tensors look like PyTorch's, and it can train and run the same kinds of model. The difference is underneath. PyTorch normally calls kernels that people wrote in advance. tinygrad contains its own compiler and generates each kernel when it is needed.
+
+| Detail | tinygrad |
 |---|---|
-| [Course homepage](https://10-411.com/) | Schedule, grading, rules and assignments |
-| [Technical syllabus](https://gist.github.com/geohot/4768597d9dc536446ee2d5de1f29e89d) | George Hotz's own week-by-week outline, with the operations each week adds |
-| [Week 1 assignment](https://10-411.com/assignments/week1.pdf) | A draft PDF: compile and check small programs |
-| [tinygrad](https://github.com/tinygrad/tinygrad) | His deep learning framework, whose compiler uses the same kind of graph. MIT licence. |
-| [tinygrad developer docs](https://docs.tinygrad.org/developer/developer/) | How a tensor operation becomes a kernel |
-| [Qwen3 written in UOps](https://gist.github.com/geohot/8a91117a3c01d83893266affeee4e073) | All of Qwen3-0.6B as one short program for the course's compiler |
+| Version | [v0.15.0](https://github.com/tinygrad/tinygrad/tree/v0.15.0), commit `c93099d08`, 25 December 2026 |
+| Language | Python, 34,461 lines without generated files |
+| Licence | MIT |
+| Install | `pip install tinygrad==0.15.0` |
 
-The homepage says the course will have its own GitHub repository, but there was no link to it when this page was last checked, on 28 December 2026. The homepage is still marked as a draft. The assignments will be public, but [the lectures won't be](https://x.com/__tinygrad__/status/2117829167400267856).
+More than half of those lines are drivers, renderers for particular devices, layers and a server for language models. The path from a tensor to a kernel goes through far fewer files. The folders `late/` and `opt/` are inside `codegen/`.
 
-## What the course builds
+| File | Lines | What it does | Chapter |
+|---|---|---|---|
+| `uop/ops.py` | 1,934 | The graph, and the engine that rewrites it | {doc}`The graph <uop>`, {doc}`Rewriting <rewrite>` |
+| `uop/symbolic.py`, `uop/divandmod.py` | 597 | Simplifies arithmetic | {doc}`Simplifying <symbolic>` |
+| `codegen/indexing.py` | 44 | Turns shapes into memory positions | {doc}`Movement operations <indexing>` |
+| `codegen/rangeify.py` | 206 | Creates loops and splits the program into kernels | {doc}`Graph to kernels <rangeify>` |
+| `codegen/__init__.py` | 745 | Runs the lowering passes on one kernel | {doc}`Sums and reads <lowering>` |
+| `late/linearizer.py` | 89 | Puts the graph in order | {doc}`Graph to list <linearizer>` |
+| `renderer/cstyle.py` | 633 | Writes C and CUDA | {doc}`List to C <cstyle>` |
+| `opt/postrange.py`, `opt/heuristic.py` | 441 | Makes loops faster | {doc}`Speed <postrange>` |
+| `codegen/gpudims.py` | 93 | Turns loops into threads | {doc}`GPU threads <gpudims>` |
+| `mixin/gradient.py` | 134 | Builds the backward pass | {doc}`Gradients <gradient>` |
 
-Students write one compiler from scratch and add to it every week. It starts with simple arithmetic and ends with a language model that improves GPU kernels.
+## The book
 
-Every program is a graph of small operations called **UOps**. Compiling means rewriting that graph, step by step, until it can be printed as C or GPU code.
+No knowledge of compilers is needed. Every chapter uses the same small example: two tokens go through the packed query, key and value projection from {doc}`nano-vLLM's linear.py <../nano-vllm/linear>`.
 
-| Week | Starts (2027) | Topic |
-|---|---|---|
-| 1 | 20 Jan | UOps and rewrites |
-| 2 | 27 Jan | Loads, stores and memory |
-| 3 | 3 Feb | Loops, rendering and runtime |
-| 4 | 10 Feb | Rangeify, reduce and materialisation |
-| 5 | 17 Feb | Movement operations |
-| 6 | 24 Feb | Autodiff and speed |
-| 7 | 3 Mar | Memory hierarchies, kernels and threading |
-| 8 | 17 Mar | GPUs |
-| 9 | 24 Mar | Multiple GPUs and sharding |
-| 10 | 31 Mar | Formal verification |
-| 11 | 7 Apr | LLM-based optimisation |
-| 12–14 | 14 Apr | Final project |
-
-**What to know first.** The course requires [15-213](https://www.cs.cmu.edu/~213/), on computer systems, and [10-301](https://www.cs.cmu.edu/~10301/), on machine learning. The syllabus also expects you to be comfortable with C and some GPU programming.
-
-**Rules worth copying when studying alone:**
-
-- Write the tests first. Each week's tests are due two days before the compiler.
-- Don't build on BLAS, cuBLAS, PyTorch, MLIR, Triton or tinygrad. Clang, LLVM and the CUDA APIs are allowed. So tinygrad is there to read, not to use.
-- AI can explain ideas, help debug your code and write tests. It can't write or rewrite the compiler.
-
-## From tensor to kernel in tinygrad
-
-| Stage | What happens |
+| Part | Question it answers |
 |---|---|
-| Frontend | Tensor operations build a graph of UOps. Nothing runs yet. |
-| Scheduler | The graph is split into pieces that each fit in one kernel. |
-| Lowering | Each piece becomes a flat list of UOps, then source code, then a binary. |
-| Execution | The kernels are launched on the device in order. |
+| {doc}`The graph <start>` | How is a program stored, and how can parts of it be replaced safely? |
+| {doc}`From tensors to loops <indexing>` | How do shapes become loops and memory positions? |
+| {doc}`From loops to C <lowering>` | How does a graph without an order become a list of instructions? |
+| {doc}`Speed and GPUs <postrange>` | How can the same arithmetic run faster, and on many threads? |
+| {doc}`Training <gradient>` | How is the backward pass built from the forward graph? |
+| {doc}`Traces <trace_projection>` | What does the whole graph look like after each step? |
 
-## The same model, two ways
+**What is left out:** the parts of these files that the example never reaches, and everything about running a finished kernel. That includes tensor cores, several GPUs, image textures, search over kernels and the device drivers.
 
-The {doc}`nano-vLLM <../nano-vllm/index>` course follows Qwen3-0.6B through PyTorch modules. The UOps version runs the same model without them, and it packs the same projections together:
+## Try it
 
-| Weight, for one layer | nano-vLLM | UOps version |
-|---|---|---|
-| Query, key and value | $(4096,1024)$ | $(1024,32,2,64)$ |
-| Gate and up | $(6144,1024)$ | $(1024,2,3072)$ |
+```python
+# example.py
+from tinygrad import Tensor
+X = Tensor([[1., 2, 3], [4, 5, 6]]).realize()
+W = Tensor([[1., 0, 2, -1, 0, 3, 1, 2],
+            [0, 1, -1, 2, 1, -2, 3, -2],
+            [2, 1, 0, 1, -1, 1, 2, 0]]).realize()
+print((X @ W).tolist())
+```
 
-Both layouts hold the same number of values. nano-vLLM puts the output features first. The UOps version puts the 1024 inputs first and gives the heads their own axis: $32=16+8+8$ query, key and value heads, each with $2\times64=128$ features. The two halves of 64 are the pairs that rotary embedding rotates.
+On a CPU, tinygrad needs [clang](https://clang.llvm.org/) to compile the C.
 
-To compare them, read {doc}`qwen3.py <../nano-vllm/qwen3>` and {doc}`linear.py <../nano-vllm/linear>` first.
+```bash
+# Print the generated C
+DEV=CPU NOOPT=1 DEBUG=4 python3 example.py
+# Open the graph after every pass in a browser
+DEV=CPU NOOPT=1 VIZ=1 python3 example.py
+```
+
+## How it was written
+
+This book is a first draft that Claude, an AI model, wrote in one pass from the source code. It was written after studying how the {doc}`nano-vLLM <../nano-vllm/index>` course explains its code. A program compared every quoted line with the source, and the graphs, kernels and results were recorded from real runs. {doc}`How this book was made <method>` describes the steps, the checks and what they can't catch.
 
 ```{toctree}
 :hidden:
+:caption: Part I, The graph
 
-Overview and links <self>
+From a tensor product to C <start>
+ops.py: the UOp graph <uop>
+ops.py: rewriting the graph <rewrite>
+symbolic.py: simplifying <symbolic>
 ```
+
+```{toctree}
+:hidden:
+:caption: Part II, Tensors to loops
+
+indexing.py: movement operations <indexing>
+rangeify.py: graph to kernels <rangeify>
+```
+
+```{toctree}
+:hidden:
+:caption: Part III, Loops to C
+
+codegen: sums and reads <lowering>
+linearizer.py: graph to list <linearizer>
+cstyle.py: list to C <cstyle>
+```
+
+```{toctree}
+:hidden:
+:caption: Part IV, Speed and GPUs
+
+postrange.py: faster loops <postrange>
+gpudims.py: loops to threads <gpudims>
+```
+
+```{toctree}
+:hidden:
+:caption: Part V, Training
+
+gradient.py: backward pass <gradient>
+```
+
+```{toctree}
+:hidden:
+:caption: Part VI, Traces
+
+Trace 1: one projection <trace_projection>
+Trace 2: a stored result <trace_staged>
+```
+
+```{toctree}
+:hidden:
+:caption: About this course
+
+How this book was made <method>
+10-411: overview and links <course_10411>
+```
+
+These notes quote the source of [tinygrad](https://github.com/tinygrad/tinygrad), copyright (c) 2024 the tiny corp, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-tinygrad).
