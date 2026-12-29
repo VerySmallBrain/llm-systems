@@ -685,6 +685,8 @@ return self.model.compute_logits(self.model(input_ids, positions))
 
 The token IDs are consumed by the embedding layer, and the positions by RoPE. The context provides execution metadata to the attention layers and LM head without requiring every intermediate forward method to receive all these fields as arguments.
 
+**`@torch.inference_mode()`.** Both `run_model()` and `capture_cudagraph()` carry this decorator, which the excerpts leave out. It tells PyTorch that no gradients will be calculated. PyTorch then stops recording operations for a backward pass and does not keep the intermediate tensors that such a pass would need. The model’s weights are `nn.Parameter` objects, which ask for gradients by default, so without the decorator every forward pass would use that extra memory.
+
 This is a design choice: the input tensors could have been stored in `Context` too, but the developer chose to keep the model's primary inputs explicit.
 
 ### Contrasting decode preparation

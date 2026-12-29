@@ -465,3 +465,5 @@ return outputs
 **`[3]`** The third step returns P’s result, and the bar reaches 1 of 1. Both queues are now empty, so `is_finished()` returns `True` and the loop ends. The tokenizer turns the three IDs into text. The prompt is not part of the result.
 
 Across the three steps, the model processed $256+1+1=258$ positions and the sampler drew three tokens. P ends with 259 token IDs because the last sample was never processed.
+
+{doc}`Trace 2 <trace_prefix>` starts from the blocks that P leaves behind.

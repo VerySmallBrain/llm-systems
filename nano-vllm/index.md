@@ -46,6 +46,9 @@ llm_engine.py: life of a request <llm_engine>
 :caption: Part IV, Traces
 
 Trace 1: ordinary inference <trace_ordinary>
+Trace 2: prefix caching <trace_prefix>
+Trace 3: chunked prefill <trace_chunked>
+Trace 4: preemption <trace_preemption>
 ```
 
 These notes quote the source of [nano-vLLM](https://github.com/GeeeekExplorer/nano-vllm), copyright (c) 2025 Xingkai Yu, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-nano-vllm).

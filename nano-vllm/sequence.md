@@ -64,6 +64,18 @@ The newly sampled token is now part of the sequence, although its keys and value
 
 The sequence's status and prefill flag serve different purposes. `status` describes its scheduling state, whereas `is_prefill` identifies whether its token history must be supplied for prefill or whether only its latest token is needed for decode. A sequence can already have `RUNNING` status during its final prefill pass.
 
+`is_finished` reads the status on behalf of the engine.
+
+```python
+# sequence.py — Sequence.is_finished
+
+@property
+def is_finished(self):
+    return self.status == SequenceStatus.FINISHED
+```
+
+`LLMEngine.step()` uses it to pick out the sequences that have just finished. `LLMEngine.is_finished()` has the same name but asks a different question, whether every request has finished.
+
 ### Logical block representation
 
 The sequence also provides properties for determining its logical block requirements.

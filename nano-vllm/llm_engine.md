@@ -10,7 +10,7 @@
 
 Source file: [engine/llm_engine.py](https://github.com/GeeeekExplorer/nano-vllm/blob/main/nanovllm/engine/llm_engine.py).
 
-Each of the preceding engine chapters explains the decisions of one file. {doc}`scheduler.py <scheduler>` chooses the batch, {doc}`block_manager.py <block_manager>` assigns its cache blocks and {doc}`model_runner.py <model_runner>` runs it on the GPUs. This chapter explains the code that joins them. {doc}`Trace 1 <trace_ordinary>` then follows one request through every file, with its real values.
+Each of the preceding engine chapters explains the decisions of one file. {doc}`scheduler.py <scheduler>` chooses the batch, {doc}`block_manager.py <block_manager>` assigns its cache blocks and {doc}`model_runner.py <model_runner>` runs it on the GPUs. This chapter explains the code that joins them. The four traces, starting with {doc}`Trace 1 <trace_ordinary>`, then follow requests through every file, with their real values.
 
 ## Source code and implementation
 
@@ -139,6 +139,28 @@ config = Config(model, **config_kwargs)
 In this call, `kwargs` is `{"tensor_parallel_size": 4, "max_seqs": 64}`. The comprehension keeps only the keys found in `config_fields`, leaving `{"tensor_parallel_size": 4}`. `Config(model, **config_kwargs)` unpacks that dictionary, giving the equivalent call `Config(model, tensor_parallel_size=4)`.
 
 **What happens to `max_seqs=64`?** The field is called `max_num_seqs`, so the engine drops the argument without a warning and the limit stays at its default of 512. Passing `kwargs` straight to `Config` would have raised a `TypeError`. The filter treats a misspelt option in the same way as one that nano-vLLM does not support.
+
+### Check the configuration
+
+The filter looks only at names. **What if a value is wrong?** `Config` is a dataclass, so creating it runs `__post_init__()` as soon as its fields are set.
+
+```python
+# Config.__post_init__()
+
+assert os.path.isdir(self.model)
+assert self.kvcache_block_size % 256 == 0
+assert 1 <= self.tensor_parallel_size <= 8
+self.hf_config = AutoConfig.from_pretrained(self.model)
+self.max_model_len = min(self.max_model_len, self.hf_config.max_position_embeddings)
+```
+
+The three assertions stop the engine before any process has started.
+
+1. `model` must be a folder on this machine. A name from Hugging Face, such as `Qwen/Qwen3-0.6B`, fails unless a folder exists at that path.
+2. The block size must be a multiple of 256. A value of 512 passes, which is what makes the bug at the end of this part possible.
+3. The engine uses between one and eight GPUs.
+
+The last two lines read the model’s own configuration. The runner uses `hf_config` to construct the model. `max_model_len` is lowered if the model supports fewer positions than the caller asked for. Qwen3-0.6B supports 40,960, so the default of 4,096 stays as it is.
 
 ### Start the worker processes
 
@@ -637,7 +659,7 @@ Line 1 can fail. `schedule()` ends with `assert scheduled_seqs`, so it must neve
 
 In both cases the `AssertionError` passes through `step()` and out of `generate()`. The caller loses every result from that call, including those of requests that had already finished, because they were held in the local `outputs` dictionary.
 
-{doc}`Trace 1 <trace_ordinary>` follows one request through both methods, with its values at every line.
+{doc}`Trace 1 <trace_ordinary>` follows one request through both methods, with its values at every line. The other three do the same for {doc}`a cached prefix <trace_prefix>`, {doc}`a prompt split into chunks <trace_chunked>` and {doc}`a preempted request <trace_preemption>`.
 
 ## Shutdown
 
