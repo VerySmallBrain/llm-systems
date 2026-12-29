@@ -265,6 +265,10 @@ These are precisely the inputs to the next question: how do the attention heads 
 Given that Qwen3-0.6B has 16 query heads and eight key and value heads, each of dimension 128, how are the heads matched, how are query–key dot products computed, and how are the resulting attention weights used to retrieve information from the prompt and completion?
 :::
 
+In the following exposition, we first consider a sequence of $N$ tokens for which all queries, keys and values are computed together. Each query is compared against the keys of the same sequence, subject to causal masking. Consequently, the attention score matrix for each head has dimensions $N\times N$.
+
+More generally, the number of queries being processed need not equal the number of available keys and values. This distinction becomes important when previously computed keys and values are retained in the KV cache. We return to the general case in the implementation.
+
 ### 2.1 Share key and value heads
 
 Let $N$ denote the total number of tokens in the prompt and completion so far, assuming full-sequence processing on one GPU.
@@ -787,7 +791,7 @@ These are conceptual full-sequence dimensions. Nano-vLLM selects the required hi
 
 ## Source code and implementation
 
-[Complete source file](https://github.com/GeeeekExplorer/nano-vllm/blob/main/nanovllm/models/qwen3.py). The excerpts below follow the three mathematical questions in computational order, rather than the order of class definitions. Dimensions assume one GPU; N denotes the number of token rows processed in the current forward pass.
+[Complete source file](https://github.com/GeeeekExplorer/nano-vllm/blob/main/nanovllm/models/qwen3.py). The first section constructs the model and loads its weights. The excerpts after it follow the three mathematical questions in computational order, rather than the order of class definitions. Dimensions assume one GPU unless four are mentioned. In this half, $N$ counts only the token rows processed in the current forward pass, added up across the sequences in the batch. Sections 2.2–2.4 use $N_q$ and $N_k$ for one sequence, where the new and cached tokens differ.
 
 ### Complete source code
 
@@ -1006,6 +1010,201 @@ class Qwen3ForCausalLM(nn.Module):
 
 ```
 
+### Trace model construction from the LLM entry point
+
+:::{admonition} Question
+:class: question
+
+How does `llm = LLM(model_path, tensor_parallel_size=4)` reach `load_model` when the call never mentions `ModelRunner`?
+:::
+
+Starting from the inference script, follow these excerpts from `llm.py`, `llm_engine.py` and `model_runner.py`. Each comes from a separate file, with unrelated setup omitted.
+
+```python
+llm = LLM(model_path, tensor_parallel_size=4)
+```
+
+```python
+class LLM(LLMEngine):
+    pass
+```
+
+Inside the inherited engine constructor, `self` is the new `LLM` instance and `model` is the path supplied by the caller.
+
+```python
+# LLMEngine.__init__()
+
+config = Config(model, **config_kwargs)
+self.model_runner = ModelRunner(config, 0, self.events)
+```
+
+Inside the runner’s constructor, `self` now refers to the new `ModelRunner` instance.
+
+```python
+# ModelRunner.__init__()
+
+hf_config = config.hf_config
+self.model = Qwen3ForCausalLM(hf_config)
+load_model(self.model, config.model)
+```
+
+**Inheritance.** `LLM` is a class defined when Python executes `llm.py`, normally during import. Calling `LLM(model_path, tensor_parallel_size=4)` creates an instance and runs the inherited `LLMEngine.__init__()`. The instance already exists as `self` inside the constructor, while the external assignment to `llm` awaits its completion.
+
+**Nested construction.** The engine passes the path to `Config` as its first argument and `tensor_parallel_size=4` through `**config_kwargs`. It starts worker processes for ranks 1 to 3. The excerpt follows the runner on rank 0. Python evaluates the right-hand side of `self.model_runner = ModelRunner(...)` first. The new runner receives its own `self` and constructs the entire Qwen model using `config.hf_config`. Once the Qwen constructor returns, the runner attaches the completed model as `self.model` and calls `load_model` with that model and the checkpoint path `config.model`.
+
+**By the time `load_model` runs, the Qwen model and all of its parameters have been constructed.** The enclosing `ModelRunner` and `LLM` constructors are still executing. After both complete, the very same Qwen instance can be reached as `llm.model_runner.model`. Within `load_model(model, path)`, the local argument `model` already refers directly to that instance.
+
+#### Trace the construction of a named parameter
+
+Starting from the `Qwen3ForCausalLM` instance received as `model`, we can follow its child attributes down to a particular parameter.
+
+How does a name like `model.layers.0.mlp.gate_up_proj.weight` arise? Follow the assignments down to the weight allocated in `linear.py`. Each excerpt comes from a separate constructor. After each assignment, follow the path from the completed model to the newly constructed object.
+
+```python
+# Qwen3ForCausalLM.__init__()
+
+self.model = Qwen3Model(config)
+```
+
+The inner `Qwen3Model` is accessible as `model.model`.
+
+```python
+# Qwen3Model.__init__()
+
+self.layers = nn.ModuleList([
+    Qwen3DecoderLayer(config) for _ in range(config.num_hidden_layers)
+])
+```
+
+The first of the 28 decoder layers is `model.model.layers[0]`.
+
+```python
+# Qwen3DecoderLayer.__init__()
+
+self.mlp = Qwen3MLP(
+    hidden_size=config.hidden_size,
+    intermediate_size=config.intermediate_size,
+    hidden_act=config.hidden_act,
+)
+```
+
+Its MLP is `model.model.layers[0].mlp`.
+
+```python
+# Qwen3MLP.__init__()
+
+self.gate_up_proj = MergedColumnParallelLinear(
+    hidden_size,
+    [intermediate_size] * 2,
+    bias=False,
+)
+```
+
+The resulting projection is `model.model.layers[0].mlp.gate_up_proj`. The inherited constructor now initialises this same `MergedColumnParallelLinear` instance.
+
+```python
+# LinearBase.__init__()
+
+self.weight = nn.Parameter(torch.empty(output_size, input_size))
+```
+
+The parameter is accessible as `model.model.layers[0].mlp.gate_up_proj.weight`.
+
+In `model.model`, the first `model` is the loader’s local variable. The second is the child module registered by `self.model = Qwen3Model(config)`. PyTorch registers each child module and parameter under its attribute name. `ModuleList` registers the first decoder layer under the string `"0"`, which explains why `layers[0]` appears as `layers.0` in the path.
+
+Joining those registered names below the root gives the name that `model.get_parameter` accepts.
+
+```text
+model.layers.0.mlp.gate_up_proj.weight
+```
+
+Each child constructor receives its own instance as `self`. Once `Qwen3MLP` constructs `gate_up_proj`, the inherited constructors all work on that one layer. This is why `ColumnParallelLinear` and `LinearBase` contribute no extra components to the path.
+
+The attention module constructs its packed projection in the same way.
+
+The corresponding attention projection is `model.model.layers[0].self_attn.qkv_proj`.
+
+Every other module is placed in the same way. Each GPU builds this complete tree:
+
+```text
+model                                  Qwen3ForCausalLM
+├── model                              Qwen3Model
+│   ├── embed_tokens                   VocabParallelEmbedding
+│   ├── layers.0 to layers.27          Qwen3DecoderLayer
+│   │   ├── self_attn                  Qwen3Attention
+│   │   │   ├── qkv_proj               QKVParallelLinear
+│   │   │   ├── o_proj                 RowParallelLinear
+│   │   │   ├── rotary_emb             RotaryEmbedding
+│   │   │   ├── attn                   Attention
+│   │   │   └── q_norm, k_norm         RMSNorm
+│   │   ├── mlp                        Qwen3MLP
+│   │   │   ├── gate_up_proj           MergedColumnParallelLinear
+│   │   │   ├── down_proj              RowParallelLinear
+│   │   │   └── act_fn                 SiluAndMul
+│   │   ├── input_layernorm            RMSNorm
+│   │   └── post_attention_layernorm   RMSNorm
+│   └── norm                           RMSNorm
+└── lm_head                            ParallelLMHead
+```
+
+The tree is the same on every GPU, but the partitioned weights hold only that GPU's share:
+
+| Weight | One GPU | Each of four GPUs |
+| --- | --- | --- |
+| `embed_tokens`, `lm_head` | $(151936,1024)$ | $(37984,1024)$ |
+| `qkv_proj` | $(4096,1024)$ | $(1024,1024)$ |
+| `o_proj` | $(1024,2048)$ | $(1024,512)$ |
+| `gate_up_proj` | $(6144,1024)$ | $(1536,1024)$ |
+| `down_proj` | $(1024,3072)$ | $(1024,768)$ |
+| `q_norm`, `k_norm` | $(128,)$ | $(128,)$ |
+| Other norms | $(1024,)$ | $(1024,)$ |
+
+The norm weights are not divided, because each GPU keeps complete heads of 128 features and the complete 1024-dimensional hidden representation.
+
+#### Checkpoint parameter mapping
+
+```python
+packed_modules_mapping = {
+    "q_proj": ("qkv_proj", "q"),
+    "k_proj": ("qkv_proj", "k"),
+    "v_proj": ("qkv_proj", "v"),
+    "gate_proj": ("gate_up_proj", 0),
+    "up_proj": ("gate_up_proj", 1),
+}
+```
+
+This mapping identifies the destination packed parameter and shard identifier for each separate checkpoint projection. It is used during weight loading, not during the forward computation.
+
+**Why does Qwen3 need a mapping at all?** The checkpoint stores the query, key and value projections as three weights. This model packs them into one, so that a single multiplication computes all three. It has no parameter called `q_proj.weight` for the checkpoint values to go to. The gate and up projections have the same problem. In every layer, five saved weights therefore become two packed ones.
+
+Follow `q_proj` in the first decoder layer on rank 2 of four.
+
+```python
+# load_model() — one iteration, with the names filled in
+weight_name = "model.layers.0.self_attn.q_proj.weight"
+v, shard_id = packed_modules_mapping["q_proj"]  # ("qkv_proj", "q")
+param_name = weight_name.replace("q_proj", v)
+# "model.layers.0.self_attn.qkv_proj.weight"
+
+param = model.get_parameter(param_name)  # local weight, (1024, 1024)
+weight_loader = getattr(param, "weight_loader")
+weight_loader(param, f.get_tensor(weight_name), shard_id)
+# reads rows [1024, 1536) of the (2048, 1024) checkpoint weight
+# writes rows [0, 512) of the local weight
+```
+
+The mapped name leads to the packed parameter. The identifier `"q"` then tells its loading method which rows to fill. The key and value names lead to the same parameter with different identifiers:
+
+| Checkpoint name | Identifier | Local rows on each of four GPUs | Used as |
+| --- | --- | --- | --- |
+| `q_proj` | `"q"` | $[0,512)$ | Four query heads |
+| `k_proj` | `"k"` | $[512,768)$ | Two key heads |
+| `v_proj` | `"v"` | $[768,1024)$ | Two value heads |
+
+`gate_proj` and `up_proj` share `gate_up_proj` in the same way, with identifiers 0 and 1. {doc}`linear.py <linear>` derives the row ranges. {doc}`loader.py <loader>` explains how the call reaches the right method.
+
+**Loading happens once.** After `load_model` returns, every forward pass reuses these weights. Only the KV cache is written during inference.
+
 ### Construct attention heads
 
 :::{admonition} Question
@@ -1013,6 +1212,54 @@ class Qwen3ForCausalLM(nn.Module):
 
 Given that each token is initially represented by a 1024-dimensional hidden vector, how are the query, key and value representations constructed? How are their projected features assigned to individual attention heads, and how does this enable different heads to specialise in retrieving different information?
 :::
+
+#### Enter the model from the runner
+
+Follow the first prefill pass over the two prompts from {doc}`embed_head.py <embed_head>`. Prompt A supplies two tokens and prompt B supplies three, with nothing cached yet. The runner joins them into two tensors of shape $(5,)$:
+
+```python
+# input_ids     [37983, 37984, 37986, 75970, 113957]
+# positions     [    0,     1,     0,     1,      2]
+```
+
+Although prefill and decode construct `input_ids` and `positions` differently, both pass these tensors to `run_model()`.
+
+During prefill, and during decode when `enforce_eager=True`, the model executes its PyTorch operations directly rather than replaying a captured CUDA graph.
+
+`run_model()` first computes the contextualised hidden states and then passes them to the LM head to compute vocabulary logits.
+
+```python
+# ModelRunner.run_model — eager branch
+return self.model.compute_logits(self.model(input_ids, positions))
+
+# Equivalent expansion
+hidden_states = self.model(input_ids, positions)
+logits = self.model.compute_logits(hidden_states)
+return logits
+```
+
+Both `self.model(input_ids, positions)` and `self.model.compute_logits(hidden_states)` operate on the same `Qwen3ForCausalLM` instance, accessible through `llm.model_runner.model`.
+
+The first expression invokes the inherited `nn.Module.__call__()` method, which dispatches execution to `Qwen3ForCausalLM.forward()`.
+
+Follow the inner call through `qwen3.py`. The comments identify which object supplies `self` on rank 0.
+
+```python
+class Qwen3ForCausalLM(nn.Module):
+    # self is llm.model_runner.model
+    def forward(self, input_ids, positions):
+        return self.model(input_ids, positions)  # Qwen3Model.forward
+
+class Qwen3Model(nn.Module):
+    # self is llm.model_runner.model.model
+    def forward(self, input_ids, positions):
+        hidden_states = self.embed_tokens(input_ids)
+        ...  # The decoder continues here after the lookup.
+```
+
+Inside `ModelRunner`, `self.model` refers to the `Qwen3ForCausalLM` instance. Inside `Qwen3ForCausalLM.forward()`, however, `self.model` refers to the `Qwen3Model` instance stored within it.
+
+This is an example of **composition**: one object contains another object as an attribute. As execution enters the forward method of each successive module, `self` refers to the instance of that module.
 
 #### 1.1 Embed token identities as learned features
 
@@ -1069,31 +1316,70 @@ self.embed_tokens.forward(input_ids, ...)
 
 Here, `...` represents hypothetical additional arguments, provided the corresponding `forward()` method accepts them. The actual PyTorch call machinery also handles hooks and other bookkeeping.
 
-**What if the constructor had assigned `None` instead?**
-
-Suppose `Qwen3Model.__init__()` instead assigned:
-
-```python
-self.embed_tokens = None
-```
-
-Then during the forward pass:
-
-```python
-hidden_states = self.embed_tokens(input_ids)
-```
-
-Python would raise:
-
-```text
-TypeError: 'NoneType' object is not callable
-```
-
 Python does not associate the attribute name `embed_tokens` with any particular class or `forward()` method. It is the object stored in the attribute at runtime that determines what gets executed.
 
 This mechanism applies to all subsequent `nn.Module` instance calls throughout the model.
 
 `input_ids` has shape $(N,)$. The embedding lookup returns `hidden_states` of shape $(N,1024)$. The separate `positions` tensor contains the absolute token positions used by RoPE. Setting `residual = None` identifies the first decoder layer, where the residual stream is initialised from the embeddings.
+
+```python
+# Qwen3Model.forward — continuing after the embedding lookup
+residual = None
+for layer in self.layers:
+    hidden_states, residual = layer(positions, hidden_states, residual)
+hidden_states, _ = self.norm(hidden_states, residual)
+return hidden_states
+```
+
+Each call to `layer(positions, hidden_states, residual)` invokes `Qwen3DecoderLayer.forward()`, passing both the hidden-state tensor and the original `positions` tensor constructed by `prepare_prefill()`.
+
+#### Trace the implicit forward calls inside one decoder layer
+
+Follow the calls within `layer(positions, hidden_states, residual)`. The comments identify the `forward()` implementation PyTorch selects for each projection and attention operation. Tensor reshaping is abbreviated.
+
+```python
+# Qwen3DecoderLayer.forward
+if residual is None:
+    hidden_states, residual = self.input_layernorm(hidden_states), hidden_states
+else:
+    hidden_states, residual = self.input_layernorm(hidden_states, residual)
+hidden_states = self.self_attn(positions, hidden_states)
+hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
+hidden_states = self.mlp(hidden_states)
+return hidden_states, residual
+```
+
+Both normalisation calls enter `RMSNorm.forward()`. Between them, `self.self_attn(...)` enters `Qwen3Attention.forward()`. The decoder waits for this call to return before it continues to the second normalisation.
+
+```python
+# Qwen3Attention.forward
+qkv = self.qkv_proj(hidden_states)  # ColumnParallelLinear.forward
+q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
+# ... reshape q, k and v into heads
+if not self.qkv_bias:
+    q = self.q_norm(q)             # RMSNorm.forward
+    k = self.k_norm(k)             # RMSNorm.forward
+q, k = self.rotary_emb(positions, q, k)  # RotaryEmbedding.forward
+o = self.attn(q, k, v)                   # Attention.forward
+output = self.o_proj(o.flatten(1, -1))   # RowParallelLinear.forward
+return output
+```
+
+Within the attention module, `self.rotary_emb(positions, q, k)` uses the sequence-relative positions to select the RoPE coefficients applied to the query and key vectors.
+
+Recall that prompt A contains two tokens and prompt B begins with token 37986. After concatenation, token 37986 occupies row 2 of the hidden-state matrix, but RoPE uses position 0 because it is the first token within prompt B.
+
+The decoder then calls `self.mlp(hidden_states)`, entering `Qwen3MLP.forward()`.
+
+```python
+# Qwen3MLP.forward
+gate_up = self.gate_up_proj(x)  # ColumnParallelLinear.forward
+x = self.act_fn(gate_up)        # SiluAndMul.forward
+x = self.down_proj(x)           # RowParallelLinear.forward
+return x
+```
+
+The two packed projections illustrate the distinction from {doc}`linear.py <linear>`. `self.qkv_proj` is a `QKVParallelLinear` and `self.gate_up_proj` is a `MergedColumnParallelLinear`. Both override `weight_loader()` for their own packing rules and inherit `forward()` from `ColumnParallelLinear`. The decoder returns the MLP output and residual to the loop in `Qwen3Model.forward()`.
 
 #### 1.2 Construct query, key and value representations
 
@@ -1135,9 +1421,7 @@ q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
 
 The first line maps $(N,1024)$ to $(N,4096)$. The second splits the final axis into consecutive ranges of lengths 2048, 1024 and 1024. All three projections receive the same normalised hidden representation.
 
-#### Module invocation — `nn.Module.__call__`
-
-Calling `self.qkv_proj(hidden_states)` invokes the inherited `nn.Module.__call__` machinery, which dispatches to `forward` and handles PyTorch hooks. This is why the source does not explicitly call `forward()`.
+On four GPUs, `num_heads=4` and `num_kv_heads=2`. The packed weight has shape $(1024,1024)$ and the split lengths are 512, 256 and 256. These are the same row ranges that `q_proj`, `k_proj` and `v_proj` filled when the checkpoint was loaded. For the five-token batch, each GPU turns $(5,1024)$ into queries of shape $(5,512)$ and keys and values of shape $(5,256)$ each.
 
 #### 1.3 Partition projected features into heads
 
@@ -1204,6 +1488,8 @@ self.attn = Attention(
 
 The constructor supplies the local query head count, head dimension, scaling factor and local KV head count. At P=1 these are 16, 128, $1/\sqrt{128}$ and 8. The attention backend uses the head-count ratio to associate each pair of query heads with one KV head.
 
+On four GPUs they are 4, 128, $1/\sqrt{128}$ and 2. Each GPU holds complete pairs of query heads together with the KV head that each pair shares, so attention needs nothing from the other GPUs.
+
 #### 2.2–2.4 Contract features, normalise scores and retrieve contextualised features
 
 ```python
@@ -1211,6 +1497,51 @@ o = self.attn(q, k, v)
 ```
 
 This single call encapsulates all three mathematical operations: scaled query–key dot products, causal softmax and weighted value aggregation. Conceptually, the score and weight tensors have shape $(16,N,N)$ for a single full sequence, and the result `o` has shape $(N,16,128)$.
+
+**What if some of the keys are already cached?** The shape $(16,N,N)$ assumes that every token of the sequence is processed together, as in the mathematical half. The code processes only the tokens scheduled for this pass. For one sequence, let $N_q$ be the number of new tokens and $N_k$ the number of keys and values available to them, including the cached ones.
+
+For one query head and its corresponding KV head,
+
+$$
+Q\in\mathbb R^{N_q\times128},\qquad K,V\in\mathbb R^{N_k\times128}.
+$$
+
+The two matrix multiplications become
+
+$$
+\underbrace{(N_q\times128)}_{Q}\underbrace{(128\times N_k)}_{K^\top}\longrightarrow N_q\times N_k
+$$
+
+$$
+\underbrace{(N_q\times N_k)}_{A}\underbrace{(N_k\times128)}_{V}\longrightarrow N_q\times128.
+$$
+
+Each new query supplies one row of scores and each available key supplies one column. When nothing is cached, $N_q=N_k=N$ and the matrix is square again.
+
+Take a sequence of five tokens with two already cached. The three new queries occupy positions 2, 3 and 4. An asterisk marks a score that the causal mask keeps:
+
+$$
+\begin{pmatrix}
+*&*&*&-\infty&-\infty\\
+*&*&*&*&-\infty\\
+*&*&*&*&*
+\end{pmatrix}
+$$
+
+The first new query can already use three keys, because both cached tokens come before it.
+
+nano-vLLM reuses a cached prefix in whole blocks of 256 tokens, so a real case is larger. In {doc}`attention.py <attention>`, prompt B grows to 259 tokens, with its first 256 cached:
+
+| Pass over prompt B | $N_q$ | $N_k$ | Scores per head |
+| --- | --- | --- | --- |
+| Full prefill, nothing cached | 259 | 259 | $259\times259$ |
+| Prefill with 256 tokens cached | 3 | 259 | $3\times259$ |
+| First decode | 1 | 260 | $1\times260$ |
+| Second decode | 1 | 261 | $1\times261$ |
+
+**The cache reduces the number of queries, not the context they can see.**
+
+**Where do the cached rows come back in?** Not in `qwen3.py`. With 256 tokens cached, `self.qkv_proj` receives only three hidden-state rows for B, so `k` and `v` also reach `self.attn` with three rows each. `Attention.forward()` first writes those three rows to the cache. The kernel then reads all 259 rows from the cache. Attention returns one row per query, so the rest of the layer still processes three rows for B.
 
 The operations are not separately implemented in `qwen3.py`. The imported `Attention` module handles KV-cache storage and dispatches to the appropriate FlashAttention prefill or decode path. FlashAttention does not materialise the conceptual full score matrix. During cached decoding, each sequence typically contributes one query token while its keys and values span its cached context. See {doc}`attention.py <attention>` for the actual kernel interfaces and cache layout.
 
@@ -1229,6 +1560,8 @@ output = self.o_proj(o.flatten(1, -1))
 ```
 
 `o.flatten(1, -1)` merges the head and head-feature axes while retaining the token axis: $(N,16,128)\rightarrow(N,2048)$. It performs no summation.
+
+During decode, attention adds an axis of length one for the single query, so `o` has shape $(N,1,16,128)$. The same `flatten(1, -1)` merges that axis too and returns $(N,2048)$.
 
 #### 3.2 Integrate heads into the residual space
 
@@ -1320,6 +1653,8 @@ return hidden_states
 
 Each iteration passes the MLP output and accumulated residual into the next layer. The final two-argument `self.norm` completes the last deferred residual addition and normalises the result. The returned tensor is $X_{\mathrm{final}}$, of shape $(N,1024)$.
 
+`Qwen3Model.forward()` returns this matrix through `Qwen3ForCausalLM.forward()` to `ModelRunner.run_model()`.
+
 #### 3.5 Project hidden features into vocabulary scores
 
 ```python
@@ -1348,18 +1683,30 @@ def compute_logits(
 
 `forward` returns final hidden states, not logits. `compute_logits` invokes the vocabulary projection separately. The LM-head implementation selects the required hidden-state rows during prefill, before multiplying by the vocabulary weights. For one sequence requiring one prediction, the resulting logits have shape $(1,151936)$ rather than $(N,151936)$.
 
+For the five-token batch, the LM head keeps rows 1 and 4, the last token of each prompt. One GPU returns logits of shape $(2,151936)$. On four GPUs, each GPU computes $(2,37984)$ and rank 0 gathers the complete $(2,151936)$.
+
 The returned logits are passed to the separate sampler; vocabulary softmax and token sampling are outside this file.
 
-#### Checkpoint parameter mapping
+### Dimensional progression — one pass through the code
 
-```python
-packed_modules_mapping = {
-    "q_proj": ("qkv_proj", "q"),
-    "k_proj": ("qkv_proj", "k"),
-    "v_proj": ("qkv_proj", "v"),
-    "gate_proj": ("gate_up_proj", 0),
-    "up_proj": ("gate_up_proj", 1),
-}
-```
+The table follows the five-token batch through the first decoder layer and out to the logits.
 
-This mapping identifies the destination packed parameter and shard identifier for each separate checkpoint projection. It is used during weight loading, not during the forward computation.
+| Operation | One GPU | Each of four GPUs |
+| --- | --- | --- |
+| `input_ids` | $(5,)$ | $(5,)$ |
+| `embed_tokens`, `input_layernorm` | $(5,1024)$ | $(5,1024)$ |
+| `qkv_proj` | $(5,4096)$ | $(5,1024)$ |
+| Split and view: `q` | $(5,16,128)$ | $(5,4,128)$ |
+| Split and view: `k`, `v` | $(5,8,128)$ each | $(5,2,128)$ each |
+| `q_norm`, `k_norm`, `rotary_emb` | Unchanged | Unchanged |
+| `attn` | $(5,16,128)$ | $(5,4,128)$ |
+| `flatten` | $(5,2048)$ | $(5,512)$ |
+| `o_proj` | $(5,1024)$ | $(5,1024)$ |
+| `post_attention_layernorm` | $(5,1024)$ | $(5,1024)$ |
+| `gate_up_proj` | $(5,6144)$ | $(5,1536)$ |
+| `act_fn` | $(5,3072)$ | $(5,768)$ |
+| `down_proj` | $(5,1024)$ | $(5,1024)$ |
+| Remaining layers and final norm | $(5,1024)$ | $(5,1024)$ |
+| `lm_head` | $(2,151936)$ | $(2,37984)$, then $(2,151936)$ on rank 0 |
+
+**What changes on the next pass?** If both prompts continue, the runner sends one newly sampled token from each. The same modules run again with two rows instead of five, using the weights already on the GPU. Each layer writes two new rows of keys and values to its own cache, and each query can use every earlier position in its own prompt.

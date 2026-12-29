@@ -450,6 +450,50 @@ class RowParallelLinear(LinearBase):
 How can a linear transformation be distributed across multiple GPUs without changing its mathematical result?
 :::
 
+#### Class inheritance and parameter-specific loading
+
+**Inheritance hierarchy**
+
+```text
+nn.Module
+└── LinearBase
+    ├── ReplicatedLinear
+    ├── ColumnParallelLinear
+    │   ├── MergedColumnParallelLinear
+    │   └── QKVParallelLinear
+    └── RowParallelLinear
+```
+
+The subclasses determine the local parameter dimensions; LinearBase centralises their allocation and associates each parameter with its checkpoint-loading function.
+
+```python
+class LinearBase(nn.Module):
+    def __init__(
+        self,
+        input_size: int,
+        output_size: int,
+        bias: bool = False,
+        tp_dim: int | None = None,
+    ):
+        super().__init__()
+        self.tp_dim = tp_dim
+        self.tp_rank = dist.get_rank()
+        self.tp_size = dist.get_world_size()
+        self.weight = nn.Parameter(torch.empty(output_size, input_size))
+        self.weight.weight_loader = self.weight_loader
+        if bias:
+            self.bias = nn.Parameter(torch.empty(output_size))
+            self.bias.weight_loader = self.weight_loader
+        else:
+            self.register_parameter("bias", None)
+```
+
+The subclass passes the local input and output dimensions to the parent constructor. LinearBase allocates storage using torch.empty, registers it through nn.Parameter and records the partition axis, rank and world size. If bias is enabled, it allocates and attaches a loading method to the bias parameter as well; otherwise it registers bias as None.
+
+The assignment to `self.weight.weight_loader` runs inside the parent constructor, but `self` is still the subclass instance. A `QKVParallelLinear` weight therefore receives the QKV loading method, and a `MergedColumnParallelLinear` weight receives the merged one. The same line serves the replicated, ordinary column-parallel and row-parallel layers. {doc}`loader.py <loader>` explains how Python chooses the method.
+
+**Each parameter therefore carries its own checkpoint-loading function.** The assignment stores the bound method without invoking it. Later, `loader.py` retrieves and invokes it without needing to know which subclass owns the parameter.
+
 #### 1.1 Column parallelism — partition the output feature space
 
 ```python
@@ -531,66 +575,6 @@ Any single rank could add the bias; rank zero is simply the chosen convention. Q
 
 The composition of these projections in Qwen attention is explained in implementation Section 2.3, after QKV checkpoint packing.
 
-#### 1.4 Preserve feature partitioning across consecutive operations
-
-```python
-self.gate_up_proj = MergedColumnParallelLinear(
-    hidden_size,
-    [intermediate_size] * 2,
-    bias=False,
-)
-# ...
-self.act_fn = SiluAndMul()
-
-# Qwen3MLP.forward (first two operations)
-gate_up = self.gate_up_proj(x)
-x = self.act_fn(gate_up)
-```
-
-The gate and up weights have already been independently partitioned and packed during checkpoint loading (Section 2.1–2.2). For Qwen3-0.6B, each global weight has shape $(3072,1024)$. The local packed weight is:
-
-$$
-W_{gu}^{(r)}=\underbrace{\begin{bmatrix}W_g^{(r)}\\W_u^{(r)}\end{bmatrix}}_{(6144/P)\times1024}
-$$
-
-The packed column-parallel projection computes:
-
-$$
-\underbrace{X}_{N\times1024}\underbrace{(W_{gu}^{(r)})^\top}_{1024\times(6144/P)}=\underbrace{[G^{(r)}\mid U^{(r)}]}_{N\times(6144/P)}
-$$
-
-The activation splits the local output into two corresponding feature partitions and combines them elementwise:
-
-$$
-\underbrace{H^{(r)}}_{N\times(3072/P)}=\operatorname{SiLU}(\underbrace{G^{(r)}}_{N\times(3072/P)})\odot\underbrace{U^{(r)}}_{N\times(3072/P)}
-$$
-
-For four GPUs, the packed output has width 1536 and the activated output has width 768. Neither operation requires communication.
-
-```python
-self.down_proj = RowParallelLinear(
-    intermediate_size,
-    hidden_size,
-    bias=False,
-)
-
-# Qwen3MLP.forward (final projection)
-x = self.down_proj(x)
-return x
-```
-
-The constructor receives the global intermediate size, but RowParallelLinear divides it internally. The global down-projection weight has shape $(1024,3072)$; each rank stores a partition of shape $(1024,3072/P)$. The local activation already has the required input width:
-
-$$
-\underbrace{H^{(r)}}_{N\times(3072/P)}\underbrace{(W_d^{(r)})^\top}_{(3072/P)\times1024}=\underbrace{Z^{(r)}}_{N\times1024}
-$$
-
-For four GPUs, the local multiplication is $(N,768)$ by $(768,1024)$. The internal all-reduce reconstructs the complete residual-space representation on every rank:
-
-$$
-Y=\sum_{r=0}^{P-1}Z^{(r)}
-$$
-
 #### Replicated linear transformations
 
 ```python
@@ -624,6 +608,8 @@ Given identical inputs, every GPU produces identical outputs. For sufficiently s
 
 How can multiple independent feature projections be packed into a single distributed matrix multiplication while preserving their semantic boundaries?
 :::
+
+The rest of the chapter makes two complete passes through the code. The first follows gate and up, whose widths are equal. The second follows query, key and value, whose widths are not. Each pass allocates the packed weight, loads the separate projections into it, multiplies once, splits the result and ends with the row-parallel projection that consumes it.
 
 #### 2.1–2.2 Merge independent projections and preserve their boundaries
 
@@ -746,6 +732,48 @@ $$
 
 Each GPU computes a different quarter of the gate projection and the corresponding quarter of the up projection. No inter-GPU communication is required at this stage. Section 1.4 explains how this local activation is subsequently consumed by the row-parallel down projection.
 
+#### 1.4 Preserve feature partitioning across consecutive operations
+
+```python
+self.gate_up_proj = MergedColumnParallelLinear(
+    hidden_size,
+    [intermediate_size] * 2,
+    bias=False,
+)
+# ...
+self.act_fn = SiluAndMul()
+
+# Qwen3MLP.forward (first two operations)
+gate_up = self.gate_up_proj(x)
+x = self.act_fn(gate_up)
+```
+
+For four GPUs, the packed output has width 1536 and the activated output has width 768. Neither operation requires communication.
+
+```python
+self.down_proj = RowParallelLinear(
+    intermediate_size,
+    hidden_size,
+    bias=False,
+)
+
+# Qwen3MLP.forward (final projection)
+x = self.down_proj(x)
+return x
+```
+
+The constructor receives the global intermediate size, but RowParallelLinear divides it internally. The global down-projection weight has shape $(1024,3072)$; each rank stores a partition of shape $(1024,3072/P)$. The local activation already has the required input width:
+
+$$
+\underbrace{H^{(r)}}_{N\times(3072/P)}\underbrace{(W_d^{(r)})^\top}_{(3072/P)\times1024}=\underbrace{Z^{(r)}}_{N\times1024}
+$$
+
+For four GPUs, the local multiplication is $(N,768)$ by $(768,1024)$. The internal all-reduce reconstructs the complete residual-space representation on every rank:
+
+$$
+Y=\sum_{r=0}^{P-1}Z^{(r)}
+$$
+
 #### 2.3 Pack query, key and value projections
 
 QKVParallelLinear uses the same independent partitioning and local packing mechanism as MergedColumnParallelLinear. The difference is that it packs three projections and calculates their boundaries from attention head counts rather than a list of output sizes. It overrides weight loading but inherits the same forward computation.
@@ -802,14 +830,20 @@ param_data.copy_(loaded_weight)
 As in Section 2.1–2.2, narrow selects the destination, chunk and rank indexing select the source partition, and copy_ populates the destination. After three separate loader invocations, each GPU contains:
 
 $$
-W_Q\in\mathbb R^{2048\times1024},\qquad W_K,W_V\in\mathbb R^{1024\times1024}
-$$
-
-$$
 W_{QKV}^{(r)}=\underbrace{\begin{bmatrix}W_Q^{(r)}\\W_K^{(r)}\\W_V^{(r)}\end{bmatrix}}_{1024\times1024}\quad\begin{matrix}512\times1024\\256\times1024\\256\times1024\end{matrix}
 $$
 
 The complete global packed matrix is never constructed.
+
+Loading a projection uses two row ranges. The rank decides which rows of the global weight are read. The head counts decide where they are written. On rank 2 of four:
+
+| Checkpoint weight | Global rows read | Local rows written |
+| --- | --- | --- |
+| `q_proj` | $[1024,1536)$ | $[0,512)$ |
+| `k_proj` | $[512,768)$ | $[512,768)$ |
+| `v_proj` | $[512,768)$ | $[768,1024)$ |
+
+The two ranges for `k_proj` match only by coincidence. On rank 1 it is read from $[256,512)$ and still written to $[512,768)$.
 
 **Step 3 — Compute the three projections simultaneously**
 
@@ -843,6 +877,8 @@ $$
 $$
 
 The input and output widths coincide for four GPUs but represent different feature spaces. The output contains 512 query, 256 key and 256 value features. No weight partitioning, packing or communication occurs during this multiplication.
+
+**Why does this output contain no cached keys or values?** $N$ counts only the tokens processed in the current pass. Keys and values from earlier passes are already in the KV cache, so their tokens never reach this projection. {doc}`attention.py <attention>` reads the cached rows together with the new ones in Step 5. Each query still produces one output row, so the output projection in Step 6 also receives $N$ rows.
 
 **Step 4 — Recover the individual head representations**
 
@@ -911,58 +947,6 @@ Every GPU now has the complete output projection.
 Column-parallel projection → independent local computation → row-parallel projection → all-reduce.
 
 The underlying pattern is identical to the gated MLP in Section 1.4. For the MLP, the independent local computation is the gated activation; for attention, it is attention over the assigned heads. Both preserve feature partitioning across consecutive operations to minimise inter-GPU communication. Only the final all-reduce requires communication within these forward computations.
-
-#### Class inheritance and parameter-specific loading
-
-**Inheritance hierarchy**
-
-```text
-nn.Module
-└── LinearBase
-    ├── ReplicatedLinear
-    ├── ColumnParallelLinear
-    │   ├── MergedColumnParallelLinear
-    │   └── QKVParallelLinear
-    └── RowParallelLinear
-```
-
-The subclasses determine the local parameter dimensions; LinearBase centralises their allocation and associates each parameter with its checkpoint-loading function.
-
-```python
-class LinearBase(nn.Module):
-    def __init__(
-        self,
-        input_size: int,
-        output_size: int,
-        bias: bool = False,
-        tp_dim: int | None = None,
-    ):
-        super().__init__()
-        self.tp_dim = tp_dim
-        self.tp_rank = dist.get_rank()
-        self.tp_size = dist.get_world_size()
-        self.weight = nn.Parameter(torch.empty(output_size, input_size))
-        self.weight.weight_loader = self.weight_loader
-        if bias:
-            self.bias = nn.Parameter(torch.empty(output_size))
-            self.bias.weight_loader = self.weight_loader
-        else:
-            self.register_parameter("bias", None)
-```
-
-The subclass passes the local input and output dimensions to the parent constructor. LinearBase allocates storage using torch.empty, registers it through nn.Parameter and records the partition axis, rank and world size. If bias is enabled, it allocates and attaches a loading method to the bias parameter as well; otherwise it registers bias as None.
-
-**Method resolution and parameter-specific loading**
-
-```python
-self.weight.weight_loader = self.weight_loader
-```
-
-The left-hand side is an attribute attached to the weight parameter; the right-hand side is the method bound to the actual layer instance. Even inside the parent constructor, self remains the subclass instance.
-
-For a MergedColumnParallelLinear instance, Python searches for weight_loader in MergedColumnParallelLinear before ColumnParallelLinear and LinearBase. The first available implementation is selected. For a QKVParallelLinear instance, the QKV-specific implementation is selected instead. The same mechanism selects the appropriate method for replicated, ordinary column-parallel and row-parallel layers.
-
-**Each parameter therefore carries its own checkpoint-loading function.** The assignment stores the bound method without invoking it. Later, `loader.py` retrieves and invokes it without needing to know which subclass owns the parameter.
 
 **General-purpose versus specialised packing**
 

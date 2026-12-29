@@ -268,7 +268,7 @@ Given a vocabulary of 151,936 entries and a hidden dimension of 1024, how can ea
 
 #### 1.1 Partition the vocabulary embedding matrix
 
-The linear projections in {doc}`loader.py <loader>` inherit from `LinearBase`. `VocabParallelEmbedding` inherits directly from `nn.Module` and implements the vocabulary partitioning mechanism. `ParallelLMHead` inherits this mechanism from `VocabParallelEmbedding`, allowing the input embedding and LM head to partition their weight matrices in the same way.
+The linear projections in {doc}`linear.py <linear>` inherit from `LinearBase`. `VocabParallelEmbedding` inherits directly from `nn.Module` and implements the vocabulary partitioning mechanism. `ParallelLMHead` inherits this mechanism from `VocabParallelEmbedding`, allowing the input embedding and LM head to partition their weight matrices in the same way.
 
 ```text
 nn.Module
@@ -352,59 +352,49 @@ The following assignment attaches the embedding layer's `weight_loader` method t
 self.weight.weight_loader = self.weight_loader
 ```
 
-On the left-hand side, `self.weight` refers to the weight parameter. On the right-hand side, `self.weight_loader` refers to the method belonging to the embedding layer.
-
-The distinction becomes clearer when we expand the assignment:
-
-```python
-param = self.weight
-method = self.weight_loader
-param.weight_loader = method
-```
-
 Accessing `self.weight_loader` without parentheses retrieves a **bound method** rather than executing the method. The bound method retains the `VocabParallelEmbedding` instance as its `self` argument.
 
-Through **dynamic attribute assignment**, `param.weight_loader = method` stores this bound method as a new attribute on the weight parameter.
-
 **The bound method can access all attributes established by the constructor, namely `self.tp_rank`, `self.tp_size`, `self.num_embeddings`, `self.num_embeddings_per_partition`, `self.vocab_start_idx`, `self.vocab_end_idx` and `self.weight`.** The constructor-local `embedding_dim` is available through `self.weight.shape[1]`.
+
+#### Construct the LM head and establish weight tying
+
+**How is the vocabulary projection distributed across the four GPUs?** `ParallelLMHead` inherits the vocabulary partitioning and weight construction logic from `VocabParallelEmbedding`.
+
+```python
+# Qwen3ForCausalLM.__init__
+self.lm_head = ParallelLMHead(config.vocab_size, config.hidden_size)
+
+# embed_head.py
+class ParallelLMHead(VocabParallelEmbedding):
+    def __init__(self, num_embeddings, embedding_dim, bias=False):
+        assert not bias
+        super().__init__(num_embeddings, embedding_dim)
+```
+
+The expression `super().__init__(num_embeddings, embedding_dim)` invokes `VocabParallelEmbedding.__init__()` with the global vocabulary size of 151936 and hidden dimension of 1024. Throughout the parent constructor, `self` continues to refer to the `ParallelLMHead` instance being constructed.
+
+Using the same partitioning mechanism described in Section 1.1, the parent constructor divides the vocabulary into four intervals and allocates a local weight matrix of shape $(37984,1024)$ on each GPU.
+
+`ParallelLMHead` inherits `weight_loader()` unchanged from `VocabParallelEmbedding`. When the parent constructor executes `self.weight.weight_loader = self.weight_loader`, the inherited method is bound to the `ParallelLMHead` instance and attached to its weight parameter.
+
+Recall that `MergedColumnParallelLinear` and `QKVParallelLinear` also invoke their parent constructors through `super()`, but override `weight_loader()` while inheriting `forward()`.
+
+`ParallelLMHead` overrides `forward()` to compute vocabulary logits from the selected hidden vectors.
+
+With **weight tying**, the LM head computes logits using the same weights the embedding layer uses for token lookup. `Qwen3ForCausalLM.__init__()` links the weights before checkpoint loading.
+
+```python
+if config.tie_word_embeddings:
+    self.lm_head.weight.data = self.model.embed_tokens.weight.data
+```
+
+The `.data` assignment makes the two separate `nn.Parameter` objects share the same local weight storage. Each retains its own bound loader, but loading the embedding weights also populates the LM head's weights. Without weight tying, the two matrices are loaded separately.
 
 #### Load the allocated vocabulary weights
 
 Once `Qwen3ForCausalLM` has been constructed, its parameters have been allocated but have not yet been populated with the pretrained weights. `ModelRunner.__init__()` then calls `load_model()` to load the checkpoint weights into these parameters.
 
-```python
-# ModelRunner.__init__
-load_model(self.model, config.model)
-
-# loader.py
-def load_model(model: nn.Module, path: str):
-    ...
-```
-
-Inside `load_model()`, the embedding weight can be accessed through `model.model.embed_tokens.weight`. The first `model` is the local variable referring to the `Qwen3ForCausalLM` instance passed by `ModelRunner`. The second `model` is its attribute containing the `Qwen3Model` instance.
-
-PyTorch's registered parameter names are relative to the module from which the parameter is retrieved. Since `load_model()` retrieves parameters from `Qwen3ForCausalLM`, the registered name of the embedding weight is `model.embed_tokens.weight`. This matches the parameter name stored in the checkpoint.
-
-```python
-weight_name = "model.embed_tokens.weight"
-embedding = model.model.embed_tokens
-param = model.get_parameter(weight_name)
-assert param is embedding.weight
-
-# loader.py — branch without packed mappings
-weight_loader = getattr(param, "weight_loader", default_weight_loader)
-weight_loader(param, f.get_tensor(weight_name))
-```
-
-`model.get_parameter(weight_name)` retrieves the same `nn.Parameter` object that was created as `self.weight` inside `VocabParallelEmbedding.__init__()`.
-
-The constructor attached the embedding layer's bound method to this parameter through `self.weight.weight_loader = self.weight_loader`. The expression `getattr(param, "weight_loader", default_weight_loader)` therefore retrieves `param.weight_loader`. The third argument, `default_weight_loader`, is the fallback for parameters without this attribute.
-
-When the bound method is called, Python automatically supplies the `VocabParallelEmbedding` instance as `self`. The call is therefore equivalent to:
-
-```python
-VocabParallelEmbedding.weight_loader(embedding, param, f.get_tensor(weight_name))
-```
+The checkpoint stores the complete matrix under the name `model.embed_tokens.weight`. `load_model()` finds the parameter registered under the same name and calls the method attached to it. {doc}`loader.py <loader>` follows that call. On each GPU, the method runs with that GPU's embedding layer as `self`:
 
 ```python
 def weight_loader(self, param: nn.Parameter, loaded_weight: torch.Tensor):
@@ -427,94 +417,6 @@ On GPU 1, `start_idx = self.tp_rank * shard_size = 37984`, identifying the first
 
 The resulting tensor is a view of the checkpoint weights with shape $(37984,1024)$, matching the shape of the allocated local parameter. `param_data.copy_(loaded_weight)` copies these pretrained weights into the parameter's existing storage.
 
-#### Construct a sequence for each prompt
-
-**How does calling `llm.generate()` eventually invoke `VocabParallelEmbedding.forward()`?** Continue with the four-GPU model constructed earlier and the two prompts containing a total of five tokens.
-
-All four GPUs process the same scheduled prompts using different partitions of the model weights. Follow the `ModelRunner` instance on GPU 0, accessible through `llm.model_runner`.
-
-```python
-# Inference script, after constructing llm
-prompts = [[37983, 37984], [37986, 75970, 113957]]
-sampling_params = SamplingParams()
-outputs = llm.generate(prompts, sampling_params)
-```
-
-**The `LLM` instance is itself the engine.** It inherits `generate()` and `step()` from `LLMEngine`. In both methods, `self` is `llm`.
-
-Here we supply one `SamplingParams()` for both prompts. Its temperature applies to each next-token draw, and its default limit of 64 generated tokens applies to each completion independently. A caller can also pass a list with one configuration per prompt.
-
-```python
-# llm_engine.py — LLMEngine.generate
-if not isinstance(sampling_params, list):
-    sampling_params = [sampling_params] * len(prompts)
-for prompt, sp in zip(prompts, sampling_params):
-    self.add_request(prompt, sp)
-
-# LLMEngine.add_request — prompts already contain token IDs
-def add_request(self, prompt, sampling_params):
-    seq = Sequence(prompt, sampling_params)
-    self.scheduler.add(seq)
-```
-
-The expression `[sampling_params] * len(prompts)` creates two references to the same `SamplingParams` instance. `zip()` pairs each prompt with this shared configuration without copying it.
-
-For each pair, `add_request()` constructs a separate `Sequence` instance using the configuration values extracted from `SamplingParams` and adds it to the scheduler. Each sequence maintains its own token history, KV-cache blocks and completion status.
-
-#### Schedule generation steps and collect completed sequences
-
-```python
-# LLMEngine.generate (continued)
-outputs = {}
-while not self.is_finished():
-    output, num_tokens = self.step()
-    # ... throughput accounting omitted
-    for seq_id, token_ids in output:
-        outputs[seq_id] = token_ids
-
-# LLMEngine.step
-seqs, is_prefill = self.scheduler.schedule()
-# ... token count omitted
-token_ids = self.model_runner.call("run", seqs, is_prefill)
-self.scheduler.postprocess(seqs, token_ids, is_prefill)
-outputs = [
-    (seq.seq_id, seq.completion_token_ids)
-    for seq in seqs if seq.is_finished
-]
-return outputs, num_tokens
-```
-
-Each iteration of the `while` loop in `generate()` calls `step()`. Within `step()`, `self.model_runner.call("run", seqs, is_prefill)` returns the newly sampled token IDs. The first completion token is sampled when prefill finishes, and each subsequent decode step samples another token.
-
-The scheduler's `postprocess()` method appends each newly sampled token to its corresponding sequence's token history and checks whether that sequence has finished generating. For an incomplete prefill, the sampled token is discarded rather than appended.
-
-`step()` returns a list of results for sequences that finished during this step, together with the token count. Each result contains the sequence ID and its complete list of generated token IDs. If neither sequence has finished, `output` in `generate()` is an empty list.
-
-Suppose sequence A finishes before sequence B. Although `postprocess()` releases A's KV-cache blocks and removes A from the running queue, the local list `seqs` still contains a reference to A's `Sequence` instance. This allows `step()` to retrieve its sequence ID and complete list of generated tokens.
-
-`generate()` stores A's completion in its `outputs` dictionary and continues calling `step()` until the scheduler has no remaining requests.
-
-#### Dispatch the scheduled batch across GPU processes
-
-Follow the first step, when the scheduler selects both prompts for prefill. The engine explicitly calls `self.model_runner.call("run", seqs, is_prefill)`. Inside that method, `self` is the rank 0 runner, `llm.model_runner`.
-
-```python
-# model_runner.py — ModelRunner
-def call(self, method_name, *args):
-    if self.world_size > 1 and self.rank == 0:
-        self.write_shm(method_name, *args)
-    method = getattr(self, method_name, None)
-    return method(*args)
-```
-
-The first explicit argument, `"run"`, becomes `method_name`, while `*args` collects the remaining arguments into the tuple `(seqs, is_prefill)`.
-
-The scheduler runs in the main process. **How do the other three GPU processes know which sequences to run?** The rank 0 runner calls `self.write_shm(method_name, *args)` to write the method name and arguments to shared memory.
-
-Each worker process retrieves this information through its `loop()` method and invokes `call()` on its own `ModelRunner` instance. Since the worker's rank is not 0, it skips the `write_shm()` operation.
-
-On every GPU, `getattr(self, method_name, None)` retrieves the bound `run()` method belonging to that GPU's `ModelRunner` instance. The expression `method(*args)` unpacks the tuple, producing the equivalent call `self.run(seqs, is_prefill)`.
-
 #### Trace the forward calls from the model runner to the embedding layer
 
 ```python
@@ -536,44 +438,7 @@ It also constructs a corresponding `positions` tensor containing each token's po
 # positions     [    0,     1,     0,     1,      2]
 ```
 
-Although prefill and decode construct `input_ids` and `positions` differently, both pass these tensors to `run_model()`.
-
-Since we constructed `llm` with `enforce_eager=True`, the model executes its PyTorch operations directly rather than replaying a captured CUDA graph.
-
-`run_model()` first computes the contextualised hidden states and then passes them to the LM head to compute vocabulary logits.
-
-```python
-# ModelRunner.run_model — eager branch
-return self.model.compute_logits(self.model(input_ids, positions))
-
-# Equivalent expansion
-hidden_states = self.model(input_ids, positions)
-logits = self.model.compute_logits(hidden_states)
-return logits
-```
-
-Both `self.model(input_ids, positions)` and `self.model.compute_logits(hidden_states)` operate on the same `Qwen3ForCausalLM` instance, accessible through `llm.model_runner.model`.
-
-The first expression invokes the inherited `nn.Module.__call__()` method, which dispatches execution to `Qwen3ForCausalLM.forward()`.
-
-Follow the inner call through `qwen3.py`. The comments identify which object supplies `self` on rank 0.
-
-```python
-class Qwen3ForCausalLM(nn.Module):
-    # self is llm.model_runner.model
-    def forward(self, input_ids, positions):
-        return self.model(input_ids, positions)  # Qwen3Model.forward
-
-class Qwen3Model(nn.Module):
-    # self is llm.model_runner.model.model
-    def forward(self, input_ids, positions):
-        hidden_states = self.embed_tokens(input_ids)
-        ...  # The decoder continues here after the lookup.
-```
-
-Inside `ModelRunner`, `self.model` refers to the `Qwen3ForCausalLM` instance. Inside `Qwen3ForCausalLM.forward()`, however, `self.model` refers to the `Qwen3Model` instance stored within it.
-
-This is an example of **composition**: one object contains another object as an attribute. As execution enters the forward method of each successive module, `self` refers to the instance of that module.
+`run_model()` passes both tensors to the model. {doc}`qwen3.py <qwen3>` follows the call from there to `Qwen3Model.forward()`, which looks up the embeddings first.
 
 Recall that `Qwen3Model.__init__()` creates a `VocabParallelEmbedding` instance and stores it as `self.embed_tokens`. The expression `self.embed_tokens(input_ids)` inside `Qwen3Model.forward()` therefore invokes `VocabParallelEmbedding.forward()`.
 
@@ -625,70 +490,9 @@ When tensor parallelism is disabled, the entire embedding matrix is stored on a 
 
 Each GPU now holds the five 1024-dimensional embedding vectors in their original token order, ready to be processed by the decoder layers.
 
-```python
-# Qwen3Model.forward — continuing after the embedding lookup
-residual = None
-for layer in self.layers:
-    hidden_states, residual = layer(positions, hidden_states, residual)
-hidden_states, _ = self.norm(hidden_states, residual)
-return hidden_states
-```
-
-Each call to `layer(positions, hidden_states, residual)` invokes `Qwen3DecoderLayer.forward()`, passing both the hidden-state tensor and the original `positions` tensor constructed by `prepare_prefill()`.
-
-#### Trace the implicit forward calls inside one decoder layer
-
-Follow the calls within `layer(positions, hidden_states, residual)`. The comments identify the `forward()` implementation PyTorch selects for each projection and attention operation. Tensor reshaping is abbreviated.
-
-```python
-# Qwen3DecoderLayer.forward
-if residual is None:
-    hidden_states, residual = self.input_layernorm(hidden_states), hidden_states
-else:
-    hidden_states, residual = self.input_layernorm(hidden_states, residual)
-hidden_states = self.self_attn(positions, hidden_states)
-hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
-hidden_states = self.mlp(hidden_states)
-return hidden_states, residual
-```
-
-Both normalisation calls enter `RMSNorm.forward()`. Between them, `self.self_attn(...)` enters `Qwen3Attention.forward()`. The decoder waits for this call to return before it continues to the second normalisation.
-
-```python
-# Qwen3Attention.forward
-qkv = self.qkv_proj(hidden_states)  # ColumnParallelLinear.forward
-q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
-# ... reshape q, k and v into heads
-if not self.qkv_bias:
-    q = self.q_norm(q)             # RMSNorm.forward
-    k = self.k_norm(k)             # RMSNorm.forward
-q, k = self.rotary_emb(positions, q, k)  # RotaryEmbedding.forward
-o = self.attn(q, k, v)                   # Attention.forward
-output = self.o_proj(o.flatten(1, -1))   # RowParallelLinear.forward
-return output
-```
-
-Within the attention module, `self.rotary_emb(positions, q, k)` uses the sequence-relative positions to select the RoPE coefficients applied to the query and key vectors.
-
-Recall that prompt A contains two tokens and prompt B begins with token 37986. After concatenation, token 37986 occupies row 2 of the hidden-state matrix, but RoPE uses position 0 because it is the first token within prompt B.
-
-The decoder then calls `self.mlp(hidden_states)`, entering `Qwen3MLP.forward()`.
-
-```python
-# Qwen3MLP.forward
-gate_up = self.gate_up_proj(x)  # ColumnParallelLinear.forward
-x = self.act_fn(gate_up)        # SiluAndMul.forward
-x = self.down_proj(x)           # RowParallelLinear.forward
-return x
-```
-
-The two packed projections illustrate the distinction from {doc}`loader.py <loader>`. `self.qkv_proj` is a `QKVParallelLinear` and `self.gate_up_proj` is a `MergedColumnParallelLinear`. Both override `weight_loader()` for their own packing rules and inherit `forward()` from `ColumnParallelLinear`. The decoder returns the MLP output and residual to the loop in `Qwen3Model.forward()`.
-
-After processing the hidden states through all decoder layers, `self.norm(hidden_states, residual)` invokes `RMSNorm.forward()` to perform the final normalisation.
+The 28 decoder layers and the final normalisation now process these vectors. {doc}`qwen3.py <qwen3>` follows them.
 
 The resulting hidden-state matrix retains its original shape of $(5,1024)$. However, each row now contains a contextualised representation of its corresponding token rather than its initial embedding vector.
-
-`Qwen3Model.forward()` returns this matrix through `Qwen3ForCausalLM.forward()` to `ModelRunner.run_model()`.
 
 ### Construct next-token vocabulary logits
 
@@ -783,43 +587,9 @@ During decode, `prepare_decode()` supplies only the last token ID of each schedu
 
 The selection operation `x[last_indices]` is therefore unnecessary, and all $B$ contextualised hidden vectors are projected directly into vocabulary space.
 
-#### Construct the LM head and establish weight tying
-
-**How is the vocabulary projection distributed across the four GPUs?** `ParallelLMHead` inherits the vocabulary partitioning and weight construction logic from `VocabParallelEmbedding`.
-
-```python
-# Qwen3ForCausalLM.__init__
-self.lm_head = ParallelLMHead(config.vocab_size, config.hidden_size)
-
-# embed_head.py
-class ParallelLMHead(VocabParallelEmbedding):
-    def __init__(self, num_embeddings, embedding_dim, bias=False):
-        assert not bias
-        super().__init__(num_embeddings, embedding_dim)
-```
-
-The expression `super().__init__(num_embeddings, embedding_dim)` invokes `VocabParallelEmbedding.__init__()` with the global vocabulary size of 151936 and hidden dimension of 1024. Throughout the parent constructor, `self` continues to refer to the `ParallelLMHead` instance being constructed.
-
-Using the same partitioning mechanism described in Section 1.1, the parent constructor divides the vocabulary into four intervals and allocates a local weight matrix of shape $(37984,1024)$ on each GPU.
-
-`ParallelLMHead` inherits `weight_loader()` unchanged from `VocabParallelEmbedding`. When the parent constructor executes `self.weight.weight_loader = self.weight_loader`, the inherited method is bound to the `ParallelLMHead` instance and attached to its weight parameter.
-
-Recall that `MergedColumnParallelLinear` and `QKVParallelLinear` also invoke their parent constructors through `super()`, but override `weight_loader()` while inheriting `forward()`.
-
-`ParallelLMHead` overrides `forward()` to compute vocabulary logits from the selected hidden vectors.
-
-With **weight tying**, the LM head computes logits using the same weights the embedding layer uses for token lookup. `Qwen3ForCausalLM.__init__()` links the weights before checkpoint loading.
-
-```python
-if config.tie_word_embeddings:
-    self.lm_head.weight.data = self.model.embed_tokens.weight.data
-```
-
-The `.data` assignment makes the two separate `nn.Parameter` objects share the same local weight storage. Each retains its own bound loader, but loading the embedding weights also populates the LM head's weights. Without weight tying, the two matrices are loaded separately.
-
 #### 2.2 Project the selected hidden states into vocabulary shards
 
-Back in `ParallelLMHead.forward()`, each of the four GPUs holds the two 1024-dimensional contextualised vectors corresponding to the final token of each prompt. Each GPU now projects these vectors onto its own vocabulary partition.
+In `ParallelLMHead.forward()`, each of the four GPUs holds the two 1024-dimensional contextualised vectors corresponding to the final token of each prompt. Each GPU now projects these vectors onto its own vocabulary partition.
 
 ```python
 logits = F.linear(x, self.weight)
@@ -846,37 +616,4 @@ All four GPUs participate in `dist.gather(logits, all_logits, 0)`, which transfe
 
 On GPU 0, `torch.cat(all_logits, -1)` concatenates the four matrices along the vocabulary dimension, producing the complete logit matrix of shape $(2,151936)$. `ParallelLMHead.forward()` returns this matrix through `Qwen3ForCausalLM.compute_logits()` and `ModelRunner.run_model()` to `ModelRunner.run()`. On the other three GPUs, it returns `None`.
 
-#### Sample the next token for each sequence and prepare for decode
-
-Only the `ModelRunner` on GPU 0 calls `self.sampler(logits, temperatures)`. This invokes `Sampler.forward()`, which samples one next-token ID from each row of the logit matrix.
-
-```python
-# ModelRunner.run — after run_model returns
-token_ids = self.sampler(logits, temperatures).tolist() if self.rank == 0 else None
-reset_context()
-return token_ids
-```
-
-Each GPU process calls `reset_context()` to clear its current batch metadata. On GPU 0, `ModelRunner.run()` returns the two sampled token IDs through `ModelRunner.call()` to `LLMEngine.step()`.
-
-Since both prompts have completed prefill, `Scheduler.postprocess()` appends each sampled token ID to its corresponding `Sequence` instance. These are the first tokens of their respective completions.
-
-Assuming neither sequence has finished generating, `ModelRunner.run()` calls `prepare_decode()` on the next step.
-
-```python
-# ModelRunner.prepare_decode
-input_ids = []
-positions = []
-for seq in seqs:
-    input_ids.append(seq.last_token)
-    positions.append(len(seq) - 1)
-    # ... other batch metadata
-```
-
-Prompt A originally contained two tokens, while prompt B contained three. Their first sampled completion tokens therefore occupy positions 2 and 3, respectively, within their own sequences.
-
-`prepare_decode()` retrieves these two newly generated token IDs through `seq.last_token` and calculates their sequence-relative positions through `len(seq) - 1`.
-
-Since the keys and values of the preceding prompt tokens are already stored in the KV cache, only these two newly generated tokens need to enter the next model forward pass.
-
-The embedding layer consequently produces a $(2,1024)$ input embedding matrix, and the decoder returns a contextualised hidden-state matrix of the same shape. As established in Section 2.1, `ParallelLMHead.forward()` can now project both hidden vectors directly into vocabulary space without performing hidden-state selection.
+GPU 0 now has one row of logits for each prompt. {doc}`sampler.py <sampler>` draws the next tokens from them. In the following decode pass, only those two new tokens enter the model, so the embedding lookup returns a $(2,1024)$ matrix and the LM head returns $(2,151936)$ logits.

@@ -12,49 +12,7 @@ Source file: [utils/loader.py](https://github.com/GeeeekExplorer/nano-vllm/blob/
 
 The model constructors allocate parameters in their internal, potentially tensor-parallel representation. The checkpoint instead stores pretrained tensors under their original names. This file reconciles the two representations and populates the allocated parameters before inference.
 
-## Trace model construction from the LLM entry point
-
-:::{admonition} Question
-:class: question
-
-How does `llm = LLM(model_path, tensor_parallel_size=4)` reach `load_model` when the call never mentions `ModelRunner`?
-:::
-
-Starting from the inference script, follow these excerpts from `llm.py`, `llm_engine.py` and `model_runner.py`. Each comes from a separate file, with unrelated setup omitted.
-
-```python
-llm = LLM(model_path, tensor_parallel_size=4)
-```
-
-```python
-class LLM(LLMEngine):
-    pass
-```
-
-Inside the inherited engine constructor, `self` is the new `LLM` instance and `model` is the path supplied by the caller.
-
-```python
-# LLMEngine.__init__()
-
-config = Config(model, **config_kwargs)
-self.model_runner = ModelRunner(config, 0, self.events)
-```
-
-Inside the runner’s constructor, `self` now refers to the new `ModelRunner` instance.
-
-```python
-# ModelRunner.__init__()
-
-hf_config = config.hf_config
-self.model = Qwen3ForCausalLM(hf_config)
-load_model(self.model, config.model)
-```
-
-**Inheritance.** `LLM` is a class defined when Python executes `llm.py`, normally during import. Calling `LLM(model_path, tensor_parallel_size=4)` creates an instance and runs the inherited `LLMEngine.__init__()`. The instance already exists as `self` inside the constructor, while the external assignment to `llm` awaits its completion.
-
-**Nested construction.** The engine passes the path to `Config` as its first argument and `tensor_parallel_size=4` through `**config_kwargs`. It starts worker processes for ranks 1 to 3. The excerpt follows the runner on rank 0. Python evaluates the right-hand side of `self.model_runner = ModelRunner(...)` first. The new runner receives its own `self` and constructs the entire Qwen model using `config.hf_config`. Once the Qwen constructor returns, the runner attaches the completed model as `self.model` and calls `load_model` with that model and the checkpoint path `config.model`.
-
-**By the time `load_model` runs, the Qwen model and all of its parameters have been constructed.** The enclosing `ModelRunner` and `LLM` constructors are still executing. After both complete, the very same Qwen instance can be reached as `llm.model_runner.model`. Within `load_model(model, path)`, the local argument `model` already refers directly to that instance.
+`ModelRunner.__init__()` constructs the whole model before it calls `load_model(self.model, config.model)`. {doc}`qwen3.py <qwen3>` traces that construction from `LLM(...)`. When `load_model` begins, `model` is the finished `Qwen3ForCausalLM` instance and `path` is the checkpoint directory. Every parameter already exists with its local shape, but none holds its pretrained values yet.
 
 ## Source code and implementation
 
@@ -64,7 +22,6 @@ from glob import glob
 import torch
 from torch import nn
 from safetensors import safe_open
-
 
 def default_weight_loader(param: nn.Parameter, loaded_weight: torch.Tensor):
     param.data.copy_(loaded_weight)
@@ -96,87 +53,16 @@ def load_model(model: nn.Module, path: str):
 How does model construction allocate the appropriate local weights and associate each nn.Parameter with the correct linear-layer loading method, even though the parameter itself has no inheritance relationship with the linear layer?
 :::
 
-### Trace the construction of a named parameter
+### Locate the example weight by name
 
-Starting from the `Qwen3ForCausalLM` instance received as `model`, we can follow its child attributes down to a particular parameter.
-
-How does a name like `model.layers.0.mlp.gate_up_proj.weight` arise? Follow the assignments in {doc}`qwen3.py <qwen3>` down to the weight allocated in `linear.py`. Each excerpt comes from a separate constructor. After each assignment, follow the path from the completed model to the newly constructed object.
+The packed gate/up weight of the first decoder layer is the main example in this chapter. {doc}`qwen3.py <qwen3>` follows the constructors that create it. The same parameter can be reached in two ways:
 
 ```python
-# Qwen3ForCausalLM.__init__()
-
-self.model = Qwen3Model(config)
+model.model.layers[0].mlp.gate_up_proj.weight                  # through attributes
+model.get_parameter("model.layers.0.mlp.gate_up_proj.weight")  # by registered name
 ```
 
-The inner `Qwen3Model` is accessible as `model.model`.
-
-```python
-# Qwen3Model.__init__()
-
-self.layers = nn.ModuleList([
-    Qwen3DecoderLayer(config) for _ in range(config.num_hidden_layers)
-])
-```
-
-The first of the 28 decoder layers is `model.model.layers[0]`.
-
-```python
-# Qwen3DecoderLayer.__init__()
-
-self.mlp = Qwen3MLP(
-    hidden_size=config.hidden_size,
-    intermediate_size=config.intermediate_size,
-    hidden_act=config.hidden_act,
-)
-```
-
-Its MLP is `model.model.layers[0].mlp`.
-
-```python
-# Qwen3MLP.__init__()
-
-self.gate_up_proj = MergedColumnParallelLinear(
-    hidden_size,
-    [intermediate_size] * 2,
-    bias=False,
-)
-```
-
-The resulting projection is `model.model.layers[0].mlp.gate_up_proj`. The inherited constructor now initialises this same `MergedColumnParallelLinear` instance.
-
-```python
-# LinearBase.__init__()
-
-self.weight = nn.Parameter(torch.empty(output_size, input_size))
-```
-
-The parameter is accessible as `model.model.layers[0].mlp.gate_up_proj.weight`.
-
-In `model.model`, the first `model` is the loader’s local variable. The second is the child module registered by `self.model = Qwen3Model(config)`. PyTorch registers each child module and parameter under its attribute name. `ModuleList` registers the first decoder layer under the string `"0"`, which explains why `layers[0]` appears as `layers.0` in the path.
-
-Joining those registered names below the root gives the name that `model.get_parameter` accepts.
-
-```text
-model.layers.0.mlp.gate_up_proj.weight
-```
-
-Each child constructor receives its own instance as `self`. Once `Qwen3MLP` constructs `gate_up_proj`, the inherited constructors all work on that one layer. This is why `ColumnParallelLinear` and `LinearBase` contribute no extra components to the path.
-
-The attention module constructs its packed projection in the same way.
-
-```python
-# Qwen3Attention.__init__()
-
-self.qkv_proj = QKVParallelLinear(
-    hidden_size,
-    self.head_dim,
-    self.total_num_heads,
-    self.total_num_kv_heads,
-    bias=qkv_bias,
-)
-```
-
-The corresponding attention projection is `model.model.layers[0].self_attn.qkv_proj`.
+The registered name starts below the root, so `model` appears once instead of twice, and `layers[0]` becomes `layers.0`. The checkpoint loader works with names, so it uses the second form.
 
 ### Trace the inherited constructors
 
@@ -228,21 +114,7 @@ else:
 
 LinearBase records the tensor-parallel configuration, then creates an `nn.Parameter` containing an uninitialised tensor of shape (1536, 1024) using `torch.empty()` and attaches the loading method bound to the concrete subclass instance. The tensor is not necessarily zero-filled; the pretrained values are copied into this existing parameter later by `loader.py`. Bias is a parameter when enabled; otherwise it is registered as None.
 
-For QKVParallelLinear, the first constructor instead records the attention-specific dimensions:
-
-```python
-# QKVParallelLinear.__init__()
-
-tp_size = dist.get_world_size()
-total_num_kv_heads = total_num_kv_heads or total_num_heads
-self.head_size = head_size
-self.num_heads = divide(total_num_heads, tp_size)
-self.num_kv_heads = divide(total_num_kv_heads, tp_size)
-output_size = (total_num_heads + 2 * total_num_kv_heads) * self.head_size
-super().__init__(hidden_size, output_size, bias)
-```
-
-With Qwen3-0.6B's 16 query heads, eight KV heads and head size 128, this passes global output_size = 4096 and input_size = 1024 to ColumnParallelLinear. The latter passes local output_size = 1024 to LinearBase, which allocates a weight of shape (1024, 1024).
+`QKVParallelLinear` follows the same chain, but keeps `num_heads`, `num_kv_heads` and `head_size` on the instance instead of a list of widths. {doc}`linear.py <linear>` works through its numbers in Section 2.3.
 
 **All constructors operate on the same concrete linear-layer instance.** Each call to `super().__init__()` continues initialising that original instance. There are no separate parent-class instances between which fields need to be propagated. The temporary `input_size` and `output_size` arguments are local to the constructors, and their final values remain represented by `self.weight.shape`. For the gate/up projection, `self.output_sizes` is retained as `[3072, 3072]`, while the local weight has shape `(1536, 1024)`.
 
@@ -347,7 +219,6 @@ The checkpoint loader would then retrieve `param.loading_function`. We can isola
 class Parameter:
     pass
 
-
 class Linear:
     def __init__(self):
         self.weight = Parameter()
@@ -356,11 +227,9 @@ class Linear:
     def weight_loader(self):
         print(type(self).__name__)
 
-
 class MergedLinear(Linear):
     def weight_loader(self):
         print("Merged loader:", type(self).__name__)
-
 
 layer = MergedLinear()
 param = layer.weight
@@ -742,6 +611,8 @@ Consider `model.layers.0.mlp.down_proj.weight`. Recall that Qwen3MLP constructs 
 The original checkpoint name identifies this single projection, so `model.get_parameter(weight_name)` returns its existing `nn.Parameter` directly. The call to `getattr(param, "weight_loader", default_weight_loader)` uses Python's optional third argument. Given `getattr(object, attribute_name, default)`, Python returns the named attribute if it exists and the supplied default otherwise. Without the default argument, a missing attribute raises `AttributeError`. Both the bound method and the default function can be retrieved without invoking them.
 
 For `down_proj.weight`, the retrieved method is the bound `RowParallelLinear.weight_loader`. Its `param.data` already shares the local `(1024, 768)` allocation. The method selects this rank’s portion of the global `(1024, 3072)` checkpoint tensor using `narrow()` along `self.tp_dim = 1`, then copies those values into the existing parameter. **The destination is a single projection, so no projection identifier (`shard_id`) is needed.**
+
+`model.embed_tokens.weight` takes the same branch. Its name needs no mapping, so `get_parameter` returns the embedding layer's own weight. The method attached to it is `VocabParallelEmbedding.weight_loader`, which selects this rank's vocabulary rows along dimension 0. {doc}`embed_head.py <embed_head>` gives the row numbers.
 
 An unpartitioned parameter such as `model.layers.0.input_layernorm.weight` also requires no packed mapping. If the retrieved parameter has no custom `weight_loader` attribute, `getattr` returns the function `default_weight_loader` supplied as its third argument. The subsequent `weight_loader(param, f.get_tensor(weight_name))` statement then calls this function.
 
