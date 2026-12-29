@@ -135,6 +135,7 @@ Sentences with "because" are the easiest to get wrong. These were tested by chan
 | Ignore loop depth when ordering | The reset moves into the inner loop, and only the last product is kept |
 | Add a rule that swaps $a+b$ without a condition | `infinite loop in graph_rewrite` |
 | Move $W_{2,5}$ by 0.001 | $Y_{1,5}$ moves by 0.006, as the gradient says |
+| Run nano-vLLM's own Qwen3 on the same weights | The same logits, once {doc}`an in-place update <qwen3>` is avoided |
 
 A test shows more than whether a sentence is true. It also shows *how* the code fails. A wrong axis order gives no error message, only a wrong matrix, and that is worth telling a reader.
 
@@ -156,8 +157,8 @@ How much of the book can a program check?
 
 | Check | Result |
 |---|---|
-| Is each quoted Python line in the source at that commit? | 310 of 310 |
-| Does each printed line of a graph or of C appear in a recording? | 461 of 461 |
+| Is each quoted line of tinygrad in the source at that commit? | 310 of 310 |
+| Does each printed line of a graph or of C appear in a recording? | 464 of 464 |
 | Is each written-out sum correct? | no errors found |
 | Does each link lead to a page, and does the site build without warnings? | yes |
 
@@ -167,6 +168,7 @@ These checks find copying mistakes, and an AI model does make those. They can't 
 
 - **No reader has tested this book yet.** The questions are guesses about where a reader will stop. The real ones will be different, and the chapters should change when they arrive.
 - **The GPU code was not run.** The CUDA kernel in {doc}`gpudims` was generated on a computer without a GPU, and checked by reading it.
+- **The Qwen3 chapter uses random weights.** It compares two programs and doesn't produce text. `qwen3.uir`, the version by George Hotz, was compared from a description and not run.
 - **Reasons are partly inferred.** Where a comment in tinygrad gives a reason, the text says so. Otherwise it describes what a line achieves. The authors may have had other reasons too.
 - **The path is narrow.** The twelve files in the {doc}`course overview <index>` have 4,916 lines, and the chapters quote about 310 of them. Four short files are printed completely. The parts for other devices, data types and special cases are not explained.
 - **Times come from one processor.** Only the ratio in {doc}`postrange` is meant to be remembered.

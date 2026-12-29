@@ -32,7 +32,7 @@ More than half of those lines are drivers, renderers for particular devices, lay
 
 ## The book
 
-No knowledge of compilers is needed. Every chapter uses the same small example: two tokens go through the packed query, key and value projection from {doc}`nano-vLLM's linear.py <../nano-vllm/linear>`.
+No knowledge of compilers is needed. The chapters share one small example: two tokens go through the packed query, key and value projection from {doc}`nano-vLLM's linear.py <../nano-vllm/linear>`. {doc}`Qwen3 <qwen3>` then runs nano-vLLM's whole model through the same compiler.
 
 | Part | Question it answers |
 |---|---|
@@ -41,6 +41,7 @@ No knowledge of compilers is needed. Every chapter uses the same small example: 
 | {doc}`From loops to C <lowering>` | How does a graph without an order become a list of instructions? |
 | {doc}`Speed and GPUs <postrange>` | How can the same arithmetic run faster, and on many threads? |
 | {doc}`Training <gradient>` | How is the backward pass built from the forward graph? |
+| {doc}`A whole model <qwen3>` | What does the compiler make of nano-vLLM's Qwen3, and are its choices good? |
 | {doc}`Traces <trace_projection>` | What does the whole graph look like after each step? |
 
 **What is left out:** the parts of these files that the example never reaches, and everything about running a finished kernel. That includes tensor cores, several GPUs, image textures, search over kernels and the device drivers.
@@ -114,7 +115,14 @@ gradient.py: backward pass <gradient>
 
 ```{toctree}
 :hidden:
-:caption: Part VI, Traces
+:caption: Part VI, A whole model
+
+Qwen3: nano-vLLM's model <qwen3>
+```
+
+```{toctree}
+:hidden:
+:caption: Part VII, Traces
 
 Trace 1: one projection <trace_projection>
 Trace 2: a stored result <trace_staged>
@@ -128,4 +136,4 @@ How this book was made <method>
 10-411: overview and links <course_10411>
 ```
 
-These notes quote the source of [tinygrad](https://github.com/tinygrad/tinygrad), copyright (c) 2024 the tiny corp, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-tinygrad).
+These notes quote the source of [tinygrad](https://github.com/tinygrad/tinygrad), copyright (c) 2024 the tiny corp, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-tinygrad). The Qwen3 chapter also quotes nano-vLLM, copyright (c) 2025 Xingkai Yu, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-nano-vllm).
