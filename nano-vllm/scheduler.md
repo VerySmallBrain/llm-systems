@@ -407,6 +407,7 @@ def schedule(self) -> tuple[list[Sequence], bool]:
                 self.preempt(self.running.pop())
             else:
                 # If A were the only candidate and still blocked, pause A itself.
+                # The batch would then be empty, and the assert below would fail.
                 self.preempt(seq)
                 break
         else:
@@ -462,9 +463,11 @@ def completion_token_ids(self):
     return self.token_ids[self.num_prompt_tokens:]
 ```
 
+**Why keep the token IDs and not the keys and values?** Keys and values can be calculated again from the token IDs. A sampled token cannot. The sampler draws at random, so a second draw at position 259 could return a different token from $B_{259}$.
+
 On the second call, `can_allocate(B)` still finds the hash for block 7. The manager reclaims 7 from the back of the queue and takes 11 from the front. B can resume by processing positions 256 through 259. If the prefix had been overwritten and no match remained, B would need to process all 260 positions.
 
-To summarise the chronology, B’s original prefill computes KV for positions 0–258. The sampler generates $B_{259}$, which is appended to `seq.token_ids`. Preemption occurs before B’s next decode pass. During resumed prefill, B reuses the KV for positions 0–255, recomputes positions 256–258 and computes KV for position 259 for the first time. The next prediction is for $B_{260}$.
+To summarise the chronology, B’s original prefill shares the KV for positions 0–255 with A and computes positions 256–258. The sampler generates $B_{259}$, which is appended to `seq.token_ids`. Preemption occurs before B’s next decode pass. During resumed prefill, B reuses the KV for positions 0–255, recomputes positions 256–258 and computes KV for position 259 for the first time. The next prediction is for $B_{260}$.
 
 ## Sequence termination
 
@@ -522,55 +525,4 @@ Generation stops when the completion limit is reached or an EOS token is sampled
 
 The final sampled token remains in the sequence's token history, but its keys and values never need to be computed because no further prediction is required. Deallocation releases the sequence's references to the physical cache blocks and clears its block table and cached-token count; it does not clear the token IDs.
 
-### Retrieving the completed sequence
-
-Although the scheduler removes the finished sequence from the running queue, the current batch still holds a reference to the same `Sequence` object. To see why, follow A through the return from `schedule()` into `LLMEngine.step()`. Assume A is the only sequence in this batch.
-
-```python
-# scheduler.py — Scheduler.schedule() (decode excerpt)
-
-seq = self.running.popleft()  # Retrieve A, not a copy.
-
-# ... successful decode scheduling
-
-scheduled_seqs.append(seq)    # [A]
-
-# Restore A to the running queue.
-self.running.extendleft(reversed(scheduled_seqs))
-# running = deque([A])
-
-return scheduled_seqs, False
-```
-
-The running deque and the scheduled list both reference the same sequence A. The list is returned to the engine, where it is assigned to the local variable `seqs`.
-
-```python
-# llm_engine.py — LLMEngine.step()
-
-seqs, is_prefill = self.scheduler.schedule()
-# seqs = [A]; is_prefill = False
-
-# ... calculate num_tokens for throughput reporting
-
-token_ids = self.model_runner.call("run", seqs, is_prefill)
-self.scheduler.postprocess(seqs, token_ids, is_prefill)
-
-# After postprocess(), A has FINISHED status.
-# running = deque([]), but seqs = [A].
-
-outputs = [
-    (seq.seq_id, seq.completion_token_ids)
-    for seq in seqs
-    if seq.is_finished
-]
-
-return outputs, num_tokens
-```
-
-The names `scheduled_seqs` and `seqs` refer to the same list, not two separate copies. When `schedule()` returns, its local variable `scheduled_seqs` goes out of scope, but the list survives through the reference held by `seqs` in `LLMEngine.step()`.
-
-During postprocessing, removing A from the running deque removes one reference to A. It does not destroy the sequence object, because the batch list still contains a reference to it. The engine can consequently read A's completion token IDs through `seqs`, even after releasing A's KV-cache blocks.
-
-The completion property returns a slice of A's token history (the three IDs at positions 5, 6 and 7). The output contains the sequence ID and this list of completion token IDs, not the sequence object itself.
-
-When `step()` returns, its local variable `seqs` also goes out of scope. If no other references to A remain, A can be garbage-collected while its returned completion IDs remain available to the caller.
+The finished sequence has now left both queues. [Retrieving the completed sequence](llm_engine.md#retrieving-the-completed-sequence) shows how the engine still reads its token IDs.

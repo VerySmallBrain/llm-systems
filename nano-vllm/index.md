@@ -7,6 +7,7 @@ How a small inference engine serves a language model, file by file. The examples
 | {doc}`Layers <layernorm>` | What does each basic calculation do, and how is it split across GPUs? |
 | {doc}`Model <qwen3>` | How do the layers combine into Qwen3, and how do pretrained weights reach them? |
 | {doc}`Engine <sequence>` | How are requests tracked, given cache space, scheduled and run? |
+| {doc}`Traces <trace_ordinary>` | What happens to the values of one request in every function? |
 
 ```{toctree}
 :hidden:
@@ -38,6 +39,13 @@ block_manager.py: cache blocks <block_manager>
 scheduler.py: scheduling <scheduler>
 model_runner.py: GPU execution <model_runner>
 llm_engine.py: life of a request <llm_engine>
+```
+
+```{toctree}
+:hidden:
+:caption: Part IV, Traces
+
+Trace 1: ordinary inference <trace_ordinary>
 ```
 
 These notes quote the source of [nano-vLLM](https://github.com/GeeeekExplorer/nano-vllm), copyright (c) 2025 Xingkai Yu, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-nano-vllm).

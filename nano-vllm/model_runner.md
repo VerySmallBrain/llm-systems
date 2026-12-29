@@ -263,39 +263,7 @@ Each worker reads the same bytes, reconstructs the command in its own Python pro
 
 The following trace illustrates rank 2 as a representative worker. Ranks 1 and 3 follow exactly the same path.
 
-```python
-# llm_engine.py — LLMEngine.__init__()
-# Use four GPUs. Rank 0 will schedule one prefill batch [A, B].
-self.ps = []      # multiprocessing.Process handles for workers 1–3.
-self.events = []  # Three shared multiprocessing.Event objects.
-# Use fresh Python processes, rather than sharing the parent’s Python state.
-ctx = mp.get_context("spawn")
-# Start workers for ranks 1, 2 and 3. Follow the iteration i = 2.
-for i in range(1, config.tensor_parallel_size):
-    # Initially clear; rank 0 sets this event when a command is ready.
-    event = ctx.Event()
-    # The worker starts at ModelRunner(config, 2, event).
-    # It never enters the rest of LLMEngine.__init__().
-    process = ctx.Process(target=ModelRunner, args=(config, i, event))
-    # Launch the new process; it invokes ModelRunner with these arguments.
-    process.start()
-    # Keep rank 2's process handle so the engine can join it at shutdown.
-    self.ps.append(process)
-    # Keep rank 2's event so rank 0 can signal it after writing a command.
-    # For i = 2, this event is stored at self.events[1].
-    self.events.append(event)
-
-# Rank 0's runner gets the entire list of three worker events.
-# Rank 2's runner received only its own event above.
-self.model_runner = ModelRunner(config, 0, self.events)
-# Only this process continues to construct the scheduler.
-```
-
-**Worker processes and their handles.** A `multiprocessing.Process` object is a handle to a separate operating-system process, not the `ModelRunner` that executes inside that process. `ctx.Process(...)` configures the entry point and arguments; `process.start()` launches the child process using the spawn method, which starts a fresh Python interpreter. For `i = 2`, the child invokes `ModelRunner(config, 2, event)`. Rank 0 retains its process handle in `self.ps[1]`, so it can wait for that worker to terminate during shutdown using `join()`. With four GPUs, `self.ps` contains three such handles, not three model runners.
-
-**Events and their ownership.** `ctx.Event()` creates a multiprocessing synchronisation object with a flag that is initially clear. This flag is shared between processes; it does not contain the command or its arguments. The event created for rank 2 is both passed to the worker as an argument and stored in rank 0's `self.events[1]`. These two references give the processes access to the same notification state. Rank 0 retains the three events in `self.events` and passes the entire list to its own `ModelRunner`. The runner stores its event argument as `self.event`: a list of three events on rank 0, but a single event on each worker.
-
-This is why only rank 0 constructs the scheduler. The workers begin at `ModelRunner` and enter their command loops, whereas the main process constructs its own runner and continues through `LLMEngine.__init__()`.
+`LLMEngine.__init__()` has already started one process for each of ranks 1, 2 and 3. Each has its own event, and rank 0 holds the list of all three. [llm_engine.py](llm_engine.md#start-the-worker-processes) shows how both are created. We join the four processes as they construct their runners.
 
 ```python
 # model_runner.py — ModelRunner.__init__()

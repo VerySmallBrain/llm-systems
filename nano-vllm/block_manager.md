@@ -18,7 +18,7 @@ Source file: [engine/block_manager.py](https://github.com/GeeeekExplorer/nano-vl
 How are sequence positions mapped to physical KV-cache blocks, and how are those blocks allocated and released?
 :::
 
-Suppose request P arrives with 256 prompt tokens, $P_0$ through $P_{255}$. Each cache block holds 256 positions. Request P has no reusable prefix, its block table is empty, and the next free block IDs are `[7, 9, 3, 11, …]`. Assume request P runs alone and generates two tokens.
+Suppose request P arrives with 256 prompt tokens, $P_0$ through $P_{255}$. Each cache block holds 256 positions. Request P has no reusable prefix, its block table is empty, and the next free block IDs are `[7, 9, 11, 3, …]`. Assume request P runs alone and generates two tokens.
 
 Request P’s last prompt token and its first generated token are neighbours in the sequence. We’ll follow them into physical blocks 7 and 9, then see what remains in those blocks when request P finishes.
 
@@ -37,7 +37,7 @@ def __init__(self, num_blocks: int, block_size: int):
     self.used_block_ids: set[int] = set()
 
     # Earlier requests have run and finished by the time request P arrives.
-    # self.free_block_ids = [7, 9, 3, 11, ...], seq.block_table = []
+    # self.free_block_ids = [7, 9, 11, 3, ...], seq.block_table = []
 ```
 
 The scheduler on rank 0 creates one `BlockManager` with the block count calculated by its model runner. As requests come and go, the order of `free_block_ids` changes. The order of `self.blocks` stays fixed, so ID 7 always retrieves the same Python object.
@@ -75,18 +75,18 @@ def last_block_num_tokens(self):
     return self.num_tokens - (self.num_blocks - 1) * self.block_size
 ```
 
-The scheduler first calls `can_allocate()` to count reusable prefix blocks. For each match, `allocate()` recomputes the prefix hash and looks up the physical block ID in `hash_to_block_id`. If the ID is 9 and the free queue is `[7, 9, 3, 11, …]`, `free_block_ids.remove(9)` leaves 7 at the front. `allocate()` adds 9 to the request’s block table with its cached keys and values intact.
+The scheduler first calls `can_allocate()` to count reusable prefix blocks. For each match, `allocate()` recomputes the prefix hash and looks up the physical block ID in `hash_to_block_id`. If the ID is 9 and the free queue is `[7, 9, 11, 3, …]`, `free_block_ids.remove(9)` leaves 7 at the front. `allocate()` adds 9 to the request’s block table with its cached keys and values intact.
 
 Request P has just one logical block covering positions 0 through 255. Nano-vLLM always processes the final prompt block, so `can_allocate()` returns `0` here. With `num_cached_blocks = 0`, `allocate()` calls `_allocate_block()` once.
 
 ```python
 # block_manager.py — BlockManager.allocate()
 # Request P needs one block and has no matching prefix. range(0, 1) runs once.
-# seq.block_table = [], self.free_block_ids = [7, 9, 3, 11, ...]
+# seq.block_table = [], self.free_block_ids = [7, 9, 11, 3, ...]
 for i in range(num_cached_blocks, seq.num_blocks):
     # The helper returns the integer 7 for logical block 0.
     seq.block_table.append(self._allocate_block())
-    # seq.block_table = [7], self.free_block_ids = [9, 3, 11, ...]
+    # seq.block_table = [7], self.free_block_ids = [9, 11, 3, ...]
 
 # Request P holds block 7, but prefill has yet to write its keys and values.
 # num_cached_blocks = 0, so seq.num_cached_tokens = 0 * 256 = 0.
@@ -98,9 +98,9 @@ Where does the 7 come from? `_allocate_block()` takes the first ID from the free
 ```python
 # block_manager.py — BlockManager._allocate_block()
 def _allocate_block(self) -> int:
-    # Request P needs a fresh block. self.free_block_ids = [7, 9, 3, 11, ...]
+    # Request P needs a fresh block. self.free_block_ids = [7, 9, 11, 3, ...]
     block_id = self.free_block_ids.popleft()
-    # block_id = 7, self.free_block_ids = [9, 3, 11, ...]
+    # block_id = 7, self.free_block_ids = [9, 11, 3, ...]
     # Use 7 as a list index to fetch the existing Block(7) object.
     block = self.blocks[block_id]
     assert block.ref_count == 0
@@ -143,7 +143,7 @@ def append_token(self, token_id: int):
     self.last_token = token_id
     self.num_tokens += 1
     # Request P has 257 known IDs, but only 256 positions have K and V.
-    # seq.block_table = [7], self.free_block_ids = [9, 3, 11, ...]
+    # seq.block_table = [7], self.free_block_ids = [9, 11, 3, ...]
     # The scheduler must obtain space for P_256 before decode.
 ```
 
@@ -158,7 +158,7 @@ Before each decode pass, the scheduler checks whether the new token starts a blo
 # After prefill, request P has 257 IDs, 256 cached positions and one full block.
 def can_append(self, seq: Sequence) -> bool:
     # 257 % 256 == 1, so the comparison requires one free block.
-    # self.free_block_ids = [9, 3, 11, ...]. Return True without taking 9.
+    # self.free_block_ids = [9, 11, 3, ...]. Return True without taking 9.
     return len(self.free_block_ids) >= (len(seq) % self.block_size == 1)
 
 def may_append(self, seq: Sequence):
@@ -167,7 +167,7 @@ def may_append(self, seq: Sequence):
     if len(seq) % self.block_size == 1:
         # _allocate_block() takes 9 from the front of the free queue.
         seq.block_table.append(self._allocate_block())
-        # seq.block_table = [7, 9], self.free_block_ids = [3, 11, ...]
+        # seq.block_table = [7, 9], self.free_block_ids = [11, 3, ...]
 ```
 
 `can_append()` checks the free queue without modifying it. Since the new ID is the first in a block, `may_append()` calls `_allocate_block()` again. Request P now holds `[7, 9]`. The runner uses the last entry, 9, to locate the destination for $P_{256}$.
@@ -210,7 +210,7 @@ All four GPUs use slot 2304. Each GPU writes its own two key heads and two value
 # block_manager.py — BlockManager.deallocate()
 # Request P finishes with 258 IDs. Only 257 have K and V in the cache.
 def deallocate(self, seq: Sequence):
-    # seq.block_table = [7, 9], self.free_block_ids = [3, 11, ...]
+    # seq.block_table = [7, 9], self.free_block_ids = [11, 3, ...]
     # Reverse order releases the partial block 9 before the full block 7.
     for block_id in reversed(seq.block_table):
         block = self.blocks[block_id]
@@ -219,9 +219,9 @@ def deallocate(self, seq: Sequence):
         if block.ref_count == 0:
             # A shared block would stay in use until its last owner released it.
             self._deallocate_block(block_id)
-            # After releasing 9, self.free_block_ids = [3, 11, ..., 9]
+            # After releasing 9, self.free_block_ids = [11, 3, ..., 9]
             # Block 9 keeps its one KV row on each GPU. It never had a prefix hash.
-            # After releasing 7, self.free_block_ids = [3, 11, ..., 9, 7]
+            # After releasing 7, self.free_block_ids = [11, 3, ..., 9, 7]
             # Block 7 keeps its prefix hash. Each GPU retains all 256 KV rows.
 
     # Request P retains its IDs. It no longer owns the cached positions.
@@ -240,7 +240,7 @@ def _deallocate_block(self, block_id: int):
     self.used_block_ids.remove(block_id)
     # Append at the back. Do not reset the block or erase its K and V.
     self.free_block_ids.append(block_id)
-    # After both calls, self.free_block_ids = [3, 11, ..., 9, 7].
+    # After both calls, self.free_block_ids = [11, 3, ..., 9, 7].
     # Block 7 still has request P’s hash. Block 9 held one row and has no hash.
 ```
 
