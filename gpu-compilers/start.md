@@ -18,16 +18,22 @@ $$
 X=\begin{bmatrix}1&2&3\\4&5&6\end{bmatrix}
 $$
 
-The packed weight $W$ has one row for each input feature and one column for each output feature. The 8 output features belong to four heads: two for queries, one for keys and one for values. That makes 2 output features for each head, a number called the head dimension.
+The packed weight $W$ has one row for each input feature and one column for each output feature. There are two query heads, one key head and one value head, and each head owns 2 neighbouring columns.
 
 $$
 \small
-W=\left[\begin{array}{cc|cc|cc|cc}
-1&0&2&\text{-}1&0&3&1&2\\
-0&1&\text{-}1&2&1&\text{-}2&3&\text{-}2\\
-2&1&0&1&\text{-}1&1&2&0
-\end{array}\right]
+W=\Bigg[\,
+\underbrace{\begin{matrix}1&0\\0&1\\2&1\end{matrix}}_{\text{Q head 0}}
+\quad
+\underbrace{\begin{matrix}2&\text{-}1\\\text{-}1&2\\0&1\end{matrix}}_{\text{Q head 1}}
+\quad
+\underbrace{\begin{matrix}0&3\\1&\text{-}2\\\text{-}1&1\end{matrix}}_{\text{K head}}
+\quad
+\underbrace{\begin{matrix}1&2\\3&\text{-}2\\2&0\end{matrix}}_{\text{V head}}
+\,\Bigg]
 $$
+
+So the queries take 4 columns, but they are 2 heads and not 4. A head's output for one token is a short vector, here of length 2. That length is the head dimension, and the total is $4\text{ heads}\times2=8$ output features.
 
 The weight is stored input by output, $(3,8)$, so the product is simply $Y=XW$, of shape $(2,8)$. Token 1 goes in with the input features 4, 5 and 6, and comes out with 8 output features:
 
