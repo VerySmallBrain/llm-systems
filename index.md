@@ -10,7 +10,7 @@ Working notes on how language models are trained, served and run on GPUs, organi
 | {doc}`nano-vLLM <nano-vllm/index>` | How a small inference engine serves a model, file by file | 13 chapters |
 | {doc}`GPU kernel programming <gpu-kernels/index>` | How the GPU runs a kernel, and how to write fast ones | Planned |
 | {doc}`Compilers for GPU kernels <gpu-compilers/index>` | How tinygrad v0.15.0 turns a line of tensor code into C and GPU kernels, file by file, and what it does with Qwen3 | 15 chapters |
-| {doc}`Unsloth <unsloth/index>` | How a small library trains a 4-bit model quickly, from an early version | Overview |
+| {doc}`Unsloth <unsloth/index>` | How a small library trains a 4-bit model on one GPU, file by file | 8 chapters |
 
 ```{toctree}
 :hidden:

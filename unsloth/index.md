@@ -1,8 +1,15 @@
 # Unsloth
 
-How a small library fine-tunes a language model quickly on one GPU. This course reads an early version of [Unsloth](https://github.com/unslothai/unsloth), because its comments still derive the gradients by hand.
+How a small library fine-tunes a language model quickly on one GPU, file by file. The examples train Llama-2-7B in 4 bits, with LoRA adapters of rank 16.
 
-## The version to read
+| Part | Question it answers |
+|---|---|
+| {doc}`Model <llama>` | How does Unsloth replace the forward pass without changing the training loop, and how does it use weights stored in 4 bits? |
+| {doc}`LoRA <fast_lora>` | How are the gradients of the adapters worked out by hand, and what does that save? |
+| {doc}`Kernels <rms_layernorm>` | How are the normalisation, the rotation and the loss run forwards and backwards on the GPU? |
+| {doc}`Trace <trace_training_step>` | What happens to one example in every function of a training step? |
+
+## The version explained here
 
 Commit [`808211931`](https://github.com/unslothai/unsloth/tree/808211931), from 2 January 2024. It has 2,772 lines of Python in 14 files.
 
@@ -12,7 +19,7 @@ cd unsloth
 git checkout 808211931
 ```
 
-**Why this one?** It is the last commit before the explanations were cut. Three days later, the [next commit](https://github.com/unslothai/unsloth/commit/353432271) removed the full derivation of $dC/dX$ and many step-by-step comments. In their place it says to see the blog post. The README links to [this one](https://unsloth.ai/blog/mistral-benchmark).
+**Why this one?** It is the last commit before the explanations were cut. Three days later, the [next commit](https://github.com/unslothai/unsloth/commit/353432271) removed the full derivation of $dC/dX$ and many step-by-step comments. In their place it says to see the blog post. The README links to [this one](https://www.unsloth.ai/blog/mistral-benchmark).
 
 | Version | Lines | Comments | What changed |
 |---|---|---|---|
@@ -22,37 +29,17 @@ git checkout 808211931
 | 5 Jan 2024 | 2,773 | 350 | Derivations removed |
 | 19 Jan 2024 | 4,031 | 456 | A much larger release |
 
-Later versions are much larger. Use this one for reading and the current one for training.
+Use this version for reading and the current one for training. This one supports Llama and Mistral models only. Two files have no chapter. `models/mistral.py` repeats `llama.py` with a sliding window added, and `models/dpo.py` only changes how a notebook shows progress.
 
-## What each part answers
+## How the chapters were checked
 
-| Part | Question |
-|---|---|
-| 1. Taking over the model | How does Unsloth replace the forward pass without changing the training loop? |
-| 2. Quantised weights | How does a 4-bit weight become usable for one multiplication? |
-| 3. LoRA by hand | How are the LoRA gradients derived, and what does that save? |
-| 4. GPU kernels | How are the forward and backward passes written in Triton? |
-| 5. Loss | How is the gradient of the loss computed without a second tensor the size of the logits? |
+Unsloth needs an NVIDIA GPU. For these chapters its unmodified code was run on a CPU instead, with stand-ins for the parts that need one.
 
-The chapters aren't written yet. `models/mistral.py` repeats part 1 for a second model, and `models/dpo.py` only changes how a notebook shows progress, so both can wait.
+- **Triton kernels** were run by a small interpreter that executes the same kernel code one program at a time.
+- **The 4-bit functions** were rewritten in PyTorch and gave exactly the same output as bitsandbytes.
+- **The attention library** was replaced by PyTorch's own attention.
 
-## The main idea in each part
-
-**1. Taking over the model** ([llama.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/llama.py), [loader.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/loader.py)). `pre_patch()` swaps the `forward` methods of Hugging Face's Llama classes for Unsloth's own. The training loop still calls the same model, but different code runs.
-
-**2. Quantised weights** ([utils.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/kernels/utils.py)). Each frozen weight is stored in 4 bits, in a format called NF4. The GPU can't multiply it in that form, so `fast_dequantize()` expands one matrix to 16 bits just before it is used.
-
-**3. LoRA by hand** ([fast_lora.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/kernels/fast_lora.py)). LoRA freezes the large weight $W$ and trains two thin matrices beside it:
-
-$$
-Y=XW+s(XA)B
-$$
-
-PyTorch would normally record every operation and work out the gradients itself. `LoRA_MLP` treats the whole MLP as one operation and writes its backward pass by hand. It saves only the input, two intermediate results and the small LoRA matrices, then recomputes the rest.
-
-**4. GPU kernels** ([swiglu.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/kernels/swiglu.py), [rms_layernorm.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/kernels/rms_layernorm.py), [rope_embedding.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/kernels/rope_embedding.py)). The activation, the normalisation and the rotary embedding each have their own Triton kernels. All three backward passes write their results over tensors they were given, instead of allocating new ones. In the forward pass, only the rotary embedding does this.
-
-**5. Loss** ([cross_entropy_loss.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/kernels/cross_entropy_loss.py)). The forward pass keeps one loss and one log-sum-exp value per token. The backward pass then writes the gradient over the logits themselves.
+On a small Llama model with random weights, the loss matched Hugging Face and PEFT, and all 28 adapter gradients agreed to within $10^{-7}$. The shapes, memory addresses and saved tensors in the chapters come from one Llama layer at full size. Speeds weren't measured. The ones quoted are Unsloth's own.
 
 ## Where it fits
 
@@ -64,20 +51,44 @@ PyTorch would normally record every operation and work out the gradients itself.
 | How the kernels work | {doc}`GPU kernel programming <../gpu-kernels/index>` |
 | How a compiler writes them | {doc}`Compilers for GPU kernels <../gpu-compilers/index>` |
 
-Two chapters connect directly:
+A model trained with LoRA has to be merged before nano-vLLM can serve it, because {doc}`loader.py <../nano-vllm/loader>` loads only complete weights. In the notation of these chapters, $W_{\text{new}}=W+s\,AB$.
 
-- {doc}`DPO <../post-training/rlhf/dpo>` compares the model being trained with a frozen reference. With LoRA, switching the adapter off gives that reference, so a second copy of the model isn't needed. This version supports that.
-- {doc}`loader.py <../nano-vllm/loader>` can load only complete weights. A model trained with LoRA must be merged first: $W_{\text{new}}=W+s\,AB$ in Unsloth's layout.
+## Further reading
 
-## Before you start
-
-- **This version supports Llama and Mistral models only.** Qwen3 came out later, so training it needs a current release.
-- **The SwiGLU kernel was improved later.** [A fix on 28 January 2024](https://github.com/unslothai/unsloth/commit/e2bbd3819) computes the activation in 32 bits. Compare the two when you reach part 4.
+- [Unsloth's breakdown post](https://www.unsloth.ai/blog/mistral-benchmark) measures 12 changes one at a time. Most of them are in the files explained here.
+- [The launch post](https://unsloth.ai/introducing) introduces the hand-written gradients and the order of multiplication.
+- [HyperLearn](https://github.com/unslothai/hyperlearn) is Daniel Han's earlier project. Its 2018 PDF, *Modern Big Data Algorithms*, covers SVD and least squares, and already chooses the order of matrix products to save work.
 
 ```{toctree}
 :hidden:
+:caption: Part I, Model
 
-Overview and links <self>
+llama.py: taking over the model <llama>
+utils.py: 4-bit weights <utils>
+```
+
+```{toctree}
+:hidden:
+:caption: Part II, LoRA
+
+fast_lora.py: gradients by hand <fast_lora>
+swiglu.py: gated activation <swiglu>
+```
+
+```{toctree}
+:hidden:
+:caption: Part III, Kernels
+
+rms_layernorm.py: RMSNorm <rms_layernorm>
+rope_embedding.py: RoPE <rope_embedding>
+cross_entropy_loss.py: loss <cross_entropy_loss>
+```
+
+```{toctree}
+:hidden:
+:caption: Trace
+
+One training step <trace_training_step>
 ```
 
 Unsloth is copyright 2023-present Daniel Han-Chen and the Unsloth team, under the [Apache 2.0 licence](https://github.com/unslothai/unsloth/blob/808211931/LICENSE).

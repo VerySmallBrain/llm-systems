@@ -1,0 +1,515 @@
+# rope_embedding.py: rotating the gradient back
+
+:::{admonition} Overview
+:class: overview
+
+- RoPE rotates pairs of features. The gradient passes back through the opposite rotation.
+- One Triton kernel serves both passes. Only the sign of the sine changes.
+- The rotation is written over its input, so it needs no memory of its own.
+:::
+
+Source file: [kernels/rope_embedding.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/kernels/rope_embedding.py).
+
+{doc}`rotary_embedding.py <../nano-vllm/rotary_embedding>` explains what RoPE does and why. nano-vLLM only runs it forwards. Training also needs the gradient, and that is what this chapter adds.
+
+The queries of P have shape $(1,5,32,128)$, for one example, five tokens, 32 heads and 128 features in each head. The keys have the same shape and are treated in the same way.
+
+## Rotate the gradient back
+
+:::{admonition} Question
+:class: question
+
+Attention returns a gradient for each rotated query. The adapters belong to the projection that produced the query before it was rotated. How is one gradient obtained from the other?
+:::
+
+### 1.1 Rotate one pair of features
+
+Within a head, let $j\in\{0,\ldots,63\}$ denote a feature pair. Hugging Face pairs feature $j$ with feature $j+64$ and treats the two as a point in a plane. RoPE turns that point by an angle $\phi$, which is the token's position multiplied by a frequency that depends on $j$. For one pair $(a,b)$,
+
+$$
+\begin{aligned}
+a'&=a\cos\phi-b\sin\phi,\\
+b'&=a\sin\phi+b\cos\phi.
+\end{aligned}
+$$
+
+The same calculation in matrix form is
+
+$$
+\begin{bmatrix}a'\\b'\end{bmatrix}
+=\underbrace{\begin{bmatrix}\cos\phi&-\sin\phi\\ \sin\phi&\cos\phi\end{bmatrix}}_{R_\phi}
+\begin{bmatrix}a\\b\end{bmatrix}.
+$$
+
+### 1.2 Send the gradient back through one pair
+
+Attention supplies $da'$ and $db'$, the gradients of the two rotated features. The input $a$ contributes to both of them, with weight $\cos\phi$ in $a'$ and $\sin\phi$ in $b'$. The input $b$ contributes $-\sin\phi$ and $\cos\phi$. Adding the two paths for each input gives
+
+$$
+\begin{aligned}
+da&=\cos\phi\,da'+\sin\phi\,db',\\
+db&=-\sin\phi\,da'+\cos\phi\,db'.
+\end{aligned}
+$$
+
+$$
+\begin{bmatrix}da\\db\end{bmatrix}
+=\begin{bmatrix}\cos\phi&\sin\phi\\ -\sin\phi&\cos\phi\end{bmatrix}
+\begin{bmatrix}da'\\db'\end{bmatrix}
+=R_\phi^\top\begin{bmatrix}da'\\db'\end{bmatrix}.
+$$
+
+Compare this matrix with $R_\phi$. The cosines are the same and the sines have changed sign. Replacing $\phi$ with $-\phi$ does exactly that, because $\cos(-\phi)=\cos\phi$ and $\sin(-\phi)=-\sin\phi$.
+
+$$
+\boxed{R_\phi^\top=R_{-\phi}}
+$$
+
+**The gradient is turned through the same angle in the opposite direction.**
+
+**Why does undoing a rotation give the gradient?** The backward pass always needs the transpose of the matrix, and for most matrices the transpose and the inverse are different. A rotation is a special case where the two are equal, because it changes no lengths.
+
+### 1.3 Follow one pair with real numbers
+
+Take the token $T_2$, at position 2, and its first pair, $j=0$. The frequency of that pair is 1, so the angle is $\phi=2$ radians, with $\cos\phi=-0.416$ and $\sin\phi=0.909$. Suppose the pair is $(1,0)$ and the gradient that comes back is also $(1,0)$.
+
+| | First feature | Second feature |
+| --- | --- | --- |
+| The pair before rotation | $1$ | $0$ |
+| After rotation, by $+2$ radians | $-0.416$ | $0.909$ |
+| Gradient of the rotated pair | $1$ | $0$ |
+| After rotation, by $-2$ radians | $-0.416$ | $-0.909$ |
+
+The two results differ only in the sign of the sine term.
+
+## Source code and implementation
+
+```python
+import triton
+import triton.language as tl
+import torch
+from .utils import calculate_settings
+
+
+@triton.heuristics({"BACKWARD_PASS": lambda args: args["BACKWARD_PASS"],})
+@triton.jit
+def _rope_embedding(
+    Q,     Q_row_stride,
+    cos, cos_row_stride,
+    sin, sin_row_stride,
+    seqlen, head_dim,
+    BACKWARD_PASS: tl.constexpr,
+    BLOCK_SIZE : tl.constexpr,
+):
+    row_position  = tl.program_id(0)
+    head_position = tl.program_id(1)
+    col_offsets  = tl.arange(0, BLOCK_SIZE)
+    half_head_dim = head_dim // 2
+    mask = col_offsets < half_head_dim
+
+    # TODO: Fixup int32 locations to int64
+    rot_position = row_position % seqlen
+
+    Q   += row_position*  Q_row_stride + head_position*head_dim
+    cos += rot_position*cos_row_stride
+    sin += rot_position*sin_row_stride
+
+    Q1   = tl.load(Q   + half_head_dim*0 + col_offsets, mask = mask, other = 0)
+    sin1 = tl.load(sin + half_head_dim*0 + col_offsets, mask = mask, other = 0)
+    cos1 = tl.load(cos + half_head_dim*0 + col_offsets, mask = mask, other = 0)
+
+    Q2   = tl.load(Q   + half_head_dim*1 + col_offsets, mask = mask, other = 0)
+    # RoPE repeats sin and cos so 128 = [64, 64].
+
+    if BACKWARD_PASS:
+        """
+            Q * cos + rotate_half(Q) * sin
+            is equivalent to
+            Q * cos + Q @ R * sin
+            where R is a rotation matrix [ 0,  I]
+                                         [-I,  0]
+            dC/dY = dY * cos + dY @ R.T * sin
+            where R.T is again the same  [ 0, -I]
+            but the minus is transposed. [ I,  0]
+        """
+        sin1 = -sin1
+    
+    # RoPE repeats sin and cos so 128 = [64, 64].
+    tl.store(Q + half_head_dim*0 + col_offsets, Q1*cos1 - Q2*sin1, mask = mask)
+    tl.store(Q + half_head_dim*1 + col_offsets, Q2*cos1 + Q1*sin1, mask = mask)
+pass
+
+
+class Fast_RoPE_Embedding(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, Q, cos, sin):
+        cos, sin = cos.squeeze(), sin.squeeze()
+        batch, seq_len, n_heads, head_dim = Q.shape
+        Q = Q.view(batch*seq_len, n_heads*head_dim)
+        n_rows, n_cols = Q.shape
+        assert(seq_len <= cos.shape[0])
+
+        # [TODO] Changing blocksize to head_dim//2 seems to have
+        # some concurrency / un-deterministic issues.
+        BLOCK_SIZE, num_warps = calculate_settings(head_dim) # (head_dim//2)
+        _rope_embedding[(n_rows, n_heads,)](
+              Q,   Q.stride(0),
+            cos, cos.stride(0),
+            sin, sin.stride(0),
+            seq_len, head_dim,
+            BACKWARD_PASS = False,
+            BLOCK_SIZE = BLOCK_SIZE,
+            num_warps  = num_warps,
+        )
+        ctx.BLOCK_SIZE = BLOCK_SIZE
+        ctx.num_warps  = num_warps
+        ctx.cos = cos # Don't need save_for_backward since a view
+        ctx.sin = sin
+        return Q.view(batch, seq_len, n_heads, head_dim)
+    pass
+
+    @staticmethod
+    def backward(ctx, dY):
+        batch, seq_len, n_heads, head_dim = dY.shape
+        dY = dY.reshape(batch*seq_len, n_heads*head_dim)
+        # Cannot be .view since the problem lies with dK since
+        # K.T's strides are incorrect.
+        n_rows, n_cols = dY.shape
+
+        cos = ctx.cos
+        sin = ctx.sin
+
+        _rope_embedding[(n_rows, n_heads,)](
+            dY,  dY .stride(0),
+            cos, cos.stride(0),
+            sin, sin.stride(0),
+            seq_len, head_dim,
+            BACKWARD_PASS = True,
+            BLOCK_SIZE = ctx.BLOCK_SIZE,
+            num_warps  = ctx.num_warps,
+        )
+        dY = dY.view(batch, seq_len, n_heads, head_dim)
+        return dY, None, None,
+    pass
+pass
+
+
+def fast_rope_embedding(Q, K, cos, sin):
+    # We need (batch, [seqlen, n_heads], head_dim)
+    Q = Fast_RoPE_Embedding.apply(Q.transpose(1, 2), cos, sin).transpose(1, 2)
+    K = Fast_RoPE_Embedding.apply(K.transpose(1, 2), cos, sin).transpose(1, 2)
+    # We need (batch, [n_heads, seqlen], head_dim)
+    return Q, K
+pass
+
+
+class Slow_RoPE_Embedding(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, Q, cos, sin, position_ids):
+        if position_ids is not None:
+            # The first two dimensions of cos and sin are always 1, so we can `squeeze` them.
+            cos = cos.squeeze(1).squeeze(0)  # [seq_len, dim]
+            sin = sin.squeeze(1).squeeze(0)  # [seq_len, dim]
+            cos = cos[position_ids].unsqueeze(1)  # [bs, 1, seq_len, dim]
+            sin = sin[position_ids].unsqueeze(1)  # [bs, 1, seq_len, dim]
+
+        # Q * cos + rotate_half(Q) * sin
+        half = Q.shape[-1]//2
+        RH_Q = torch.cat((-Q[..., half:], Q[..., :half]), dim = -1)
+        Q *= cos
+        RH_Q *= sin
+        Q += RH_Q
+        ctx.save_for_backward(cos, sin)
+        return Q
+    pass
+
+    @staticmethod
+    def backward(ctx, dY):
+        cos, sin = ctx.saved_tensors
+        # Q * cos + rotate_half.T(Q) * sin
+        half = dY.shape[-1]//2
+        # We reverse the minus sign for R.T
+        RH_dY = torch.cat((dY[..., half:], -dY[..., :half]), dim = -1)
+        dY *= cos
+        RH_dY *= sin
+        dY += RH_dY
+        return dY, None, None, None
+    pass
+pass
+
+
+def inplace_rope_embedding(Q, K, cos, sin, position_ids):
+    Q = Slow_RoPE_Embedding.apply(Q, cos, sin, position_ids)
+    K = Slow_RoPE_Embedding.apply(K, cos, sin, position_ids)
+    return Q, K
+pass
+```
+
+### Rotate the gradient back
+
+:::{admonition} Question
+:class: question
+
+Attention returns a gradient for each rotated query. The adapters belong to the projection that produced the query before it was rotated. How is one gradient obtained from the other?
+:::
+
+#### Put each token back in one row
+
+`LlamaAttention_fast_forward()` has already split the queries into heads and exchanged the token and head dimensions. It calls the function below with `Q` and `K` of shape $(1,32,5,128)$.
+
+```python
+# rope_embedding.py — fast_rope_embedding()
+def fast_rope_embedding(Q, K, cos, sin):
+    # We need (batch, [seqlen, n_heads], head_dim)
+    # (1, 32, 5, 128) -> (1, 5, 32, 128),
+    # rotate, and back.
+    Q = Fast_RoPE_Embedding.apply(Q.transpose(1, 2), cos, sin).transpose(1, 2)
+    K = Fast_RoPE_Embedding.apply(K.transpose(1, 2), cos, sin).transpose(1, 2)
+    # We need (batch, [n_heads, seqlen], head_dim)
+    return Q, K
+```
+
+**What does each transposition cost?** Nothing. A transposition moves no data. It only exchanges two strides, the numbers that say how far apart neighbouring entries are in memory.
+
+```python
+# Illustration: the strides of Q
+Q = torch.zeros(1, 5, 4096).view(1, 5, 32, 128)
+Q.stride()             # (20480, 4096, 128, 1)
+Q = Q.transpose(1, 2)  # The attention function does this.
+Q.stride()             # (20480, 128, 4096, 1)
+Q = Q.transpose(1, 2)  # fast_rope_embedding() undoes it.
+Q.stride()             # (20480, 4096, 128, 1)
+Q.view(5, 4096)        # Works. Each row is one token again.
+```
+
+After the second transposition, the 32 heads of one token are again next to each other in memory. The kernel relies on that.
+
+#### Launch one program for each token and head
+
+```python
+# rope_embedding.py — Fast_RoPE_Embedding.forward()
+# Q: (1, 5, 32, 128) in bfloat16.
+def forward(ctx, Q, cos, sin):
+    # (max_positions, 128).
+    # Some versions add two 1s in front.
+    cos, sin = cos.squeeze(), sin.squeeze()
+    batch, seq_len, n_heads, head_dim = Q.shape
+    # (5, 4096): one row for each token,
+    # holding all its heads.
+    Q = Q.view(batch*seq_len, n_heads*head_dim)
+    n_rows, n_cols = Q.shape
+    # 5 <= max_positions.
+    # Every position has a row of angles.
+    assert(seq_len <= cos.shape[0])
+
+    # [TODO] Changing blocksize to head_dim//2 seems to have
+    # some concurrency / un-deterministic issues.
+    # 128 and 4
+    BLOCK_SIZE, num_warps = calculate_settings(head_dim) # (head_dim//2)
+    # 5 rows by 32 heads: 160 programs.
+    _rope_embedding[(n_rows, n_heads,)](
+          Q,   Q.stride(0),
+        cos, cos.stride(0),
+        sin, sin.stride(0),
+        seq_len, head_dim,
+        BACKWARD_PASS = False,
+        BLOCK_SIZE = BLOCK_SIZE,
+        num_warps  = num_warps,
+    )
+    ctx.BLOCK_SIZE = BLOCK_SIZE
+    ctx.num_warps  = num_warps
+    # References to two tables that
+    # every layer shares.
+    ctx.cos = cos # Don't need save_for_backward since a view
+    ctx.sin = sin
+    # The same memory that came in,
+    # now holding rotated queries.
+    return Q.view(batch, seq_len, n_heads, head_dim)
+```
+
+There is no `torch.empty()` in this function. The kernel receives `Q` as its input and its output.
+
+**Where do the two tables come from?** Transformers builds them once, when it creates the model. Each has one row for every position and 128 columns. Row 2 of `cos` holds the cosines of the 64 angles for position 2, written out twice, because Hugging Face's own formula multiplies all 128 features at once. nano-vLLM builds the same angles in {doc}`get_rope() <../nano-vllm/rotary_embedding>`, without the repetition.
+
+#### 1.1–1.2 Rotate in either direction
+
+Follow the program for row 2 and head 1. The comments marked `[F]` belong to the forward pass, where `Q` points to the queries. Those marked `[B]` belong to the backward pass, where the same argument points to their gradient. The values are those of pair 0 from Section 1.3.
+
+```python
+# rope_embedding.py — _rope_embedding(), row 2, head 1
+def _rope_embedding(
+    Q,     Q_row_stride,
+    cos, cos_row_stride,
+    sin, sin_row_stride,
+    seqlen, head_dim,
+    BACKWARD_PASS: tl.constexpr,
+    BLOCK_SIZE : tl.constexpr,
+):
+    # 2
+    row_position  = tl.program_id(0)
+    # 1
+    head_position = tl.program_id(1)
+    # 0 to 127
+    col_offsets  = tl.arange(0, BLOCK_SIZE)
+    # 64
+    half_head_dim = head_dim // 2
+    # True for the first 64 offsets,
+    # one for each pair.
+    mask = col_offsets < half_head_dim
+
+    # 2 % 5 = 2, the position of T2
+    # within its example.
+    rot_position = row_position % seqlen
+
+    # 2 * 4096 + 1 * 128 = 8320,
+    # where head 1 of T2 begins.
+    Q   += row_position*  Q_row_stride + head_position*head_dim
+    # 2 * 128 = 256, row 2 of each table.
+    cos += rot_position*cos_row_stride
+    sin += rot_position*sin_row_stride
+
+    # Features 0 to 63 of the head.
+    # Pair 0: a = 1.
+    Q1   = tl.load(Q   + half_head_dim*0 + col_offsets, mask = mask, other = 0)
+    # Pair 0: 0.909
+    sin1 = tl.load(sin + half_head_dim*0 + col_offsets, mask = mask, other = 0)
+    # Pair 0: -0.416
+    cos1 = tl.load(cos + half_head_dim*0 + col_offsets, mask = mask, other = 0)
+
+    # Features 64 to 127. Pair 0: b = 0.
+    Q2   = tl.load(Q   + half_head_dim*1 + col_offsets, mask = mask, other = 0)
+    # RoPE repeats sin and cos so 128 = [64, 64].
+
+    # [F] False, so sin1 stays at 0.909.
+    # [B] True.
+    if BACKWARD_PASS:
+        # ... the source's comment,
+        # discussed below
+        # [B] 0.909 -> -0.909
+        sin1 = -sin1
+
+    # [F] 1 * -0.416 - 0 *  0.909 = -0.416
+    # [B] 1 * -0.416 - 0 * -0.909 = -0.416
+    tl.store(Q + half_head_dim*0 + col_offsets, Q1*cos1 - Q2*sin1, mask = mask)
+    # [F] 0 * -0.416 + 1 *  0.909 =  0.909
+    # [B] 0 * -0.416 + 1 * -0.909 = -0.909
+    tl.store(Q + half_head_dim*1 + col_offsets, Q2*cos1 + Q1*sin1, mask = mask)
+```
+
+One program rotates 64 pairs, which make up one head of one token. All four loads finish before the first store, so writing over `Q` is safe.
+
+**Why take the remainder of the row number?** With a second example in the batch, rows 5 to 9 hold its tokens. Its first token is in row 5, and its position is $5\bmod5=0$. The kernel receives no positions at all. It assumes that every example starts at position 0 and has the same length. That is true of a padded training batch and untrue of nano-vLLM's packed prompts.
+
+**Why does the head number not appear in `cos` or `sin`?** All 32 heads of one token are at the same position, so they use the same angles. The head changes only the address in `Q`.
+
+**Why is half of each block unused?** The program handles 64 pairs, but its block has 128 offsets. The comment in `forward()` explains the choice. A block of `head_dim//2` gave results that weren't always the same from run to run, so the authors kept the larger size and masked the rest.
+
+**How does the source's own comment put it?** It writes the forward pass for a whole head as $Q\cos+QR\sin$. The matrix $R$ swaps the two halves of the head and changes one sign. With $I$ denoting the $64\times64$ identity,
+
+$$
+R=\begin{bmatrix}0&I\\-I&0\end{bmatrix},\qquad
+R^\top=\begin{bmatrix}0&-I\\I&0\end{bmatrix}=-R.
+$$
+
+Going backwards uses $R^\top$. Since $R^\top=-R$, changing the sign of the sine is enough. This $R$ is not the rotation matrix $R_\phi$ from Section 1.1. It is only the part that multiplies the sine.
+
+**Does the test on `BACKWARD_PASS` slow the kernel down?**
+
+```python
+# rope_embedding.py — _rope_embedding()
+@triton.heuristics({"BACKWARD_PASS": lambda args: args["BACKWARD_PASS"],})
+@triton.jit
+```
+
+The type `tl.constexpr` marks a value that is known when the kernel is compiled. Triton compiles one version with `True` and another with `False`. The test is settled during compilation, so neither version contains it.
+
+#### Receive the gradient from the attention library
+
+```python
+# rope_embedding.py — Fast_RoPE_Embedding.backward()
+# dY: (1, 5, 32, 128),
+# the gradient of the rotated queries.
+def backward(ctx, dY):
+    batch, seq_len, n_heads, head_dim = dY.shape
+    # (5, 4096). Copies only if
+    # the layout doesn't fit.
+    dY = dY.reshape(batch*seq_len, n_heads*head_dim)
+    # Cannot be .view since the problem lies with dK since
+    # K.T's strides are incorrect.
+    n_rows, n_cols = dY.shape
+
+    cos = ctx.cos
+    sin = ctx.sin
+
+    # The same 160 programs,
+    # with the sine reversed.
+    _rope_embedding[(n_rows, n_heads,)](
+        dY,  dY .stride(0),
+        cos, cos.stride(0),
+        sin, sin.stride(0),
+        seq_len, head_dim,
+        BACKWARD_PASS = True,
+        BLOCK_SIZE = ctx.BLOCK_SIZE,
+        num_warps  = ctx.num_warps,
+    )
+    # The gradient of the queries
+    # before rotation.
+    dY = dY.view(batch, seq_len, n_heads, head_dim)
+    # Q, cos, sin
+    return dY, None, None,
+```
+
+The forward pass could use `view()`, because it had arranged the strides itself. This gradient comes from the attention library, which decides how to lay it out. `reshape()` copies the data if the layout doesn't fit, where `view()` would stop with an error.
+
+**Does the backward pass need the queries as they were before rotation?** The kernel wrote over them. The rotation's own gradient uses only the angles. The queries came from {doc}`LoRA_QKV <fast_lora>`, whose backward pass uses its input $X$ and the adapters, never its output. Consequently, nothing needs them.
+
+With separate PyTorch operations, each multiplication and addition in the rotation would allocate another tensor the size of `Q`, and the same again for `K`. They would be freed soon afterwards, so the saving here is mostly in time. In [Unsloth's own benchmark](https://www.unsloth.ai/blog/mistral-benchmark), this kernel cut the training time by 7.6%, more than it reports for the norm or the loss.
+
+### Rotate a token at any position
+
+:::{admonition} Question
+:class: question
+
+During generation, one new token arrives at position 5 or 500. How is it rotated when the kernel always counts from zero?
+:::
+
+`inplace_rope_embedding()` handles this case. It passes `position_ids` to `Slow_RoPE_Embedding`, which performs the rotation with ordinary PyTorch operations. Suppose P has been processed and one new token arrives at position 5.
+
+```python
+# rope_embedding.py — Slow_RoPE_Embedding.forward()
+# Q: (1, 32, 1, 128). position_ids = [[5]].
+def forward(ctx, Q, cos, sin, position_ids):
+    if position_ids is not None:
+        # The first two dimensions of cos and sin are always 1, so we can `squeeze` them.
+        cos = cos.squeeze(1).squeeze(0)  # [seq_len, dim]
+        sin = sin.squeeze(1).squeeze(0)  # [seq_len, dim]
+        # Pick row 5 of each table:
+        # (1, 1, 1, 128).
+        cos = cos[position_ids].unsqueeze(1)  # [bs, 1, seq_len, dim]
+        sin = sin[position_ids].unsqueeze(1)  # [bs, 1, seq_len, dim]
+
+    # Q * cos + rotate_half(Q) * sin
+    # 64
+    half = Q.shape[-1]//2
+    # Each pair (a, b) becomes (-b, a).
+    RH_Q = torch.cat((-Q[..., half:], Q[..., :half]), dim = -1)
+    # (a cos, b cos)
+    Q *= cos
+    # (-b sin, a sin)
+    RH_Q *= sin
+    # (a cos - b sin, b cos + a sin)
+    Q += RH_Q
+    ctx.save_for_backward(cos, sin)
+    return Q
+```
+
+`RH_Q` is the $QR$ of the kernel's comment. The three in-place lines build the two equations of Section 1.1 term by term. The backward function is the same except for one line, which moves the minus sign.
+
+```python
+# rope_embedding.py — Slow_RoPE_Embedding.backward()
+# We reverse the minus sign for R.T
+# Each pair (da', db') becomes (db', -da').
+RH_dY = torch.cat((dY[..., half:], -dY[..., :half]), dim = -1)
+```
+
+This version is slower than the kernel, and it needs one extra tensor for `RH_Q`. It still updates `Q` in place.

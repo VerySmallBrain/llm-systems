@@ -1,0 +1,431 @@
+# rms_layernorm.py: a gradient through a shared scale
+
+:::{admonition} Overview
+:class: overview
+
+- RMSNorm divides a token's features by one shared number, so every output depends on every input.
+- The gradient is therefore a rescaled copy of what arrives, with the part that points along the input removed.
+- One Triton program handles one token in each direction. The forward pass leaves one number per token for the backward pass.
+:::
+
+Source file: [kernels/rms_layernorm.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/kernels/rms_layernorm.py).
+
+{doc}`layernorm.py <../nano-vllm/layernorm>` explains the forward calculation. This chapter uses the same symbols and derives the gradient. Each decoder layer normalises its hidden states twice, before attention and before the MLP, and the model does so once more before the LM head.
+
+## Differentiate through the shared scale
+
+:::{admonition} Question
+:class: question
+
+Every output feature is divided by a number that depends on all 4096 inputs. Given that changing one input moves every output, how can the gradient be computed without a $4096\times4096$ matrix for each token?
+:::
+
+### 1.1 Normalise one token
+
+Each token is normalised on its own, so consider one row of the hidden states. Let $x\in\mathbb R^{4096}$ denote its features, $w\in\mathbb R^{4096}$ the learned weights and $i,j\in\{0,\ldots,4095\}$ feature indices. With $H=4096$,
+
+$$
+a=\frac{1}{\sqrt{\frac1H\sum_{j=0}^{4095}x_j^2+\epsilon}},\qquad y_i=a\,x_i\,w_i.
+$$
+
+$a$ is the reciprocal of the root mean square. **It is one number for the whole token**, and every output feature is multiplied by it.
+
+### 1.2 Find both paths from one input
+
+The input $x_i$ affects the loss along two paths.
+
+1. **Directly.** It appears in its own output, $y_i=a\,x_iw_i$.
+2. **Through the scale.** It changes $a$, and $a$ multiplies all 4096 outputs.
+
+For the second path, differentiate $a$ with respect to $x_i$.
+
+$$
+\frac{\partial a}{\partial x_i}=-\frac{a^3x_i}{H}.
+$$
+
+The minus sign says that a larger input raises the root mean square, so every output is divided by more.
+
+### 1.3 Add the two paths
+
+Let $dy\in\mathbb R^{4096}$ be the gradient that arrives at the token's output. The direct path contributes $a\,w_i\,dy_i$. The path through the scale collects the effect of $a$ on every output $j$.
+
+$$
+dx_i=a\,w_i\,dy_i-\frac{a^3x_i}{H}\sum_{j=0}^{4095}x_jw_j\,dy_j.
+$$
+
+Let $\hat x=a\,x$ denote the normalised input before the weights are applied. Two of the three factors of $a$ go into $\hat x_i$ and $\hat x_j$, which leaves
+
+$$
+dx_i=a\Big(w_i\,dy_i-\frac{\hat x_i}{H}\underbrace{\sum_{j=0}^{4095}w_j\,dy_j\,\hat x_j}_{\text{one number}}\Big).
+$$
+
+**This is where the large matrix disappears.** The full table of derivatives $\partial y_j/\partial x_i$ would have $4096\times4096=16777216$ entries for each token. The sum above doesn't depend on $i$. It is computed once for each token and used for all 4096 features.
+
+### 1.4 See what the subtraction removes
+
+Reduce the token to two features, $x=(3,4)$. Take weights of 1, no $\epsilon$, and an arriving gradient of $dy=(1,0)$.
+
+| Step | Calculation | Value |
+| --- | --- | --- |
+| Mean of the squares | $(9+16)/2$ | $12.5$ |
+| $a$ | $1/\sqrt{12.5}$ | $0.283$ |
+| $\hat x$ | $0.283\times(3,4)$ | $(0.849,\ 1.131)$ |
+| $\sum_j w_j\,dy_j\hat x_j$ | $1\times0.849+0$ | $0.849$ |
+| $dx_0$ | $0.283\,(1-0.849\times0.849/2)$ | $0.181$ |
+| $dx_1$ | $0.283\,(0-1.131\times0.849/2)$ | $-0.136$ |
+
+Now multiply this gradient by the input, feature by feature, and add. The result is $3(0.181)+4(-0.136)=0$.
+
+**Why is the gradient at right angles to the input?** Making $x$ twice as long doubles its root mean square as well, so the output stays the same. Moving along $x$ can't change the loss, and the gradient has nothing in that direction. The subtraction in Section 1.3 is what removes it. With $\epsilon$ included, this is very nearly true instead of exactly.
+
+## Source code and implementation
+
+```python
+import triton
+import triton.language as tl
+import torch
+from .utils import calculate_settings
+
+
+@triton.jit
+def _rms_layernorm_forward(
+    Y, Y_row_stride,
+    X, X_row_stride,
+    W, W_row_stride,
+    r, r_row_stride,
+    n_cols, eps,
+    BLOCK_SIZE : tl.constexpr
+):
+    row_idx = tl.program_id(0)
+    col_offsets = tl.arange(0, BLOCK_SIZE)
+    mask = col_offsets < n_cols
+
+    Y += row_idx * Y_row_stride
+    X += row_idx * X_row_stride
+    r += row_idx * r_row_stride
+
+    X_row = tl.load(X + col_offsets, mask = mask, other = 0).to(tl.float32)
+    W_row = tl.load(W + col_offsets, mask = mask, other = 0).to(tl.float32)
+
+    row_var = tl.sum(X_row * X_row, axis = 0) / n_cols
+    inv_var = 1 / tl.sqrt(row_var + eps)
+    tl.store(r, inv_var)
+    normed = X_row * inv_var
+    output = normed * W_row
+    tl.store(Y + col_offsets, output, mask = mask)
+pass
+
+
+@triton.jit
+def _rms_layernorm_backward(
+    #dX, dX_row_stride,
+    dY, dY_row_stride,
+    X,   X_row_stride,
+    W,   W_row_stride,
+    r,   r_row_stride,
+    dW, dW_row_stride,
+    n_cols, eps,
+    BLOCK_SIZE : tl.constexpr,
+):
+    row_idx = tl.program_id(0)
+    col_offsets = tl.arange(0, BLOCK_SIZE)
+    mask = col_offsets < n_cols
+
+    #dX += row_idx * dX_row_stride + col_offsets
+    dY += row_idx * dY_row_stride
+    X  += row_idx *  X_row_stride
+    r  += row_idx *  r_row_stride
+
+    dY_row = tl.load(dY + col_offsets, mask = mask, other = 0).to(tl.float32)
+    X_row  = tl.load(X  + col_offsets, mask = mask, other = 0).to(tl.float32)
+    W_row  = tl.load(W  + col_offsets, mask = mask, other = 0).to(tl.float32)
+
+    # row_var = tl.sum(X_row * X_row, axis = 0) / n_cols
+    # inv_var = 1 / tl.sqrt(row_var + eps)
+    inv_var = tl.load(r).to(tl.float32)
+    normed = X_row * inv_var
+
+    dY_W = dY_row * W_row
+    rowsum_dY_normed = tl.sum(dY_W * normed, axis = 0)
+    output = inv_var/n_cols * (n_cols*dY_W - normed*rowsum_dY_normed)
+    #tl.store(dX, output, mask = mask)
+    tl.store(dY + col_offsets, output, mask = mask)
+pass
+
+
+class Fast_RMS_Layernorm(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, X, W, eps):
+        shape = X.shape
+        dim = shape[-1]
+        X = X.view(-1, dim)
+        n_rows, n_cols = X.shape
+        BLOCK_SIZE, num_warps = calculate_settings(n_cols)
+        Y = torch.empty((n_rows, n_cols), dtype = X.dtype, device = "cuda")
+
+        r = torch.empty(n_rows, dtype = torch.float32, device = "cuda")
+        _rms_layernorm_forward[(n_rows,)](
+            Y, Y.stride(0),
+            X, X.stride(0),
+            W, W.stride(0),
+            r, r.stride(0),
+            n_cols, eps,
+            BLOCK_SIZE = BLOCK_SIZE,
+            num_warps  = num_warps,
+        )
+        ctx.eps = eps
+        ctx.BLOCK_SIZE = BLOCK_SIZE
+        ctx.num_warps  = num_warps
+        ctx.save_for_backward(X, W, r)
+        return Y.view(*shape)
+    pass
+
+    @staticmethod
+    def backward(ctx, dY):
+        shape = dY.shape
+        dim = shape[-1]
+        dY = dY.view(-1, dim)
+        X, W, r = ctx.saved_tensors
+        n_rows, n_cols = dY.shape
+        dW = X
+
+        # dX = torch.empty_like(dY)
+        # dX = dY
+        _rms_layernorm_backward[(n_rows,)](
+            #dX, dX.stride(0),
+            dY, dY.stride(0),
+            X,  X .stride(0),
+            W,  W .stride(0),
+            r,  r .stride(0),
+            dW, dW.stride(0),
+            n_cols, ctx.eps,
+            BLOCK_SIZE = ctx.BLOCK_SIZE,
+            num_warps  = ctx.num_warps,
+        )
+        #dX = dX.view(*shape)
+        dX = dY.view(*shape)
+        # X, W, eps
+        return dX, None, None
+    pass
+pass
+
+
+def fast_rms_layernorm(layernorm, X):
+    W   = layernorm.weight
+    eps = layernorm.variance_epsilon
+    out = Fast_RMS_Layernorm.apply(X, W, eps)
+    return out
+pass
+```
+
+### Differentiate through the shared scale
+
+:::{admonition} Question
+:class: question
+
+Every output feature is divided by a number that depends on all 4096 inputs. Given that changing one input moves every output, how can the gradient be computed without a $4096\times4096$ matrix for each token?
+:::
+
+#### Give each program a whole token
+
+`LlamaDecoderLayer_fast_forward()` calls `fast_rms_layernorm(self.input_layernorm, hidden_states)`.
+
+```python
+# rms_layernorm.py — fast_rms_layernorm()
+# layernorm is Hugging Face's module.
+# Only its values are used.
+def fast_rms_layernorm(layernorm, X):
+    # (4096,) in bfloat16, frozen.
+    W   = layernorm.weight
+    eps = layernorm.variance_epsilon
+    # The module's own forward() never runs.
+    out = Fast_RMS_Layernorm.apply(X, W, eps)
+    return out
+```
+
+`apply()` creates `ctx` and enters `forward()`, as {doc}`fast_lora.py <fast_lora>` explains.
+
+```python
+# rms_layernorm.py — Fast_RMS_Layernorm.forward()
+# X: (1, 5, 4096) in bfloat16,
+# the residual stream.
+def forward(ctx, X, W, eps):
+    shape = X.shape
+    # 4096
+    dim = shape[-1]
+    # (5, 4096): one row for each token.
+    X = X.view(-1, dim)
+    n_rows, n_cols = X.shape
+    # 4096 and 8. 4096 is already
+    # a power of two.
+    BLOCK_SIZE, num_warps = calculate_settings(n_cols)
+    # The normalised hidden states get
+    # memory of their own.
+    Y = torch.empty((n_rows, n_cols), dtype = X.dtype, device = "cuda")
+
+    # Five 32-bit numbers,
+    # one scale for each token.
+    r = torch.empty(n_rows, dtype = torch.float32, device = "cuda")
+    # A grid of five programs.
+    _rms_layernorm_forward[(n_rows,)](
+        Y, Y.stride(0),
+        X, X.stride(0),
+        W, W.stride(0),
+        r, r.stride(0),
+        n_cols, eps,
+        BLOCK_SIZE = BLOCK_SIZE,
+        num_warps  = num_warps,
+    )
+    ctx.eps = eps
+    ctx.BLOCK_SIZE = BLOCK_SIZE
+    ctx.num_warps  = num_warps
+    # X is the input, not the output.
+    # r is 20 bytes.
+    ctx.save_for_backward(X, W, r)
+    # (1, 5, 4096)
+    return Y.view(*shape)
+```
+
+**Why five programs, when the MLP's activation used pieces of 1,024?** {doc}`swiglu.py <swiglu>` could cut its tensor anywhere, because its features are independent. Here every output needs the sum over its whole row. A piece of 1,024 would hold a quarter of a token's features and compute the wrong root mean square.
+
+#### 1.1 Normalise, and keep the scale
+
+Follow program 3, which handles $T_3$. The comments also carry the two-feature token from Section 1.4.
+
+```python
+# rms_layernorm.py — _rms_layernorm_forward(), program 3
+def _rms_layernorm_forward(
+    Y, Y_row_stride,
+    X, X_row_stride,
+    W, W_row_stride,
+    r, r_row_stride,
+    n_cols, eps,
+    BLOCK_SIZE : tl.constexpr
+):
+    # 3
+    row_idx = tl.program_id(0)
+    # 0 to 4095
+    col_offsets = tl.arange(0, BLOCK_SIZE)
+    # True everywhere,
+    # because the block is exactly one row.
+    mask = col_offsets < n_cols
+
+    # Move each pointer to row 3:
+    # 3 * 4096 = 12288.
+    Y += row_idx * Y_row_stride
+    X += row_idx * X_row_stride
+    # r has one number for each row: 3 * 1 = 3.
+    r += row_idx * r_row_stride
+
+    # W is not moved. Every token uses
+    # the same weights.
+    X_row = tl.load(X + col_offsets, mask = mask, other = 0).to(tl.float32)
+    W_row = tl.load(W + col_offsets, mask = mask, other = 0).to(tl.float32)
+
+    # Mean of the squares: (9 + 16) / 2 = 12.5
+    row_var = tl.sum(X_row * X_row, axis = 0) / n_cols
+    # a = 1 / sqrt(12.5) = 0.283
+    inv_var = 1 / tl.sqrt(row_var + eps)
+    # Keep a for the backward pass.
+    tl.store(r, inv_var)
+    # x-hat = (0.849, 1.131)
+    normed = X_row * inv_var
+    output = normed * W_row
+    tl.store(Y + col_offsets, output, mask = mask)
+```
+
+`tl.sum(..., axis = 0)` reduces the 4096 squares held by this program to one number. The names of the next two values are a little misleading. `row_var` is a mean square and not a variance, because no mean is subtracted. `inv_var` is the reciprocal of its square root, which is $a$.
+
+**What would go wrong if this were done in 16 bits?** The largest `float16` value is 65,504, so the square of any feature above 255 would become infinite. `bfloat16` can hold the squares, but it keeps only two or three significant digits. Adding 4096 of them would lose the small ones.
+
+`X` stays in 16 bits in memory, and the 32-bit copy exists only inside the program. Hugging Face converts the whole tensor to 32 bits and works on that. This is what each version keeps for the backward pass, for one token.
+
+| | Hugging Face | `Fast_RMS_Layernorm` |
+| --- | --- | --- |
+| Token features | Two 32-bit copies, 32,768 bytes | One 16-bit copy, 8,192 bytes |
+| Scale | 4 bytes | 4 bytes |
+
+#### 1.3 Compute the gradient
+
+PyTorch calls `backward()` with the gradient of the normalised hidden states. For the norm before the MLP, this is the $dX$ that `LoRA_MLP` returned.
+
+```python
+# rms_layernorm.py — Fast_RMS_Layernorm.backward()
+# dY: (1, 5, 4096),
+# the gradient of the norm's output.
+def backward(ctx, dY):
+    shape = dY.shape
+    dim = shape[-1]
+    # (5, 4096)
+    dY = dY.view(-1, dim)
+    X, W, r = ctx.saved_tensors
+    n_rows, n_cols = dY.shape
+    # Fills an argument that
+    # the kernel never uses.
+    dW = X
+
+    # There is no torch.empty() for the result.
+    _rms_layernorm_backward[(n_rows,)](
+        dY, dY.stride(0),
+        X,  X .stride(0),
+        W,  W .stride(0),
+        r,  r .stride(0),
+        dW, dW.stride(0),
+        n_cols, ctx.eps,
+        BLOCK_SIZE = ctx.BLOCK_SIZE,
+        num_warps  = ctx.num_warps,
+    )
+    # dY now holds dX.
+    # This is a new name, not a copy.
+    dX = dY.view(*shape)
+    # X, W, eps
+    return dX, None, None
+```
+
+The kernel receives `X`, `W` and `r` from the forward pass, and `dY` as both input and output.
+
+```python
+# rms_layernorm.py — _rms_layernorm_backward(), program 3
+# ... the arguments,
+# and the same row and mask as above
+dY += row_idx * dY_row_stride
+X  += row_idx *  X_row_stride
+r  += row_idx *  r_row_stride
+
+# Read the whole row of dY before
+# anything is written.
+dY_row = tl.load(dY + col_offsets, mask = mask, other = 0).to(tl.float32)
+X_row  = tl.load(X  + col_offsets, mask = mask, other = 0).to(tl.float32)
+W_row  = tl.load(W  + col_offsets, mask = mask, other = 0).to(tl.float32)
+
+# row_var = tl.sum(X_row * X_row, axis = 0) / n_cols
+# inv_var = 1 / tl.sqrt(row_var + eps)
+# a = 0.283, from the forward pass.
+inv_var = tl.load(r).to(tl.float32)
+# x-hat = (0.849, 1.131)
+normed = X_row * inv_var
+
+# w dy = (1, 0)
+dY_W = dY_row * W_row
+# The shared sum: 1 * 0.849 + 0 * 1.131 = 0.849
+rowsum_dY_normed = tl.sum(dY_W * normed, axis = 0)
+# 0.283 / 2 * (2 * 1 - 0.849 * 0.849) =  0.181
+# 0.283 / 2 * (2 * 0 - 1.131 * 0.849) = -0.136
+output = inv_var/n_cols * (n_cols*dY_W - normed*rowsum_dY_normed)
+# dY: (1, 0) -> (0.181, -0.136)
+tl.store(dY + col_offsets, output, mask = mask)
+```
+
+The line for `output` is the last equation of Section 1.3 with $1/H$ taken outside the bracket.
+
+$$
+\frac{a}{H}\Big(H\,w_i\,dy_i-\hat x_i\sum_j w_j\,dy_j\,\hat x_j\Big).
+$$
+
+**Why was $a$ saved?** The two commented-out lines in the source show the alternative. An earlier version added up the squares of all 4096 features a second time. Storing one 32-bit number for each token avoids that.
+
+**Why can the backward pass write over its input when the forward pass can't?** `dY` is finished with once its row has been read. The forward pass reads the residual stream, and the decoder layer adds that same tensor back a few lines later.
+
+**Why is there no gradient for `W`?** The norm weights are frozen, so the second returned value is `None`. An earlier design may have trained them. The kernel still accepts a `dW` argument, and `backward()` passes `X` in its place because nothing reads it.
+
+The returned gradient belongs to the norm's input, which is the residual stream. {doc}`The trace <trace_training_step>` shows where it is added to the gradient that skipped the block.
