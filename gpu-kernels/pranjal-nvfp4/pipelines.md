@@ -48,7 +48,6 @@ Each CTA has all of these barriers, but they are not all used in both:
 | `ab_free`, `sf_free` | the producers of each CTA, on their own copy | the MMA warp's `tcgen05.commit`, multicast to both CTAs |
 | `acc_ready` | the epilogue of each CTA, on its own copy | the MMA warp's commit, multicast to both |
 | `acc_free` | the MMA warp, on the even CTA | 8 epilogue warps, 4 from each CTA, on the even CTA's copy |
-| `dealloc` | epilogue warp 0 of each CTA, on its own copy | the 32 lanes of the other CTA's epilogue warp 0, at the end |
 
 So the odd CTA's `ab_ready` and `sf_ready` are never used. Its loads count on the even CTA's barrier, because the address of every load and `expect_tx` has bit 24 cleared (line 163).
 
@@ -147,19 +146,7 @@ static __device__ __forceinline__ void tcgen05_wait_ld_then_arrive_release(
 }
 ```
 
-Two bands, because one isn't enough. The shared columns are 220 to 255, 36 of them, and a band is 32 wide:
-
-| | Buffer 0 | Buffer 1 |
-|---|---|---|
-| Columns | 0–255 | 220–475 |
-| Order of the bands | 7, 6, 5, 4, 3, 2, 1, 0 | 0, 1, 2, 3, 4, 5, 6, 7 |
-| First band covers | 224–255 | 220–251 |
-| Second band covers | 192–223 | 252–283 |
-| Still to be read after the release | 0–191 | 284–475 |
-
-After the first band, four shared columns are still unread. After the second, none are, and what is left lies outside the other buffer.
-
-So the overlap gives the MMA warp most of an epilogue to run ahead: the next tile's MMAs start as soon as two bands are out, and the other six are read while they run. The block-scaled kernel's {doc}`overlapping case <../block-scaled/pipelines>` releases its accumulator early for the same reason, with the same limit: one tile ahead. There the shared part is 48 columns, because its scales for a K step of 256 take 48, and two pieces of 32 cover that as well.
+So the overlap gives the MMA warp most of an epilogue to run ahead: the next tile's MMAs start as soon as two bands are out, and the other six are read while they run. The block-scaled kernel's {doc}`overlapping case <../block-scaled/pipelines>` releases its accumulator early for the same reason, with the same limit: one tile ahead.
 
 After each tile, the MMA warp commits to `acc_ready`, multicast to both CTAs, and at the end it waits for the last release:
 

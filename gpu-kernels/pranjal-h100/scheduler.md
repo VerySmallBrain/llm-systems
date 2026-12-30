@@ -85,12 +85,7 @@ So with 4096 every cluster gets 4 tiles, and the lists start like this:
 | … | | | | |
 | 63 | (0, 7) | (7, 8) | (15, 8) | (15, 0) |
 
-The coordinates are in cluster tiles, so (m, n) covers rows $256m$ to $256m + 255$ and columns $256n$ to $256n + 255$. Cluster 2's second tile, (1, 9), is shared out like this:
-
-| | Rows of C, and of A | Columns of C, and of B |
-|---|---|---|
-| Rank 0 | 256–383 | 2304–2559 |
-| Rank 1 | 384–511 | 2304–2559 |
+The coordinates are in cluster tiles, so (m, n) covers rows $256m$ to $256m + 255$ and columns $256n$ to $256n + 255$.
 
 ![An 8 × 8 Hilbert curve: each quarter fills a 4 × 4 square before moving on](hilbert.svg)
 
@@ -182,12 +177,6 @@ while (schedule.next(num_block_m, num_block_n)) {
 ## Static, not a queue
 
 The whole order is fixed before the kernel starts. Each cluster owns its list, and a fast cluster can't take a tile from a slow one. With 4096 every list has 4 tiles, so the work is balanced exactly. With other sizes some clusters get one tile more than others, and the code's rebalancing step only applies when there are more than 64 clusters.
-
-:::{admonition} Going further
-:class: my-more
-
-`createHilbert` asserts `loc < SPACE_LEN`, but the file has no variable called `loc`. So it compiles only with asserts turned off (`-DNDEBUG`), and then none of its run-time asserts are checked. Nothing tests that a cluster's list fits in its 128 entries. At 4096 a list has 4 entries, far below the limit.
-:::
 
 ## How the schedulers changed
 

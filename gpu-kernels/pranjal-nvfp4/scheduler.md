@@ -63,15 +63,6 @@ Because every role walks the same `t` and reads the same table, they agree on th
 
 For 1,024 tiles over 76 clusters, the first 36 clusters do 14 tiles and the other 40 do 13.
 
-One table entry, followed to rows and columns: tile 81 is `81 % 32` = row 17 and `81 / 32` = column 2 of the grid.
-
-| | Rows of A, and of C | Rows of B it loads | Columns of C it stores |
-|---|---|---|---|
-| Even CTA | 4352–4479 | 512–639 | 512–767 |
-| Odd CTA | 4480–4607 | 640–767 | 512–767 |
-
-Each CTA loads half of B's 256 rows, but stores all 256 columns of its own 128 rows of C.
-
 ## The table
 
 `table[t]` is the tile for step `t`, written as `m_row + n_col × 32`. Before Optimisation 9 the table was simply `t`, which goes down M first. The host builds it in five steps.

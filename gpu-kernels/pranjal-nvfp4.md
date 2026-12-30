@@ -186,7 +186,7 @@ for (int t = cluster_id; t < total_tiles; t += num_clusters) {
         }
 ```
 
-Each CTA loads half of them and multicasts that half to both ([`gemm0.cuh`, lines 884–893](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm0.cuh#L884-L893)). The article measured that as 0.3% faster than having each CTA load the whole slot.
+The article also tried multicasting the scales of B, which was 0.3% faster.
 
 ### 2.4 The scale factors
 
@@ -615,13 +615,13 @@ Up to now the tiles were handed out in order, down M first. Neighbouring tiles t
 
 A GB300 is two dies, with 152 SMs and about 128 MB of L2 between them. Each address has a home side, chosen by a hash of the address, and each SM has a near side, its own die. A dependent `atomicAdd` to the near side takes about 148 ns and to the far side about 344 ns, 2.3 times as long.
 
-The side of an address is the parity of the physical address under the mask `0x1EF000`, flipped by a phase for each 2 MB slab. So each 4 KB piece lives on one side, and neighbouring slabs can map the opposite way. The article adds that the longer trip hardly slows a GEMM by itself, because TMA keeps many requests in flight. The article credits the A100 whitepaper, a talk by Citadel, a footnote in the H100 worklog and ademeure's QuickRunCUDA.
+The side of an address is the parity of the physical address under the mask `0x1EF000`, flipped by a phase for each 2 MB slab. So each 4 KB piece lives on one side, and neighbouring slabs can map the opposite way. The article credits the A100 whitepaper, a talk by Citadel, a footnote in the H100 worklog and ademeure's QuickRunCUDA.
 
 **Splitting the SMs.** Timing each SM against one shared address sorts them into two groups. Not every GPU splits evenly: the article saw 76/76, 72/80 and 74/78 SMs, which is 38/38, 36/40 and 37/39 clusters. The two CTAs of a cluster were always on the same side.
 
 ## 13. Optimisation 9: 8 × 8, but L2-aware
 
-Each row of output tiles now belongs to one side: every tile in it is computed by clusters on that side, so every re-read of that part of A comes from SMs near each other. This doesn't move A itself. The hash still spreads each row of A over both halves, so the first read of a piece may cross between the dies. What changes is who reads it again. If the work doesn't divide into whole rows, one boundary row is split between the sides. Every column of tiles is still visited from both sides, so B is shared. At 8192 the grid is 32 × 32 tiles, and the host builds a table of a few KB, one entry per tile, that says which tile each cluster does next.
+Each row of output tiles now belongs to one side: every tile in it is computed by clusters on that side, so every re-read of that part of A comes from SMs near each other. If the work doesn't divide into whole rows, one boundary row is split between the sides. Every column of tiles is still visited from both sides, so B is shared. At 8192 the grid is 32 × 32 tiles, and the host builds a table of a few KB, one entry per tile, that says which tile each cluster does next.
 
 ![Rows of tiles owned by one side, visited in 8 × 8 pockets](pranjal-nvfp4/owned-pockets.svg)
 
