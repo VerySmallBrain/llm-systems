@@ -42,7 +42,7 @@ Every program is a graph of small operations called **UOps**. Compiling means re
 
 - Write the tests first. Each week's tests are due two days before the compiler.
 - Don't build on BLAS, cuBLAS, PyTorch, MLIR, Triton or tinygrad. Clang, LLVM and the CUDA APIs are allowed. So tinygrad is there to read, not to use.
-- AI can explain ideas, help debug your code and write tests. It can't write or rewrite the compiler.
+- AI may help with everything, including writing the compiler, but not in quizzes. You have to understand everything you hand in, or you fail the class.
 
 ## From tensor to kernel in tinygrad
 
