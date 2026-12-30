@@ -42,7 +42,7 @@ $$
 
 $S$ contains the query–key scores and $A$ the weights after scaling, causal masking and softmax. The number of keys determines how many positions each query can compare. The number of queries determines how many output vectors the layer returns.
 
-Sequence lengths count positions independently of head counts. On each GPU, groups of $H_q/H_{kv}$ query heads share one of the $H_{kv}$ key and value heads. Each of the $H_q$ query heads computes its own weights.
+Sequence lengths count positions independently of head counts. On each GPU, groups of $h_q/h_{kv}$ query heads share one of the $h_{kv}/P$ key and value heads, where $h_q$ and $h_{kv}$ are the model’s head counts and $P$ is the number of GPUs. Each of the $h_q/P$ query heads computes its own weights.
 
 ### 1.2 Distinguish ordinary prefill, cached-prefix prefill and decode
 
@@ -82,7 +82,7 @@ The batch row $r$ identifies which token the layer is processing now. Its sequen
 
 ### 2.2 Locate the elements of a token within each tensor
 
-Each token supplies $D=H_{kv}d$ key elements and an equal number of value elements on this GPU. Within either tensor, head $h$ and feature $f$ correspond to element $j=hd+f$ of the token.
+Each token supplies $D=h_{kv}d/P$ key elements and an equal number of value elements on this GPU. Within either tensor, head $h$ and feature $f$ correspond to element $j=hd+f$ of the token.
 
 For each input tensor $X$ (keys or values), $\sigma_X$ counts the elements from the start of one token’s row to the start of the next on the same GPU. Assuming the heads and features within a row are contiguous, the kernel copies element $j$ of batch row $r$ using offsets relative to the respective tensor pointers.
 
@@ -93,7 +93,7 @@ $$
 \qquad 0\leq j<D.
 $$
 
-A contiguous input has $\sigma_X=D=H_{kv}d$. A key or value view into a contiguous packed QKV projection has $\sigma_X=(H_q+2H_{kv})d$. In either case, consecutive physical slots in each cache are $D$ elements apart.
+A contiguous input has $\sigma_X=D=h_{kv}d/P$. A key or value view into a contiguous packed QKV projection has $\sigma_X=(h_q+2h_{kv})d/P$. In either case, consecutive physical slots in each cache are $D$ elements apart.
 
 ## Source code and implementation
 

@@ -143,7 +143,7 @@ $$
 Each GPU computes a partial contribution:
 
 $$
-Z^{(r)}=X^{(r)}(W^{(r)})^\top
+Y_{\mathrm{part}}^{(r)}=X^{(r)}(W^{(r)})^\top
 $$
 
 $$
@@ -184,17 +184,17 @@ $$
 Both local outputs have shape $(N,3072/P)$, or $(N,768)$ for four GPUs. Unlike attention, which preserves partitions through independent local head computations, the MLP preserves them because its activation is elementwise:
 
 $$
-H^{(r)}=\operatorname{SiLU}(G^{(r)})\odot U^{(r)}
+Z^{(r)}=\operatorname{SiLU}(G^{(r)})\odot U^{(r)}
 $$
 
 The local intermediate representation retains shape $(N,3072/P)$. The down projection has effective global weight shape $(3072,1024)$ and consumes these partitions directly:
 
 $$
-\underbrace{H^{(r)}}_{N\times3072/P}\underbrace{(W_d^{(r)})^\top}_{3072/P\times1024}=\underbrace{Z^{(r)}}_{N\times1024}
+\underbrace{Z^{(r)}}_{N\times3072/P}\underbrace{(W_d^{(r)})^\top}_{3072/P\times1024}=\underbrace{Y_{\mathrm{part}}^{(r)}}_{N\times1024}
 $$
 
 $$
-Y=\sum_{r=0}^{P-1}Z^{(r)}
+Y=\sum_{r=0}^{P-1}Y_{\mathrm{part}}^{(r)}
 $$
 
 No intermediate all-gather is necessary; only the final all-reduce reconstructs the complete residual-space features.
@@ -548,7 +548,7 @@ $$
 `F.linear` consumes the already partitioned input on each rank:
 
 $$
-\underbrace{X^{(r)}}_{N\times512}\underbrace{(W^{(r)})^\top}_{512\times1024}=\underbrace{Z^{(r)}}_{N\times1024}
+\underbrace{X^{(r)}}_{N\times512}\underbrace{(W^{(r)})^\top}_{512\times1024}=\underbrace{Y_{\mathrm{part}}^{(r)}}_{N\times1024}
 $$
 
 Every process executes the same forward code independently. Each passes its own local tensor to `dist.all_reduce(y)`; the distributed backend matches collective calls across the process group in execution order, sums their contributions elementwise and overwrites each local tensor with the complete result. Before and after the reduction the shape is $(N,d_{\mathrm{out}})$; the meaning changes from partial contributions to complete output features.
@@ -727,7 +727,7 @@ $$
 The caller's gated activation splits the result into two tensors of shape $(N,768)$ and combines corresponding features:
 
 $$
-\underbrace{\operatorname{SiLU}(G^{(r)})}_{N\times768}\odot\underbrace{U^{(r)}}_{N\times768}=\underbrace{H^{(r)}}_{N\times768}
+\underbrace{\operatorname{SiLU}(G^{(r)})}_{N\times768}\odot\underbrace{U^{(r)}}_{N\times768}=\underbrace{Z^{(r)}}_{N\times768}
 $$
 
 Each GPU computes a different quarter of the gate projection and the corresponding quarter of the up projection. No inter-GPU communication is required at this stage. Section 1.4 explains how this local activation is subsequently consumed by the row-parallel down projection.
@@ -765,13 +765,13 @@ return x
 The constructor receives the global intermediate size, but RowParallelLinear divides it internally. The global down-projection weight has shape $(1024,3072)$; each rank stores a partition of shape $(1024,3072/P)$. The local activation already has the required input width:
 
 $$
-\underbrace{H^{(r)}}_{N\times(3072/P)}\underbrace{(W_d^{(r)})^\top}_{(3072/P)\times1024}=\underbrace{Z^{(r)}}_{N\times1024}
+\underbrace{Z^{(r)}}_{N\times(3072/P)}\underbrace{(W_d^{(r)})^\top}_{(3072/P)\times1024}=\underbrace{Y_{\mathrm{part}}^{(r)}}_{N\times1024}
 $$
 
 For four GPUs, the local multiplication is $(N,768)$ by $(768,1024)$. The internal all-reduce reconstructs the complete residual-space representation on every rank:
 
 $$
-Y=\sum_{r=0}^{P-1}Z^{(r)}
+Y=\sum_{r=0}^{P-1}Y_{\mathrm{part}}^{(r)}
 $$
 
 #### 2.3 Pack query, key and value projections
@@ -931,13 +931,13 @@ $$
 The row-parallel output projection transforms these local attention features into a partial contribution to the hidden representation:
 
 $$
-\underbrace{A^{(r)}}_{N\times512}\underbrace{(W_O^{(r)})^\top}_{512\times1024}=\underbrace{Z^{(r)}}_{N\times1024}
+\underbrace{A^{(r)}}_{N\times512}\underbrace{(W_O^{(r)})^\top}_{512\times1024}=\underbrace{Y_{\mathrm{part}}^{(r)}}_{N\times1024}
 $$
 
 Its internal `dist.all_reduce()` sums the four partial contributions:
 
 $$
-Y=\sum_{r=0}^{3}Z^{(r)}
+Y=\sum_{r=0}^{3}Y_{\mathrm{part}}^{(r)}
 $$
 
 Every GPU now has the complete output projection.
