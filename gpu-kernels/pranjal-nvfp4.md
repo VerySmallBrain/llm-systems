@@ -46,7 +46,7 @@ A CTA has 224 threads:
 
 ![The seven warps and the barrier rings between them](pranjal-nvfp4/seven-warps.svg)
 
-They talk through mbarriers. The exceptions are the start, where warps 0 to 4 meet to share the tensor memory address, and the end, where the epilogue warps meet before it is freed. Warp 4 runs only on the even CTA of each pair, because one thread issues the MMA for both:
+They talk only through mbarriers. Warp 4 runs only on the even CTA of each pair, because one thread issues the MMA for both:
 
 [`gemm0.cuh`, lines 775–790](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm0.cuh#L775-L790). Comments marked `>>` are added here.
 
@@ -245,7 +245,7 @@ if (full_groups >= 1) {
         cp_sf_buffer(el, sf_slot, sfa_t0, sfa_t1, sfa_t2,
                      sfb_t0, sfb_t1, sfb_t2, sfb_t3, sfb_t4, sfb_t5,
                      sfa_src_hi, sfa_src_lo, sfb_src_hi, sfb_src_lo);
-        // >> the commit frees the scale slot when its copies have finished
+        // >> free the scale slot once its copies are issued
         commit_consumed(el, smbase, (sf_bar + SF_FREE_DELTA) - smbase,
                         commit_mask);
 
@@ -265,7 +265,7 @@ if (full_groups >= 1) {
                  ab_desc_lo(smbase, A_OFF, ab_slot, 3), a_desc_hi,
                  ab_desc_lo(smbase, B_OFF, ab_slot, 3), b_desc_hi,
                  idesc_w1, sfa_w1, sfb_w1, 0xFFFFFFFFu);
-        // >> the commit frees the A and B slot when both MMAs have finished
+        // >> free the A and B slot
         commit_consumed(el, smbase, (ab_bar + AB_FREE_DELTA) - smbase,
                         commit_mask);
         need_acc_wait = false;
@@ -285,7 +285,7 @@ if (full_groups >= 1) {
 }
 ```
 
-The commit that frees the scale slot is issued before the MMAs that read its data from tensor memory. That is safe because `tcgen05.commit` arrives only when the operations issued before it are done, and the copy to tensor memory is one of them. And since the same thread issues the copies and the MMAs, they run in order, so the next copy can't overwrite scales that an earlier MMA still needs. That is a rule for these pairs of instructions, in the section *Pipelined tcgen05 Instructions* of the [PTX manual](https://docs.nvidia.com/cuda/parallel-thread-execution/). It isn't true of asynchronous operations in general, and two different threads would still have to synchronise.
+The scale slot is freed before the MMAs that read its data from tensor memory have even been issued. That is safe because `tcgen05.commit` arrives only when the operations issued before it are done, and the copy to tensor memory is one of them. And since the same warp issues the copies and the MMAs, they run in order, so the next copy can't overwrite scales that an earlier MMA still needs.
 
 ### 2.5 Reading the accumulator
 
@@ -348,11 +348,11 @@ But the compiler treats the two differently. Values that are the same in every t
 
 The A and B slots are 128 bytes wide, the width of one 128-byte swizzle, but the baseline filled only 96 bytes of each. Filling them, so that a slot holds K = 256, needs a different plan for the MMAs, because 256 is not a multiple of 96.
 
-The answer is a fixed group of K = 768, three slots, written out by hand. Its eight K = 96 steps start at different offsets in their slots, and two of them, steps 2 and 5, run from one slot into the next:
+The answer is a fixed group of K = 768, three slots, written out by hand. Its eight K = 96 steps start at different offsets in their slots, and two of them run from one slot into the next:
 
 ![Eight K = 96 steps over three 128-byte windows](pranjal-nvfp4/k-windows.svg)
 
-A step that crosses two slots needs a descriptor that names both. It uses the `tcgen05` descriptor's absolute-address mode, which takes the second window's address in place of a leading-byte offset. The "K-steps 6 and 7" in the code's comment are the 16-byte atoms these two steps start at, not their numbers:
+A step that crosses two slots needs a descriptor that names both. It uses the `tcgen05` descriptor's absolute-address mode, which takes the second window's address in place of a leading-byte offset:
 
 [`gemm2.cuh`, lines 564–575](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm2.cuh#L564-L575). Comments marked `>>` are added here.
 
@@ -373,7 +373,7 @@ static __device__ __forceinline__ uint32_t ab_desc_lo_straddle(
 }
 ```
 
-Each A and B slot is committed as free after the last MMA that reads it. For the first and third slots of a group that is right away. The second slot's commit waits until the next scale copies have been issued, which the code's comment calls a measured placement. The scale copies for each pair of steps are issued before the steps themselves:
+Each slot is freed right after the last MMA that reads it, and the scale copies are issued before that:
 
 [`gemm2.cuh`, lines 700–734](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm2.cuh#L700-L734). Comments marked `>>` are added here.
 
@@ -481,7 +481,7 @@ That gave **6.822 PFLOP/s**, 2.2%. Freeing the accumulator after only the 36 sha
 
 ## 6. Optimisation 4: 256-bit stores
 
-The article's heading says "int8", but the change is a wider store. A band is 32 FP16 values per thread. Each thread stored every 16 of them as two 128-bit stores; now it stores them as one 256-bit `st.global.v8.b32`. So a band takes two stores in place of four. In the code that is `st_global_b256` in [`gemm4.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm4.cuh#L271-L278). The change took the kernel from 6.822 to **7.331 PFLOP/s**, 7.5%, and 100.3% of cuBLAS.
+The article's heading says "int8", but the change is a wider store. Each thread stored a band's 16 FP16 values as two 128-bit stores; now it stores them as one 256-bit `st.global.v8.b32`. In the code that is `st_global_b256` in [`gemm4.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm4.cuh#L271-L278). The change took the kernel from 6.822 to **7.331 PFLOP/s**, 7.5%, and 100.3% of cuBLAS.
 
 ## 7. Optimisation 5: cache hints
 
@@ -621,7 +621,7 @@ The side of an address is the parity of the physical address under the mask `0x1
 
 ## 13. Optimisation 9: 8 × 8, but L2-aware
 
-Each row of output tiles now belongs to one side: every tile in it is computed by clusters on that side, so every re-read of that part of A comes from SMs near each other. If the work doesn't divide into whole rows, one boundary row is split between the sides. Every column of tiles is still visited from both sides, so B is shared. At 8192 the grid is 32 × 32 tiles, and the host builds a table of a few KB, one entry per tile, that says which tile each cluster does next.
+Each row of output tiles now belongs to one side: every tile in it is computed by clusters on that side, so every re-read of that part of A comes from SMs near each other. Every column of tiles is still visited from both sides, so B is shared. At 8192 the grid is 32 × 32 tiles, and the host builds a table of a few KB, one entry per tile, that says which tile each cluster does next.
 
 ![Rows of tiles owned by one side, visited in 8 × 8 pockets](pranjal-nvfp4/owned-pockets.svg)
 
@@ -674,7 +674,7 @@ In the kernel, the table is read through `redux.sync.min`, which over 32 equal v
 {
     unsigned smid;
     asm volatile("mov.u32 %0, %%smid;" : "=r"(smid));
-    // >> count any CTA on the wrong side; a nonzero count voids the run
+    // >> count any cluster on the wrong side; a nonzero count voids the run
     const unsigned bad = unsigned(tid == 0) &
             unsigned(l2a_sm_side[smid] != l2a_cluster_side[cluster_id]);
     asm volatile(

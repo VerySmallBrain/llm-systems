@@ -47,8 +47,6 @@ As in the {doc}`block-scaled kernel's sizes <../block-scaled/sizes>`, count the 
 | One element of B | M / 256 = 32 |
 | One scale of A or B | 32 as well |
 
-These count TMA loads. How many are served by L2, and from which half of it, is what the order of the tiles decides.
-
 For each tile, a pair reads 256 rows × 4,096 bytes of A and the same of B, 1 MiB each, and 128 KiB of each kind of scale. Those 2.25 MiB give $2 \times 256 \times 256 \times 8192$ = 1.07 GFLOP.
 
 ## Shared memory
