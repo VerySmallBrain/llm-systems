@@ -570,7 +570,7 @@ $$
 The residual representation is then normalised:
 
 $$
-U=\operatorname{RMSNorm}(R)\in\mathbb R^{N\times1024}.
+\widehat R=\operatorname{RMSNorm}(R)\in\mathbb R^{N\times1024}.
 $$
 
 **Gated MLP**
@@ -584,7 +584,10 @@ $$
 The gate and up projections independently expand the hidden representation:
 
 $$
-G=UW_g^T\in\mathbb R^{N\times3072},\qquad F=UW_u^T\in\mathbb R^{N\times3072}.
+\begin{aligned}
+G&=\widehat RW_g^T\in\mathbb R^{N\times3072},\\
+U&=\widehat RW_u^T\in\mathbb R^{N\times3072}.
+\end{aligned}
 $$
 
 The up projection constructs an expanded feature representation; the gate projection constructs the corresponding feature-wise modulation values.
@@ -592,7 +595,7 @@ The up projection constructs an expanded feature representation; the gate projec
 The gate modulates the up-projected features through SiLU and the Hadamard product:
 
 $$
-Z=\operatorname{SiLU}(G)\odot F\in\mathbb R^{N\times3072}.
+Z=\operatorname{SiLU}(G)\odot U\in\mathbb R^{N\times3072}.
 $$
 
 **Intuition:** the MLP temporarily expands the feature space from 1024 to 3072 dimensions, allowing a richer nonlinear transformation of each token's features.
@@ -1601,7 +1604,7 @@ return hidden_states, residual
 
 In the first branch, the original embeddings become `residual` and their normalised version becomes `hidden_states`. In later layers the two-argument RMSNorm first adds the previous MLP output to the residual, then returns the normalised sum and the unnormalised sum.
 
-`self.self_attn` replaces `hidden_states` with the attention output Y. `post_attention_layernorm` adds Y to the residual and returns both the normalised result U and the accumulated residual R from Section 3.3.
+`self.self_attn` replaces `hidden_states` with the attention output Y. `post_attention_layernorm` adds Y to the residual and returns both the normalised result $\widehat R$ and the accumulated residual R from Section 3.3.
 
 The MLP constructor establishes the packed gate/up and down projections:
 
@@ -1629,7 +1632,7 @@ x = self.down_proj(x)
 return x
 ```
 
-At $P=1$, the first line maps $(N,1024)$ to $(N,6144)$. `act_fn` splits the packed features into gate and up tensors, computes $\operatorname{SiLU}(G)\odot F$ and returns $(N,3072)$. `down_proj` maps back to $(N,1024)$.
+At $P=1$, the first line maps $(N,1024)$ to $(N,6144)$. `act_fn` splits the packed features into gate and up tensors, computes $\operatorname{SiLU}(G)\odot U$ and returns $(N,3072)$. `down_proj` maps back to $(N,1024)$.
 
 Down projection describes the mathematical purpose of the transformation, whereas row-parallel describes how its computation is distributed across GPUs. For $P$ ranks, the packed and activated feature widths are $6144/P$ and $3072/P$ respectively; the down projection reconstructs the complete hidden representation through all-reduce. See {doc}`linear.py <linear>`.
 

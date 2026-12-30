@@ -14,7 +14,7 @@ Source file: [layers/embed_head.py](https://github.com/GeeeekExplorer/nano-vllm/
 
 ## Model parameters — Qwen3-0.6B
 
-The vocabulary size is $V=151936$ and the hidden dimension is $d=1024$. In our example, the four tensor-parallel ranks ($P=4$) run on separate GPUs. Each GPU stores the learned embedding vectors of $V/P=37984$ vocabulary entries. Each vector retains all 1024 hidden features.
+The vocabulary size is $V=151936$ and the hidden dimension is $H=1024$. In our example, the four tensor-parallel ranks ($P=4$) run on separate GPUs. Each GPU stores the learned embedding vectors of $V/P=37984$ vocabulary entries. Each vector retains all 1024 hidden features.
 
 Throughout the chapter, $N$ denotes the number of tokens processed in the current forward pass and $B$ denotes the number of scheduled sequences. During prefill, the scheduled tokens from each sequence are concatenated into a single input vector of length $N$. During decode, each scheduled sequence contributes one token, so the number of input tokens equals the number of scheduled sequences, $N=B$.
 
@@ -31,11 +31,11 @@ Given a vocabulary of 151,936 entries and a hidden dimension of 1024, how can ea
 The learned embedding matrix has one row per vocabulary entry.
 
 $$
-E\in\mathbb R^{V\times d}
+E\in\mathbb R^{V\times H}
 =\mathbb R^{151936\times1024}.
 $$
 
-An input token with vocabulary ID $t$ selects the row $E_{t,:}$, producing a complete $d$-dimensional representation.
+An input token with vocabulary ID $t$ selects the row $E_{t,:}$, producing a complete $H$-dimensional representation.
 
 Partition the matrix by vocabulary rows across $P$ ranks. For rank $r\in\{0,\ldots,P-1\}$, let
 
@@ -101,10 +101,10 @@ Given the final hidden representations of the current batch, how are the rows re
 After processing the $N$ input tokens through the decoder layers, each GPU holds a contextualised hidden vector of dimension 1024 for every input token.
 
 $$
-H\in\mathbb R^{N\times d}.
+X\in\mathbb R^{N\times H}.
 $$
 
-During prefill, the $N$ rows of $H$ represent tokens from multiple sequences concatenated in sequence order. Since these sequences can contribute different numbers of tokens, the shape of $H$ alone does not reveal where each sequence ends.
+During prefill, the $N$ rows of $X$ represent tokens from multiple sequences concatenated in sequence order. Since these sequences can contribute different numbers of tokens, the shape of $X$ alone does not reveal where each sequence ends.
 
 Let $q_i$ denote the number of newly scheduled tokens from sequence $i$, where $i=0,\ldots,B-1$. The cumulative query offsets record the boundaries between sequences:
 
@@ -114,13 +114,13 @@ c_{i+1}=c_i+q_i,\qquad
 c_B=N.
 $$
 
-Sequence $i$ occupies rows $c_i,\ldots,c_{i+1}-1$ of $H$. To predict the next token after a completed prompt, the LM head needs only the contextualised hidden vector corresponding to its final token. The other hidden vectors do not require vocabulary projection.
+Sequence $i$ occupies rows $c_i,\ldots,c_{i+1}-1$ of $X$. To predict the next token after a completed prompt, the LM head needs only the contextualised hidden vector corresponding to its final token. The other hidden vectors do not require vocabulary projection.
 
 The final scheduled row of each sequence is therefore selected as follows:
 
 $$
 \ell_i=c_{i+1}-1,\qquad
-H_*[i,:]=H[\ell_i,:].
+X_*[i,:]=X[\ell_i,:].
 $$
 
 For prompts A and B, the scheduled query lengths are 2 and 3, respectively. The offsets and final row indices are
@@ -139,20 +139,20 @@ $$
 
 The indices refer to rows in the current flattened query batch. Previously cached tokens are excluded from this batch.
 
-In decode, every input sequence contributes exactly one token and $H$ already contains one row per sequence. No additional selection is required.
+In decode, every input sequence contributes exactly one token and $X$ already contains one row per sequence. No additional selection is required.
 
 ### 2.2 Project the selected hidden states into vocabulary shards
 
 The global language-model head has a weight matrix
 
 $$
-W_{\mathrm{LM}}\in\mathbb R^{V\times d}.
+W_{\mathrm{LM}}\in\mathbb R^{V\times H}.
 $$
 
 The conceptual dense projection is
 
 $$
-L=H_*W_{\mathrm{LM}}^{T}
+L=X_*W_{\mathrm{LM}}^{T}
 \in\mathbb R^{B\times V}.
 $$
 
@@ -168,10 +168,10 @@ $$
 W_{\mathrm{LM},r}\in\mathbb R^{37984\times1024}.
 $$
 
-Each of the four GPUs holds the complete matrix $H_*\in\mathbb R^{B\times1024}$, containing one contextualised hidden vector per sequence. Each GPU uses its local weights to compute 37984 vocabulary logits for every sequence.
+Each of the four GPUs holds the complete matrix $X_*\in\mathbb R^{B\times1024}$, containing one contextualised hidden vector per sequence. Each GPU uses its local weights to compute 37984 vocabulary logits for every sequence.
 
 $$
-L_r=H_*W_{\mathrm{LM},r}^{T}
+L_r=X_*W_{\mathrm{LM},r}^{T}
 \in\mathbb R^{B\times37984}.
 $$
 
