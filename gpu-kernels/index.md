@@ -3,7 +3,7 @@
 How the GPU runs a kernel, and how to write fast ones. The course follows ten articles by [Colfax Research](https://research.colfax-intl.com/blog/), one page per article, and matches each one to an example kernel written by NVIDIA.
 
 :::{note}
-This is the plan. Of the ten pages, {doc}`TMA <colfax/tma>`, {doc}`Hopper 1 <colfax/hopper-1>`, {doc}`Hopper 2 <colfax/hopper-2>`, {doc}`Hopper 3 <colfax/hopper-3>`, {doc}`Blackwell 1 <colfax/blackwell-1>`, {doc}`Blackwell 2 <colfax/blackwell-2>`, {doc}`Blackwell 4 <colfax/blackwell-4>`, {doc}`Cluster Launch Control <colfax/cluster-launch-control>` and {doc}`nvfp 1 <colfax/nvfp-1>` are up so far. All but Blackwell 4 have the notes woven in. The first part of the back section is up: [`dense_blockscaled_gemm_persistent.py`](block-scaled/source.md).
+This is the plan. Of the ten pages, {doc}`TMA <colfax/tma>`, {doc}`Hopper 1 <colfax/hopper-1>`, {doc}`Hopper 2 <colfax/hopper-2>`, {doc}`Hopper 3 <colfax/hopper-3>`, {doc}`Blackwell 1 <colfax/blackwell-1>`, {doc}`Blackwell 2 <colfax/blackwell-2>`, {doc}`Blackwell 4 <colfax/blackwell-4>`, {doc}`Cluster Launch Control <colfax/cluster-launch-control>` and {doc}`nvfp 1 <colfax/nvfp-1>` are up so far. All of them have the notes woven in. The first part of the back section is up: [`dense_blockscaled_gemm_persistent.py`](block-scaled/source.md).
 :::
 
 ## The ten pages
@@ -137,7 +137,6 @@ Blackwell 2: clusters <colfax/blackwell-2>
 Blackwell 4 <colfax/blackwell-4>
 Cluster Launch Control <colfax/cluster-launch-control>
 nvfp 1: NVFP4 on SM12x <colfax/nvfp-1>
-Blackwell 4: my notes <colfax/blackwell-4-notes>
 ```
 ```{toctree}
 :hidden:
