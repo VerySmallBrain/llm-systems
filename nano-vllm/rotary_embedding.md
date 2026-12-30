@@ -296,17 +296,17 @@ The diagram holds the starting vector fixed to isolate the positional transforma
 The complete rotation can be represented by a single matrix in split-half coordinate order:
 
 $$
-R_p=\begin{pmatrix}C_p&-S_p\\S_p&C_p\end{pmatrix}\in\mathbb R^{128\times128}.
+R_p=\begin{pmatrix}\cos_p&-\sin_p\\\sin_p&\cos_p\end{pmatrix}\in\mathbb R^{128\times128}.
 $$
 
-Here $C_p$ and $S_p$ are diagonal matrices of shape $(64,64)$:
+Here $\cos_p$ and $\sin_p$ are diagonal matrices of shape $(64,64)$:
 
 $$
-C_p=\operatorname{diag}(\cos\phi_{p,0},\ldots,\cos\phi_{p,63}).
+\cos_p=\operatorname{diag}(\cos\phi_{p,0},\ldots,\cos\phi_{p,63}).
 $$
 
 $$
-S_p=\operatorname{diag}(\sin\phi_{p,0},\ldots,\sin\phi_{p,63}).
+\sin_p=\operatorname{diag}(\sin\phi_{p,0},\ldots,\sin\phi_{p,63}).
 $$
 
 For the selected head, $\widetilde q=R_pq$. Since every pair preserves its magnitude, summing over pairs gives
@@ -510,17 +510,20 @@ Each row contains the 64 rotation angles for one token position; each column con
 `cos = freqs.cos()` and `sin = freqs.sin()` apply cosine and sine elementwise to the angle matrix:
 
 $$
-C_{p,j}=\cos(p\theta_j),\qquad S_{p,j}=\sin(p\theta_j).
+\mathtt{cos}[p,j]=\cos(p\theta_j),\qquad \mathtt{sin}[p,j]=\sin(p\theta_j).
 $$
 
-Both arrays have shape $(40960,64)$. Here $C,S$ are coefficient tables, not the diagonal matrices $C_p,S_p$ of Section 2.2. Their rows contain the diagonal entries of those matrices.
+Both arrays have shape $(40960,64)$. Here `cos` and `sin` are coefficient tables, not the diagonal matrices $\cos_p,\sin_p$ of Section 2.2. Their rows contain the diagonal entries of those matrices.
 
 The same two precomputed coefficients are used for both coordinate updates in Section 2.1. Neither coefficient depends on the actual feature values $a,b$, so all coefficients can be calculated before any query or key arrives. The implementation does not compute the original orientation of the planar vector.
 
 `torch.cat((cos, sin), dim=-1)` concatenates the tables along their feature-pair axis, producing a tensor of shape $(40960,128)$. Row $p$ contains
 
 $$
-(C_{p,0},\ldots,C_{p,63},S_{p,0},\ldots,S_{p,63}).
+\begin{gathered}
+(\cos\phi_{p,0},\ldots,\cos\phi_{p,63},\\
+\sin\phi_{p,0},\ldots,\sin\phi_{p,63}).
+\end{gathered}
 $$
 
 The first 64 entries are cosine coefficients; the next 64 are sine coefficients. This is a coefficient cache, not a query or key tensor, despite its last dimension also being 128.
