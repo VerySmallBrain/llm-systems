@@ -810,13 +810,11 @@ self.graph_pool = None
 
 With the default configuration, each runner allocates persistent buffers large enough to accommodate 512 simultaneous decode sequences. Each sequence can address up to 16 physical blocks, corresponding to the configured maximum context length of 4,096 tokens. Each output row holds 1,024 hidden features.
 
-**Nothing keeps a request within those 16 blocks.** The scheduler never compares a request with `max_model_len`. A sequence with 4,097 known tokens needs a seventeenth block, so its block table no longer fits the buffer. The next decode raises a `RuntimeError` when the runner copies the table.
-
 During `capture_cudagraph()`, the default device is still CUDA, so all six tensors are allocated on the runner's selected GPU. However, the default floating-point dtype applies only to `outputs`, since the other tensors explicitly specify their dtypes. `input_ids` and `positions` use `int64` for indexing, while `slot_mapping`, `context_lens` and `block_tables` use `int32` to match the attention and cache-kernel interfaces. Only after graph capture does the runner restore the default device and floating-point dtype.
 
 Rather than capture a graph for every possible batch size, the runner captures selected sizes. A batch can use the smallest available graph that accommodates it: three sequences use the four-row graph, five use the eight-row graph, and seventeen use the 32-row graph. This trades off the cost of capturing many graphs against the cost of executing unused rows. Beyond the initial powers of two, the fixed spacing of 16 limits the number of spare rows to at most 15 in the default configuration.
 
-**A batch can also be too large for every graph.** The sizes above 8 are multiples of 16. With `max_num_seqs = 100`, the largest graph has 96 rows, so a decode batch of 97 to 100 sequences finds none and raises `StopIteration`. Unless `enforce_eager=True`, set `max_num_seqs` to a multiple of 16, or to 8 or less.
+The batch sizes and the 16 columns of `block_tables` are fixed from this point on. [When a batch does not fit the recordings](#when-a-batch-does-not-fit-the-recordings) follows two batches that are too large for them.
 
 ### Capturing the model's forward pass
 
@@ -1013,3 +1011,59 @@ if slot == -1: return
 FlashAttention receives a context length of zero for the unused row. For actual rows, the context lengths determine which cache positions are valid, so unused block-table entries beyond those lengths need not be cleared.
 
 Finally, `graph_vars["outputs"][:bs]` selects only the three actual hidden states. The vocabulary projection and sampling run outside the graph. If a subsequent batch contains two sequences, the runner selects the two-row graph instead. A sequence may move to a different batch row because its block table moves with it; the cached K and V vectors remain in their assigned physical blocks.
+
+### When a batch does not fit the recordings
+
+Everything recorded at startup has a fixed size, but the scheduler chooses a batch without checking those sizes. **What happens when a decode batch is too large?** There are two ways for this to happen, and both raise an error.
+
+**Case 1 — Too many sequences.** Set `max_num_seqs=100` and let 97 sequences decode together.
+
+1. At startup, `capture_cudagraph()` records the sizes 1, 2, 4, 8, 16, 32, 48, 64, 80 and 96. The next size would be 112, which is above 100, so the list ends at 96.
+2. The scheduler may select up to 100 running sequences, so it selects all 97.
+3. `prepare_decode()` builds inputs with 97 rows.
+4. `run_model()` looks for a recorded size of at least 97. There is none, so `next()` raises `StopIteration`.
+
+**Case 2 — Too many blocks.** Keep the default `max_model_len` of 4,096 and submit one prompt with 4,096 tokens.
+
+1. At startup, the `block_tables` buffer receives 16 columns, one for each block of a 4,096-token sequence.
+2. Prefill fills 16 blocks. It runs the model directly, so it uses neither the graphs nor the buffer.
+3. The first sampled token is the sequence's 4,097th. The scheduler never reads `max_model_len`, so `may_append()` assigns a seventeenth block.
+4. `prepare_decode()` builds a block table of shape $(1,17)$.
+5. `run_model()` finds the one-row graph, then copies 17 entries into a row with room for 16. The assignment raises a `RuntimeError`.
+
+Both cases fail in the same function. The comments follow them through it twice, with eager mode on and off.
+
+```python
+# model_runner.py — ModelRunner.run_model()
+# Case 1: input_ids has 97 rows.
+# Case 2: context.block_tables has 17 columns.
+
+if is_prefill or self.enforce_eager or input_ids.size(0) > 512:
+    # EAGER ON: both cases return here.
+    # The model uses the new tensors, whatever their size.
+    return self.model.compute_logits(self.model(input_ids, positions))
+
+else:
+    # EAGER OFF: both cases continue to the recordings.
+    bs = input_ids.size(0)
+    # Case 1: bs = 97. Case 2: bs = 1.
+    context = get_context()
+
+    # Case 1 FAILS HERE. The largest recorded size is 96.
+    # Case 2 selects the one-row graph and continues.
+    graph = self.graphs[next(x for x in self.graph_bs if x >= bs)]
+
+    graph_vars = self.graph_vars
+    # ... copy the IDs, positions, slots and context lengths
+
+    # Case 2 FAILS HERE. [:1, :17] of a buffer with 16
+    # columns gives 16 columns, but the table has 17.
+    graph_vars["block_tables"][:bs, :context.block_tables.size(1)] = context.block_tables
+
+    graph.replay()
+    # ... compute the logits
+```
+
+**Where does eager mode avoid the errors?** At the first condition. With `enforce_eager=True`, `run_model()` returns before it looks for a graph or copies anything into a buffer, so neither failing line runs. The model instead reads the tensors that `prepare_decode()` has just built for this batch, and those always have the right size. The runner also skips `capture_cudagraph()` at startup, so there are no recordings to outgrow. The cost is speed, because Python launches every operation again on each decode step.
+
+To keep the recordings and avoid both errors, set `max_num_seqs` to a multiple of 16, or to 8 or less, and keep each prompt plus its `max_tokens` within `max_model_len`.

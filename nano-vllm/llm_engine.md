@@ -768,6 +768,23 @@ This line is a suggested addition and is not part of nano-vLLM.
 
 **Memory usually runs out first.** Take the engine with 100 blocks from {doc}`model_runner.py <model_runner>` and submit 40 prompts of 1,000 tokens. Each needs four blocks, so 25 prompts fill the cache and 15 stay in the queue. The limit of 512 is never reached.
 
+### Limits that stop the call
+
+The limits above make a request wait. **Three others raise an error instead.** nano-vLLM does not check for them when a request is submitted, and the caller loses every result from that call.
+
+1. **[No recorded graph is large enough](model_runner.md#when-a-batch-does-not-fit-the-recordings).** For example, 97 requests decode together with `max_num_seqs=100`. Set it to a multiple of 16, or to 8 or less.
+2. **[The block table is too wide](model_runner.md#when-a-batch-does-not-fit-the-recordings).** One request grows past `max_model_len`, which is 4,096 tokens by default. Keep each prompt plus its `max_tokens` within it.
+3. **[The command is too large for the shared memory](model_runner.md#multi-gpu-coordination).** For example, 300 prompts share 2,048 cached tokens on more than one GPU. Share shorter prefixes, or lower `max_num_seqs`.
+
+**Why does `enforce_eager=True` avoid only the first two?** Follow one step through the engine.
+
+1. Rank 0 writes the command to shared memory. The third error happens here, during prefill, because the command carries every token ID of every prompt. The model has not started, so eager mode makes no difference.
+2. Each runner builds its tensors and calls `run_model()`.
+3. With `enforce_eager=True`, `run_model()` runs the model on those tensors and returns.
+4. Without it, a decode step continues. `run_model()` looks for a recorded graph, where the first error happens. It then copies the block table into a buffer of fixed width, where the second one happens.
+
+Eager mode returns at step 3, so it never reaches the two lines that fail in step 4. Decoding is slower, because nothing is replayed.
+
 ### What the caller has to add
 
 To serve several users, a program around nano-vLLM would need:
