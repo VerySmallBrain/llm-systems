@@ -82,3 +82,9 @@ Points to work out or get right as each page is written.
 | Blackwell 4 | In the MXF8 diagram, the four columns hold the four groups of 32 rows, and the four bytes in each cell hold the K steps |
 | Blackwell 4 | Whether a persistent kernel starts loading its next tile before the current one is finished |
 | CUDA GEMM | Each element of B is loaded $T_A$ times, not $T_B$, and each thread makes $B_K/B_Y$ loads for the B tile, not $B_K/B_X$ |
+
+```{toctree}
+:hidden:
+
+Course plan <self>
+```
