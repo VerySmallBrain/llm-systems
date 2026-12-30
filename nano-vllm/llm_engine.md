@@ -661,6 +661,124 @@ In both cases the `AssertionError` passes through `step()` and out of `generate(
 
 {doc}`Trace 1 <trace_ordinary>` follows one request through both methods, with its values at every line. The other three do the same for {doc}`a cached prefix <trace_prefix>`, {doc}`a prompt split into chunks <trace_chunked>` and {doc}`a preempted request <trace_preemption>`.
 
+## Calling the engine, and its limits
+
+:::{admonition} Question
+:class: question
+
+`generate()` takes every prompt at the start. How can a later prompt still use what an earlier one computed, and what does nano-vLLM leave to the caller?
+:::
+
+### One script, one list of prompts
+
+The repository’s `example.py` shows the usual way to call nano-vLLM.
+
+```python
+# example.py (shortened)
+llm = LLM(path, ...)
+prompts = [
+    "introduce yourself",
+    "list all prime numbers within 100",
+]
+outputs = llm.generate(prompts, sampling_params)
+# The script ends. The KV cache is lost.
+```
+
+The prompts are fixed before the first step. `generate()` never looks for new ones, and it returns only when the last request has finished. nano-vLLM is a library that a script calls, not a server that waits for users.
+
+### Reuse the cache from an earlier prompt
+
+Take the two prompts of {doc}`Trace 2 <trace_prefix>`. P has 256 tokens. B has the same 256, followed by three more. **Does B reuse P’s block?** That depends on how they are submitted.
+
+```python
+# Inference script
+# One call: P and B share a prefill step.
+llm.generate([P, B], sampling_params)
+
+# Two calls: P finishes before B starts.
+llm.generate([P], sampling_params)
+llm.generate([B], sampling_params)
+```
+
+| Submitted in | P computes | B computes | B reuses |
+|---|---|---|---|
+| One call | 256 | 259 | 0 |
+| Two calls | 256 | 3 | 256 |
+
+`schedule()` looks for cached blocks when it admits a prompt. `postprocess()` records P’s block for reuse only after the step has run. In one call, B is admitted before that happens.
+
+**B is not a continuation of P.** It is a new `Sequence`, and its prompt must contain all 259 tokens. The engine finds P’s block by the hash of its tokens, as {doc}`block_manager.py <block_manager>` explains. It doesn’t know which request they came from.
+
+**Can one call reuse a prefix?** Yes, when the prompts don’t all fit into one prefill step. Submit 100 prompts that share their first 256 tokens and have 44 of their own.
+
+| Step | Prompts | Computed for each | Reused for each |
+|---|---|---|---|
+| Prefill | 54 | 300 | 0 |
+| Prefill | 46 | 44 | 256 |
+
+The first step stops at 54 prompts, because a 55th would exceed `max_num_batched_tokens`. The other 46 are admitted after the shared block has been recorded. This is the common case in practice, for example many questions behind one long system prompt.
+
+Both forms need the same running process. Starting the script again begins with an empty cache.
+
+### Submit a request while others are running
+
+This limit belongs to `generate()`, not to the engine. `add_request()` only appends to the waiting queue, so a caller can write the loop and use it between two steps.
+
+```python
+# The caller's own loop, not in nano-vLLM
+params = SamplingParams(max_tokens=4)
+llm.add_request(P, params)
+while not llm.is_finished():
+    finished, _ = llm.step()
+    # The caller has to write this check.
+    if new_prompt_arrived():
+        llm.add_request(new_prompt, params)
+```
+
+Suppose P may generate four tokens, and B arrives after the first step with a limit of two.
+
+| Step | Batch | What happens |
+|---|---|---|
+| Prefill | P | computes 256 positions |
+| Prefill | B | computes 3 and reuses 256, while P waits |
+| Decode | P, B | B finishes |
+| Decode | P | continues alone |
+| Decode | P | P finishes |
+
+P and B hold the same block at the same time, so its reference count is 2. The scheduler builds a new batch for every step, which is why B can join halfway through. This is called **continuous batching**. The cost is the second row: prefill comes first, so a running request pauses while a new one is prefilled.
+
+**Which result belongs to which prompt?** `step()` returns sequence IDs, but `add_request()` doesn’t tell the caller which ID it assigned. One more line would.
+
+```python
+# LLMEngine.add_request
+self.scheduler.add(seq)
+return seq.seq_id
+```
+
+This line is a suggested addition and is not part of nano-vLLM.
+
+### How many requests fit
+
+| Limit | Default | Requests beyond it |
+|---|---|---|
+| Waiting queue | none | never happens |
+| Sequences in one step, `max_num_seqs` | 512 | wait for a later step |
+| New positions in one prefill step, `max_num_batched_tokens` | 16,384 | wait, or are [split into chunks](scheduler.md#chunked-prefill) |
+| Cache blocks | set by free GPU memory | wait, or are [preempted](scheduler.md#sequence-preemption) |
+
+**Memory usually runs out first.** Take the engine with 100 blocks from {doc}`model_runner.py <model_runner>` and submit 40 prompts of 1,000 tokens. Each needs four blocks, so 25 prompts fill the cache and 15 stay in the queue. The limit of 512 is never reached.
+
+### What the caller has to add
+
+To serve several users, a program around nano-vLLM would need:
+
+- a server that receives prompts and passes them to `add_request()` between steps,
+- a record of which user is waiting for which sequence ID,
+- streaming, because `step()` returns a request’s tokens only when it has finished, and
+- a way to cancel a request when its user leaves.
+
+The full vLLM provides these. The scheduler and the block manager explained in this course would not have to change for the first two.
+
 ## Shutdown
 
 :::{admonition} Question
