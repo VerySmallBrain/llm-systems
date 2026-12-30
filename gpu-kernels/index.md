@@ -90,6 +90,20 @@ Course plan <self>
 ```
 ```{toctree}
 :hidden:
+:caption: CUDA GEMM Optimization
+
+Variable name changes <cuda-gemm/names>
+0 Non-coalesced global memory access <cuda-gemm/rung-0>
+1 Coalesced global memory access <cuda-gemm/rung-1>
+2 2D block tiling <cuda-gemm/rung-2>
+3 2D block tiling 1D thread tiling <cuda-gemm/rung-3>
+4 2D block tiling 2D thread tiling <cuda-gemm/rung-4>
+4* 2D block tiling 2D thread tiling vectorised <cuda-gemm/rung-4-vectorised>
+4** 2D block tiling 2D thread tiling vectorised and transposed <cuda-gemm/rung-4-transposed>
+5 2D block tiling, 2D thread tiling, vectorized, transposed, 2D warp tiling <cuda-gemm/rung-5>
+```
+```{toctree}
+:hidden:
 :caption: Colfax articles
 
 TMA <colfax/tma>
