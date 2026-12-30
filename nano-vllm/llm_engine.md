@@ -776,15 +776,6 @@ The limits above make a request wait. **Three others raise an error instead.** n
 2. **[The block table is too wide](model_runner.md#when-a-batch-does-not-fit-the-recordings).** One request grows past `max_model_len`, which is 4,096 tokens by default. Keep each prompt plus its `max_tokens` within it.
 3. **[The command is too large for the shared memory](model_runner.md#multi-gpu-coordination).** For example, 300 prompts share 2,048 cached tokens on more than one GPU. Share shorter prefixes, or lower `max_num_seqs`.
 
-**Why does `enforce_eager=True` avoid only the first two?** Follow one step through the engine.
-
-1. Rank 0 writes the command to shared memory. The third error happens here, during prefill, because the command carries every token ID of every prompt. The model has not started, so eager mode makes no difference.
-2. Each runner builds its tensors and calls `run_model()`.
-3. With `enforce_eager=True`, `run_model()` runs the model on those tensors and returns.
-4. Without it, a decode step continues. `run_model()` looks for a recorded graph, where the first error happens. It then copies the block table into a buffer of fixed width, where the second one happens.
-
-Eager mode returns at step 3, so it never reaches the two lines that fail in step 4. Decoding is slower, because nothing is replayed.
-
 ### What the caller has to add
 
 To serve several users, a program around nano-vLLM would need:
