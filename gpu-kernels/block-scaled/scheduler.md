@@ -181,6 +181,9 @@ bSG_gC = bSG_gC_partitioned[
 
 acc_pipeline.consumer_wait(acc_consumer_state)
 
+# join EPI_M and EPI_N into one mode, so mode 3 counts every subtile
+tTR_tAcc = cute.group_modes(tTR_tAcc, 3, cute.rank(tTR_tAcc))
+bSG_gC = cute.group_modes(bSG_gC, 1, cute.rank(bSG_gC))
 subtile_cnt = cute.size(tTR_tAcc.shape, mode=[3])
 num_prev_subtiles = tile_sched.num_tiles_executed * subtile_cnt
 

@@ -98,7 +98,7 @@ while load_tile.is_valid_tile:
 
 # Warp 4 in each CTA (the leader issues the work)
 while mma_tile.is_valid_tile:
-    produce_ACC(mma_tile)
+    produce_ACC(mma_tile)  # only the leader issues; the other warp 4 advances its cursors
     mma_tile = mma_scheduler.next()
 
 # Warps 0–3 in each CTA
@@ -107,7 +107,7 @@ while epilogue_tile.is_valid_tile:
     epilogue_tile = epilogue_scheduler.next()
 ```
 
-In a pair, both MMA warps advance through their tiles. The leader issues the operations inside `produce_ACC`. All four epilogue warps in each CTA help fill `sC`, and warp 0 issues that CTA's stores.
+In a pair, both MMA warps run this loop and advance their pipeline states in step, but only the leader's warp 4 issues anything inside `produce_ACC`. The other CTA's warp 4 issues no MMA. All four epilogue warps in each CTA help fill `sC`, and warp 0 issues that CTA's stores.
 
 The three cursors can be on different tiles. For example, warp 5 can issue loads for all four K slices of tile 0 into AB stages 0–3, then start tile 1 in stages 4–6 while warp 4 is still computing tile 0. To issue the last K slice of tile 1, warp 5 needs stage 0 back. Only the release of that stage by the MMA consumer allows it to proceed.
 
@@ -261,6 +261,9 @@ while work_tile.is_valid_tile:
     # ACC: wait until the stage is full
     acc_pipeline.consumer_wait(acc_consumer_state)
 
+    # join EPI_M and EPI_N into one mode, so mode 3 counts every subtile
+    tTR_tAcc = cute.group_modes(tTR_tAcc, 3, cute.rank(tTR_tAcc))
+    bSG_gC = cute.group_modes(bSG_gC, 1, cute.rank(bSG_gC))
     subtile_cnt = cute.size(tTR_tAcc.shape, mode=[3])
     num_prev_subtiles = tile_sched.num_tiles_executed * subtile_cnt
     for subtile_idx in cutlass.range(subtile_cnt):
