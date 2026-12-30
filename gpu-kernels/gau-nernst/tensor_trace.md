@@ -1,10 +1,26 @@
 # Tensor trace
 
-The {doc}`block-scaled tensor trace <../block-scaled/tensor_trace>` follows the scale factors SFA from global memory into tensor memory, then the multiply and the epilogue. NVIDIA's `dense_gemm_persistent.py` has no scale factors, so it has no second main loop stage, from shared memory to tensor memory, at all. What is left is A and B, which take the same route SFA takes in its first stage. This page traces A through the pinned file, with B beside it, and then the multiply. The shapes are for NVIDIA's example settings: a 256 × 128 tile over a pair of CTAs, `bK` = 64, FP16.
+This page follows the tensors of NVIDIA's `dense_gemm_persistent.py`: A and B from global to shared memory, the multiply from shared into tensor memory, and C out again through the epilogue. A is traced in full, with B beside it. The shapes are for NVIDIA's example settings: a 256 × 128 tile over a pair of CTAs, `bK` = 64, FP16. They come from running the file's own tensor code, for one CTA of the pair.
 
-## Main loop I: A from global to shared memory
+The names say two things. The small letter just before the last capital is the memory: `g` for global, `s` for shared, `t` for tensor memory, `r` for registers. In `tCrA` and `tCrB` the `r` stands for descriptors instead, because the multiply never brings A or B into registers. The letters in front say what the tensor was cut up for: `tC` for the `tcgen05.mma` instruction, `tA` and `tB` for the TMA copies of A and B. So `tCgA` is A in global memory, cut up for the multiply, and `tAgA` is the same data, cut up for its TMA copy.
+
+## Main loop I: A and B from global to shared memory
 
 ### On the host: the TMA atom and the bytes to expect
+
+The layout of A in shared memory is made first, with every stage in it:
+
+[`dense_gemm_persistent.py`, lines 389–394](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L389-L394). Comments marked `>>` are added here.
+
+```py
+# >> the layout of A in shared memory, for all the stages
+self.a_smem_layout_staged = utils.sm100.make_smem_layout_a(
+    tiled_mma, self.mma_tiler, self.a_dtype, self.num_ab_stage
+)
+self.b_smem_layout_staged = utils.sm100.make_smem_layout_b(
+    tiled_mma, self.mma_tiler, self.b_dtype, self.num_ab_stage
+)
+```
 
 [`dense_gemm_persistent.py`, lines 456–494](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L456-L494). Comments marked `>>` are added here.
 
@@ -54,7 +70,7 @@ b_copy_size = cute.size_in_bytes(self.b_dtype, b_smem_layout)
 self.num_tma_load_bytes = (a_copy_size + b_copy_size) * atom_thr_size
 ```
 
-`num_tma_load_bytes` counts the bytes of both CTAs, because only the leader's barrier waits for the loads of the pair. gau-nernst's v6 does the same in raw PTX: each CTA's copy and its `expect_tx` go to CTA 0's barrier, which it reaches by clearing the cluster-rank bit of the address.
+`num_tma_load_bytes` counts the bytes of both CTAs, because only the leader's barrier waits for the loads of the pair. Here that is 2 × 24,576 = 49,152. gau-nernst's v6 does the same in raw PTX: each CTA's copy and its `expect_tx` go to CTA 0's barrier, which it reaches by clearing the cluster-rank bit of the address.
 
 ### In the kernel: from the whole of A to one K slice
 
@@ -123,7 +139,7 @@ tBsB, tBgB = cpasync.tma_partition(
 )
 ```
 
-The shared memory side is allocated with the swizzle that the layout carries. The swizzle, 128 bytes for a 64-wide FP16 tile, as CuTe's tutorial prints it, is kept apart from the layout and passed to the allocator:
+The shared memory side is allocated with the swizzle that the layout carries. The swizzle is kept apart from the layout and passed to the allocator, because CuTe puts it on the pointer:
 
 [`dense_gemm_persistent.py`, lines 660–673](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L660-L673). Comments marked `>>` are added here.
 
@@ -192,7 +208,55 @@ for k_tile in cutlass.range(0, k_tile_cnt, 1, unroll=1):
     )
 ```
 
-This is the same step as the SFA copy on the block-scaled page, with the same split between the K tile, `count`, and the stage, `index`. The loop picks the K tile with `handle.count`, so the count has to start again at 0 for each tile, while the stage index keeps going round. The block-scaled file does this with `ab_producer_state.reset_count()` on an explicit pipeline state. This file works through the producer and consumer objects that `make_participants()` returns, and their `reset()` plays the same part (line 806, and line 882 in the MMA warp).
+`handle.count` and `handle.index` are two different numbers. The count is the K tile, from 0 to 127, and picks the source in global memory. The index is the stage, from 0 to 7, and picks the destination in shared memory. `ab_producer.reset()` (line 806, and line 882 in the MMA warp) sets the count back to 0 for each tile, while the index keeps going round.
+
+### The global side: a → tma_tensor_a = mA_mkl → gA_mkl → tCgA → tAgA → tAgA_slice
+
+In these tables the left column holds the shape: the tensor's name, the call that forms it after `=`, its layout after `:=`, and the real numbers for this example below it. The right column says which memory it is in, how it was formed, and what it is for. Each row is made from the one above it.
+
+:::{table}
+:widths: 48 52
+:class: tensor-table
+
+| Tensor name := layout | Description |
+|---|---|
+| `a`<br>`:= (M, K, L)`<br>(8192, 8192, 1) | GMEM tensor of A, as the caller passes it in. |
+| `tma_tensor_a`<br>`:= (M, K, L)`<br>(8192, 8192, 1) | GMEM view of `a`, TMA-compatible. Made by `make_tiled_tma_atom_A()`, together with `tma_atom_a`. |
+| `mA_mkl` | The same view as `tma_tensor_a`, under its name inside the kernel. |
+| `gA_mkl`<br>`:= (bM, bK, RestM, RestK, RestL)`<br>(256, 64, 32, 128, 1)<br>`RestK` = `k_tile_cnt` = 128 K steps | GMEM view of `mA_mkl`. Tiled by `local_tile()` into `bM × bK` regions of A. The pair shares one region. |
+| `tCgA`<br>`:= (MMA, MMA_M, MMA_K, RestM, RestK, RestL)`<br>((128, 16), 1, 4, 32, 128, 1)<br>`MMA` = 128 rows × 16 values of K, one multiply<br>`MMA_K` = the 4 multiplies of one K step | GMEM view of `gA_mkl`. Partitioned by `thr_mma.partition_A()` according to the `tcgen05.mma` atom. This keeps only this CTA's half of `bM`. |
+| `tAgA`<br>`:= ((atom_v, rest_v), RestM, RestK, RestL)`<br>(((64, 128), 1), 32, 128, 1)<br>`atom_v` = 64 values of K × 128 rows, one copy | GMEM view of `tCgA`. Partitioned by `tma_partition()` according to the TMA copy atom and this CTA's place in the cluster. |
+| `tAgA_slice`<br>`:= ((atom_v, rest_v), RestK)`<br>(((64, 128), 1), 128) | GMEM view of `tAgA`. Selected by the M and L of `mma_tile_coord_mnl`. This CTA's rows of A for the current output tile, across all of K. |
+| `tAgA_slice[(None, handle.count)]`<br>`:= ((atom_v, rest_v))`<br>(((64, 128), 1)) | GMEM view of `tAgA_slice`. Selected by `handle.count`, the current K tile. **Source of the copy.** |
+:::
+
+### The shared side: a_smem_layout_staged → sA → tAsA
+
+:::{table}
+:widths: 48 52
+:class: tensor-table
+
+| Tensor name := layout | Description |
+|---|---|
+| `a_smem_layout_staged`<br>`:= (MMA, MMA_M, MMA_K, STAGE)`<br>shape ((128, 16), 1, 4, 8)<br>stride ((64, 1), 0, 16, 8192), in values<br>next row: 64 values, 128 bytes on<br>next multiply: 16 values, 32 bytes on<br>next stage: 8,192 values, 16,384 bytes on | SMEM layout of A for every stage. Made by `make_smem_layout_a()`. It has two parts: `.outer` is the layout and `.inner` is the swizzle, `S<3,4,3>`, the 128-byte one. |
+| `a_smem_layout`<br>`= slice_(a_smem_layout_staged, (None, None, None, 0))`<br>`:= (MMA, MMA_M, MMA_K)`<br>((128, 16), 1, 4) | The same layout for a single stage. TMA describes one stage at a time, so the TMA atom is made from this one. |
+| `sA`<br>`:= (MMA, MMA_M, MMA_K, STAGE)`<br>((128, 16), 1, 4, 8) | SMEM tensor of A. Allocated by `smem.allocate_tensor()` from `.outer`, with `.inner` as its swizzle. |
+| `tAsA`<br>`:= ((atom_v, rest_v), STAGE)`<br>((8192, 1), 8)<br>8,192 = 128 rows × 64 values of K | SMEM view of `sA`. Partitioned by `tma_partition()` according to the TMA copy atom and this CTA's place in the cluster. |
+| `tAsA[(None, handle.index)]`<br>`:= ((atom_v, rest_v))`<br>((8192, 1)) | SMEM view of `tAsA`. Selected by `handle.index`, the current stage. **Destination of the copy.** |
+:::
+
+### B, beside A
+
+B goes through the same calls, with N in place of M. The pair shares the B tile, so each CTA loads and stores 64 of its 128 rows:
+
+| A | B | Shape for A | Shape for B |
+|---|---|---|---|
+| `gA_mkl` | `gB_nkl` | (256, 64, 32, 128, 1) | (128, 64, 64, 128, 1) |
+| `tCgA` | `tCgB` | ((128, 16), 1, 4, 32, 128, 1) | ((64, 16), 1, 4, 64, 128, 1) |
+| `tAgA` | `tBgB` | (((64, 128), 1), 32, 128, 1) | (((64, 64), 1), 64, 128, 1) |
+| `sA` | `sB` | ((128, 16), 1, 4, 8) | ((64, 16), 1, 4, 8) |
+| `tAsA` | `tBsB` | ((8192, 1), 8) | ((4096, 1), 8) |
+| tile picked by M | tile picked by N | 32 tiles along M | 64 tiles along N |
 
 ## Main loop II: the multiply
 
@@ -211,6 +275,19 @@ acc_shape = tiled_mma.partition_shape_C(self.mma_tiler[:2])
 tCtAcc_fake = tiled_mma.make_fragment_C(
     cute.append(acc_shape, self.num_acc_stage)
 )
+```
+
+The stand-in has a layout but no address. The real accumulators get their address once tensor memory has been allocated:
+
+[`dense_gemm_persistent.py`, lines 855–858](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L855-L858). Comments marked `>>` are added here.
+
+```py
+tmem.wait_for_alloc()
+# >> the address of the allocated columns, read as FP32
+tmem_ptr = tmem.retrieve_ptr(self.acc_dtype)
+# (MMA, MMA_M, MMA_N, STAGE)
+# >> the stand-in's layout at the real address
+tCtAcc_base = cute.make_tensor(tmem_ptr, tCtAcc_fake.layout)
 ```
 
 [`dense_gemm_persistent.py`, lines 877–919](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L877-L919). Comments marked `>>` are added here.
@@ -264,14 +341,21 @@ for k_tile in range(k_tile_cnt):
             tiled_mma.set(tcgen05.Field.ACCUMULATE, True)
 ```
 
-| | Shape for one CTA |
-|---|---|
-| `tCrA[kblk_crd]` | one K16 multiply's descriptor over 128 rows of A |
-| `tCrB[kblk_crd]` | the same over this CTA's 64 rows of B |
-| `tCtAcc` | 128 lanes by 128 columns of FP32 |
-| `num_kblocks` | 64 / 16 = 4 |
+:::{table}
+:widths: 48 52
+:class: tensor-table
 
-The block-scaled multiply also passes the scale factors' tensor memory addresses on each step, through `tcgen05.Field.SFA` and `tcgen05.Field.SFB`. Here the multiply is `cute.gemm` alone.
+| Tensor name := layout | Description |
+|---|---|
+| `tCrA`<br>`= tiled_mma.make_fragment_A(sA)`<br>`:= (MMA, MMA_M, MMA_K, STAGE)`<br>shape (1, 1, 4, 8)<br>stride (0, 0, 2, 1024), in units of 16 bytes<br>next multiply: 32 bytes on<br>next stage: 16,384 bytes on | Descriptors over `sA` in SMEM. The `MMA` mode is 1, because one descriptor stands for the whole 128 × 16 operand of a multiply. |
+| `tCrA[kblk_crd]`<br>`kblk_crd = (None, None, kblk_idx, handle.index)`<br>`:= (MMA, MMA_M)`<br>one K16 multiply's descriptor over 128 rows of A<br>`num_kblocks` = 64 / 16 = 4 | One descriptor of `tCrA`. Selected by `kblk_idx`, the current K16 multiply, and by `handle.index`, the current stage. **Source of the multiply.** |
+| `tCrB`<br>`= tiled_mma.make_fragment_B(sB)`<br>`:= (MMA, MMA_N, MMA_K, STAGE)`<br>shape (1, 1, 4, 8)<br>stride (0, 0, 2, 512), in units of 16 bytes | The same as `tCrA`, over this CTA's 64 rows of B, so a stage is 8,192 bytes. |
+| `tCtAcc_fake`<br>`:= (MMA, MMA_M, MMA_N, STAGE)`<br>((128, 128), 1, 1, 2)<br>next accumulator: 128 columns on | Placeholder tensor for the accumulators. Made by `make_fragment_C()` from `acc_shape`, with `num_acc_stage` added as the last mode. Only its layout is used. |
+| `tCtAcc_base`<br>`= make_tensor(tmem_ptr, tCtAcc_fake.layout)`<br>`:= (MMA, MMA_M, MMA_N, STAGE)`<br>((128, 128), 1, 1, 2) | TMEM tensor of both accumulators, FP32. |
+| `tCtAcc`<br>`= tCtAcc_base[(None, None, None, acc_producer_state.index)]`<br>`:= (MMA, MMA_M, MMA_N)`<br>((128, 128), 1, 1)<br>128 lanes × 128 columns of FP32 | TMEM view of `tCtAcc_base`. Selected by `acc_producer_state.index`, the current accumulator. **Destination of the multiply.** |
+:::
+
+`tCtAcc` stays the same for the whole tile, while `tCrA` and `tCrB` move on with every multiply. So 128 K steps of 4 multiplies, 512 in all, add up in one accumulator.
 
 gau-nernst's v6 builds the same four descriptors by hand: inside each 64-wide column of K, the K16 steps are 32 bytes apart. The 128-byte swizzle limits a column to 64 values, so with `bK` = 64 there is one column per stage.
 
@@ -315,4 +399,25 @@ else:
     )
 ```
 
-The helper is outside the pinned file, so this page doesn't trace it. The {doc}`block-scaled trace <../block-scaled/tensor_trace>` shows the same three epilogue steps written out in the kernel itself: tensor memory to registers, registers to shared memory, and shared memory to global memory by TMA. The direct path matches gau-nernst's v6, which converts 8 values to BF16 and stores 16 bytes per thread straight to global memory.
+[The helper](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/python/CuTeDSL/cutlass/utils/gemm/sm100.py#L157-L280) belongs to the CUTLASS library, whose licence is not the one the examples have, so it is described here and not quoted. With the TMA store it cuts the CTA's 128 × 128 accumulator into four pieces of `epi_tile`, 128 rows × 32 columns, and takes each piece through three copies:
+
+| Copy | From | To | One piece, for one CTA |
+|---|---|---|---|
+| I: `tcgen05.ld` | the accumulator of this tile, in TMEM | registers, FP32 | each of the 128 threads reads its own lane: 32 columns, 32 values |
+| II: ordinary stores | registers, converted to FP16 | one stage of `sC`, in SMEM | 32 values per thread, 8,192 bytes in all |
+| III: TMA store | that stage of `sC` | this CTA's part of the tile of C, in GMEM | one copy of 128 × 32, issued by warp 0 |
+
+One thread per lane is why the epilogue takes four warps: 128 lanes, 32 threads to a warp.
+
+The direct path has no second copy: registers go straight to global memory. It matches gau-nernst's v6, which converts 8 values to BF16 and stores 16 bytes per thread straight to global memory.
+
+## What the block-scaled kernel adds
+
+The {doc}`block-scaled trace <../block-scaled/tensor_trace>` takes the same route, with more to carry:
+
+- **Two more loads.** The scale factors, SFA and SFB, come from global to shared memory beside A and B, each with its own TMA atom.
+- **One more copy in the main loop.** `tcgen05.cp` moves the scale factors from shared to tensor memory before each step's multiplies. A and B never make that trip, so this kernel has no such stage at all.
+- **Two more arguments to the multiply.** The scale factors' addresses in tensor memory go in through `tcgen05.Field.SFA` and `tcgen05.Field.SFB`. Here the multiply is `cute.gemm` alone.
+- **An epilogue in the open.** That file writes its three copies out itself, so its page can trace them tensor by tensor.
+
+It also names the K count and the stage differently. It keeps an explicit pipeline state, with `ab_producer_state.count`, `ab_producer_state.index` and `ab_producer_state.reset_count()`, where this file has `handle.count`, `handle.index` and `ab_producer.reset()`.

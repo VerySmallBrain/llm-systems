@@ -6,14 +6,14 @@ A pipeline here is a ring of buffers in shared memory with a pair of mbarriers p
 
 ## The pipelines
 
-`matmul_11.cuh` has fewer pipelines than {doc}`NVIDIA's block-scaled kernel <../block-scaled/pipelines>`:
+`matmul_11.cuh` has fewer pipelines than {doc}`NVIDIA's Blackwell kernel <../gau-nernst/pipelines>`, which comes next:
 
 | | Buffers | Written by | Read by | Barriers |
 |---|---|---|---|---|
 | **Input ring** | `QSIZE = 3` stages of A and B | the producer, with TMA | the two consumers, with `wgmma` | `full[3]`, `empty[3]` |
 | **C store** | one `sC` tile of 64 KB | the two consumers, with ordinary stores | TMA, issued by thread 128 | a named barrier, `bar.sync 1, 256`, and a TMA bulk group |
 
-There is no accumulator pipeline. The block-scaled kernel keeps its accumulators in tensor memory, written by an MMA warp and read by epilogue warps, so it needs a ring of accumulator buffers between them. On Hopper the accumulators are the consumers' own registers: the warps that compute a tile also write it out, so nothing has to be handed over.
+There is no accumulator pipeline. The Blackwell kernel keeps its accumulators in tensor memory, written by an MMA warp and read by epilogue warps, so it needs a ring of accumulator buffers between them. On Hopper the accumulators are the consumers' own registers: the warps that compute a tile also write it out, so nothing has to be handed over.
 
 ## Sensible misconceptions
 

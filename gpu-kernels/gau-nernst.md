@@ -22,7 +22,7 @@ This page follows the structure of gau-nernst's [tcgen05 for dummies](https://ga
 
 NVIDIA's files use FP16 where the article uses BF16. On Blackwell both go through the same instruction kind, so the code is otherwise the same. They are the closest match, not the same code: CuTe builds the descriptors and layouts that the article writes out bit by bit. Where only the article's own code shows a step, the page says so.
 
-The last version is also compared with NVIDIA's full persistent kernel on its own pages: {doc}`sizes <gau-nernst/sizes>`, {doc}`tensor trace <gau-nernst/tensor_trace>`, {doc}`scheduler <gau-nernst/scheduler>` and {doc}`pipelines <gau-nernst/pipelines>`. The diagrams are drawn for this page.
+NVIDIA's full persistent kernel, `dense_gemm_persistent.py`, has the same design as the article's last version. It is taken apart on its own pages, with that version beside it: {doc}`complete source <gau-nernst/source>`, {doc}`sizes <gau-nernst/sizes>`, {doc}`tensor trace <gau-nernst/tensor_trace>`, {doc}`scheduler <gau-nernst/scheduler>` and {doc}`pipelines <gau-nernst/pipelines>`. The diagrams are drawn for this page.
 
 **The running example.**
 

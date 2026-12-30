@@ -3,7 +3,7 @@
 How the GPU runs a kernel, and how to write fast ones. The course follows ten articles by [Colfax Research](https://research.colfax-intl.com/blog/), one page per article, and matches each one to an example kernel written by NVIDIA.
 
 :::{note}
-Nine of the ten pages are up: {doc}`TMA <colfax/tma>`, {doc}`Hopper 1 <colfax/hopper-1>`, {doc}`Hopper 2 <colfax/hopper-2>`, {doc}`Hopper 3 <colfax/hopper-3>`, {doc}`Blackwell 1 <colfax/blackwell-1>`, {doc}`Blackwell 2 <colfax/blackwell-2>`, {doc}`Blackwell 4 <colfax/blackwell-4>`, {doc}`Cluster Launch Control <colfax/cluster-launch-control>` and {doc}`nvfp 1 <colfax/nvfp-1>`, each with the notes woven in. Blackwell 3 waits until it has notes. The first part of the back section is up: [`dense_blockscaled_gemm_persistent.py`](block-scaled/source.md).
+Nine of the ten pages are up: {doc}`TMA <colfax/tma>`, {doc}`Hopper 1 <colfax/hopper-1>`, {doc}`Hopper 2 <colfax/hopper-2>`, {doc}`Hopper 3 <colfax/hopper-3>`, {doc}`Blackwell 1 <colfax/blackwell-1>`, {doc}`Blackwell 2 <colfax/blackwell-2>`, {doc}`Blackwell 4 <colfax/blackwell-4>`, {doc}`Cluster Launch Control <colfax/cluster-launch-control>` and {doc}`nvfp 1 <colfax/nvfp-1>`, each with the notes woven in. Blackwell 3 waits until it has notes. All seven walkthroughs are up as well.
 :::
 
 ## The ten pages
@@ -47,9 +47,9 @@ No. A 16 KB tile sent to two CTAs lands in both, but each CTA has its own barrie
 - **Every answer is checked** against a line of code or NVIDIA's documentation. Where the first answer was never clear, it is worked out again from the source.
 - **One main file per page.** A second file is only used for something the main one doesn't show.
 
-## At the back
+## The walkthroughs
 
-Seven walkthroughs of matrix multiplication kernels, from plain CUDA to 4-bit numbers on Blackwell Ultra. They stand on their own and are not matched to the articles.
+Seven walkthroughs of matrix multiplication kernels, from plain CUDA to 4-bit numbers on Blackwell Ultra. They are not matched to the articles, but they are in reading order around them. The first three use ordinary CUDA cores, so they come before the articles. The other four use Tensor Cores and TMA, so they come after.
 
 | | Written up from | GPU | Numbers |
 |---|---|---|---|
@@ -66,7 +66,7 @@ Two sets of notes sit beside them:
 - **CUDA GEMM Optimization**, on the same kernels as walkthrough 1: a {doc}`preface on the variable names <cuda-gemm/names>`, then one page per rung, from {doc}`rung 0 <cuda-gemm/rung-0>` to {doc}`rung 5 <cuda-gemm/rung-5>`.
 - **`dense_blockscaled_gemm_persistent.py`**, the full kernel behind Blackwell 4: its {doc}`complete source <block-scaled/source>`, then four pages: {doc}`sizes <block-scaled/sizes>`, {doc}`tensor trace <block-scaled/tensor_trace>`, {doc}`scheduler <block-scaled/scheduler>` and {doc}`pipelines <block-scaled/pipelines>`.
 
-Walkthrough 5 can only quote short excerpts, because its repository has no licence.
+Walkthrough 5 can't quote its own code, because its repository has no licence. Its pages trace NVIDIA's {doc}`dense_gemm_persistent.py <gau-nernst/source>` instead, which has the same design. That file is the plain version of the block-scaled kernel in walkthrough 6, so it comes first.
 
 ## Still to settle
 
@@ -115,6 +115,20 @@ Matching cuBLAS in FP32 <salykov>
 ```
 ```{toctree}
 :hidden:
+:caption: Colfax articles
+
+TMA <colfax/tma>
+Hopper 1: WGMMA <colfax/hopper-1>
+Hopper 2: pipelining <colfax/hopper-2>
+Hopper 3: Stream-K <colfax/hopper-3>
+Blackwell 1: Tensor Memory <colfax/blackwell-1>
+Blackwell 2: clusters <colfax/blackwell-2>
+Blackwell 4 <colfax/blackwell-4>
+Cluster Launch Control <colfax/cluster-launch-control>
+nvfp 1: NVFP4 on SM12x <colfax/nvfp-1>
+```
+```{toctree}
+:hidden:
 :caption: Pranjal Shankhdhar: H100
 
 Outperforming cuBLAS on H100 <pranjal-h100>
@@ -137,6 +151,16 @@ Pipelines <gau-nernst/pipelines>
 ```
 ```{toctree}
 :hidden:
+:caption: dense_blockscaled_gemm_persistent.py
+
+Complete source <block-scaled/source>
+Sizes and buffers <block-scaled/sizes>
+Tensor trace <block-scaled/tensor_trace>
+Scheduler <block-scaled/scheduler>
+Pipelines <block-scaled/pipelines>
+```
+```{toctree}
+:hidden:
 :caption: Pranjal Shankhdhar: NVFP4
 
 Outperforming cuBLAS on NVFP4 <pranjal-nvfp4>
@@ -145,30 +169,6 @@ Sizes and buffers <pranjal-nvfp4/sizes>
 Tensor trace <pranjal-nvfp4/tensor_trace>
 Scheduler <pranjal-nvfp4/scheduler>
 Pipelines <pranjal-nvfp4/pipelines>
-```
-```{toctree}
-:hidden:
-:caption: Colfax articles
-
-TMA <colfax/tma>
-Hopper 1: WGMMA <colfax/hopper-1>
-Hopper 2: pipelining <colfax/hopper-2>
-Hopper 3: Stream-K <colfax/hopper-3>
-Blackwell 1: Tensor Memory <colfax/blackwell-1>
-Blackwell 2: clusters <colfax/blackwell-2>
-Blackwell 4 <colfax/blackwell-4>
-Cluster Launch Control <colfax/cluster-launch-control>
-nvfp 1: NVFP4 on SM12x <colfax/nvfp-1>
-```
-```{toctree}
-:hidden:
-:caption: dense_blockscaled_gemm_persistent.py
-
-Complete source <block-scaled/source>
-Sizes and buffers <block-scaled/sizes>
-Tensor trace <block-scaled/tensor_trace>
-Scheduler <block-scaled/scheduler>
-Pipelines <block-scaled/pipelines>
 ```
 
 The `dense_blockscaled_gemm_persistent.py` pages quote [CUTLASS](https://github.com/NVIDIA/cutlass), and its Complete source page reproduces one file of it in full, copyright (c) 2025 - 2026 NVIDIA CORPORATION & AFFILIATES, used under its [BSD-3-Clause licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-cutlass).
