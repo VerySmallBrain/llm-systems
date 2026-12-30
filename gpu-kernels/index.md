@@ -109,6 +109,12 @@ From naive to warptiling <boehm>
 ```
 ```{toctree}
 :hidden:
+:caption: Amanzhol Salykov
+
+Matching cuBLAS in FP32 <salykov>
+```
+```{toctree}
+:hidden:
 :caption: Colfax articles
 
 TMA <colfax/tma>

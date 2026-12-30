@@ -650,7 +650,7 @@ That brings it to about 19 TFLOP/s. The profiler still points at three things: b
 :::{admonition} Going further
 :class: my-more
 
-The `float4` casts rely on $K$ and $N$ being multiples of 4 and on the matrices starting at 16-byte aligned addresses. Salykov's article, the next rung, checks this at run time and falls back to a kernel without vector loads when it fails.
+The `float4` casts rely on $K$ and $N$ being multiples of 4 and on the matrices starting at 16-byte aligned addresses. Salykov's kernels, the next rung, avoid the assumption: their global loads are 32 bits each, and the one version that loads 128 bits from global memory is used only after a run-time check of the alignment.
 :::
 
 ## 10. Kernel 9: autotuning
