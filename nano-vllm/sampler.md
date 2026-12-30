@@ -26,10 +26,13 @@ Each prompt has 151936 logits and one temperature. How does the sampler use that
 
 ### 1.1 Scale the logits of each sequence by its temperature
 
-Let $B$ denote the number of scheduled sequences and $V$ the vocabulary size. The entry $L_{iv}$ is the logit for vocabulary ID $v$ in sequence $i$. Each sequence has its own positive temperature $T_i$.
+Let $N_{\mathrm{seq}}$ denote the number of scheduled sequences and $V$ the vocabulary size. The entry $L_{iv}$ is the logit for vocabulary ID $v$ in sequence $i$. Each sequence has its own positive temperature $T_i$.
 
 $$
-L\in\mathbb R^{B\times V},\qquad T\in\mathbb R_{>0}^{B},\qquad Z_{iv}=\frac{L_{iv}}{T_i}.
+\begin{gathered}
+L\in\mathbb R^{N_{\mathrm{seq}}\times V},\qquad T\in\mathbb R_{>0}^{N_{\mathrm{seq}}},\\
+Z_{iv}=\frac{L_{iv}}{T_i}.
+\end{gathered}
 $$
 
 In the two-prompt example, every logit in row 0 is divided by $T_A$ and every logit in row 1 by $T_B$. The default temperature is 1 for both requests, so the logits pass through unchanged.

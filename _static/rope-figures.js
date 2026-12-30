@@ -65,9 +65,9 @@ document.addEventListener("DOMContentLoaded", () => {
     for (const [name, tex, color] of [
       ["Original angle", "\\alpha", before],
       ["Rotated angle", "\\alpha+p\\theta_j", after],
-      ["Frequency", "\\theta_j=B^{-2j/d}"],
+      ["Frequency", "\\theta_j=\\mathrm{base}^{-2j/d}"],
       ["Radius", "r\\ \\text{(unchanged)}"],
-      ["In this model", "d=128,\\ B=10^6"],
+      ["In this model", "d=128,\\ \\mathrm{base}=10^6"],
     ]) {
       const row = make("p", facts, {}, name + ": ");
       const eq = make("span", row);

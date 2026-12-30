@@ -72,10 +72,10 @@ How does the layer find a token’s vectors in the current batch and write them 
 
 Dividing the cache into blocks lets the engine extend a sequence using any available physical block. Its block table $T$ lists physical blocks in sequence order.
 
-For a block size of $B$ tokens, dividing position $p$ by $B$ identifies the logical block. The remainder gives the position within it. The physical slot is therefore
+For a block size of 256 tokens, dividing position $p$ by 256 identifies the logical block. The remainder gives the position within it. The physical slot is therefore
 
 $$
-s(p)=B\,T\!\left[\left\lfloor p/B\right\rfloor\right]+(p\bmod B).
+s(p)=256\,T\!\left[\left\lfloor p/256\right\rfloor\right]+(p\bmod 256).
 $$
 
 The batch row $r$ identifies which token the layer is processing now. Its sequence position $p$ determines causal order. Its physical slot $s(p)$ identifies where its keys and values reside. Reordering the batch can change the first index while leaving the other two unchanged.

@@ -23,7 +23,7 @@ Use Qwen3-0.6B with tensor parallel world size $P=1$. [Model configuration](http
 | Key/value heads | $h_{kv}$ | 8 |
 | Features per head | $d$ | 128 |
 | Feature pairs per head | $d/2$ | 64 |
-| RoPE base | $B$ | $10^6$ |
+| RoPE base | $\mathrm{base}$ | $10^6$ |
 | Configured maximum positions | $L_{\max}$ | 40960 |
 
 The runtime sequence limit may be lower. Our objective is to trace exactly how a token's hidden representation becomes a position-encoded query or key, and why the resulting attention score depends explicitly on relative token position.
@@ -132,7 +132,7 @@ $$
 The rotation angle is determined before inspecting either feature value:
 
 $$
-\theta_j=B^{-2j/d},\qquad \phi_{p,j}=p\theta_j.
+\theta_j=\mathrm{base}^{-2j/d},\qquad \phi_{p,j}=p\theta_j.
 $$
 
 Here $\theta_j$ is the fixed angular frequency in radians per token advance; $\phi_{p,j}$ is the actual angle in radians.
@@ -180,7 +180,7 @@ $$
 The ratio between successive frequencies is constant:
 
 $$
-\frac{\theta_{j+1}}{\theta_j}=B^{-2/d}.
+\frac{\theta_{j+1}}{\theta_j}=\mathrm{base}^{-2/d}.
 $$
 
 Pair 16 rotates approximately 31.6 times more slowly than pair 0; pair 32 rotates 1000 times more slowly. The frequency schedule is shared by every query and key head and every token; it is not learned.
@@ -463,10 +463,10 @@ Initialisation — `RotaryEmbedding.__init__`
 | cos, sin | $(L_{\max},d/2)$ | Precomputed coefficients |
 | cache | $(L_{\max},1,d)$ | Concatenated cosine and sine |
 
-`torch.arange(0, rotary_dim, 2, dtype=torch.float)` generates $(0,2,4,\ldots,126)$. These are the exponents' numerators $2j$, not the coordinates being paired. Dividing by `rotary_dim` ($d=128$) produces the 64 exponents $2j/d$. Raising `base` ($B=10^6$) to these powers and taking the reciprocal implements
+`torch.arange(0, rotary_dim, 2, dtype=torch.float)` generates $(0,2,4,\ldots,126)$. These are the exponents' numerators $2j$, not the coordinates being paired. Dividing by `rotary_dim` ($d=128$) produces the 64 exponents $2j/d$. Raising `base` ($10^6$) to these powers and taking the reciprocal implements
 
 $$
-\theta_j=\frac{1}{B^{2j/d}},\qquad j=0,\ldots,63.
+\theta_j=\frac{1}{\mathrm{base}^{2j/d}},\qquad j=0,\ldots,63.
 $$
 
 Thus `inv_freq` is a vector of shape $(64,)$ containing $(\theta_0,\ldots,\theta_{63})$. Its entry $j$ determines the angular displacement per token advance of the feature pair $(j,j+64)$ within every query or key head.

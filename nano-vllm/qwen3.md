@@ -67,10 +67,10 @@ $$
 X^{(0)}=\begin{pmatrix}e_0^T\\e_1^T\\\vdots\\e_{N-1}^T\end{pmatrix}\in\mathbb R^{N\times1024}.
 $$
 
-Equivalently, if $B\in\mathbb R^{N\times151936}$ is a conceptual one-hot token matrix with $B_{m,w}=1$ when $w=t_m$ and zero otherwise, then
+Equivalently, if $X_{\mathrm{onehot}}\in\mathbb R^{N\times151936}$ is a conceptual one-hot token matrix with $(X_{\mathrm{onehot}})_{m,w}=1$ when $w=t_m$ and zero otherwise, then
 
 $$
-X^{(0)}=BE.
+X^{(0)}=X_{\mathrm{onehot}}E.
 $$
 
 The one-hot matrix is not constructed in the implementation; row selection achieves the same result.

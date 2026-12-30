@@ -882,17 +882,17 @@ When `reset_context()` replaces the current Context object, it discards the cont
 
 ### Replaying the graph with actual sequence data
 
-Retain sequences A and B from the preceding decode example. To illustrate a batch of three sequences using a four-row graph, suppose the scheduler also selects sequence C, which has 129 known tokens (128 cached positions and one newly scheduled token) in physical block 9. This third sequence is only introduced to demonstrate the unused graph row; the states of A and B are unchanged.
+Retain sequences A and B from the preceding decode example. To illustrate a batch of three sequences using a four-row graph, suppose the scheduler also selects sequence D, which has 129 known tokens (128 cached positions and one newly scheduled token) in physical block 9. As in {doc}`scheduler.py <scheduler>`, the name skips C, which counts cached positions. This third sequence is only introduced to demonstrate the unused graph row; the states of A and B are unchanged.
 
 During decode, `prepare_decode()` uses three stored Sequence attributes: `last_token`, `num_tokens` and `block_table`. From these, it constructs the input IDs, positions, context lengths, physical slot mappings and padded block tables. Unlike prefill, decode preparation does not consult `num_cached_tokens` or `num_scheduled_tokens`, although both remain part of the Sequence's state. Since each scheduled sequence contributes exactly one query, the cumulative query and key lengths and their maximum lengths are also omitted from the decode context.
 
 ```python
-# Scheduled Sequence objects: seqs = [A, B, C]
+# Scheduled Sequence objects: seqs = [A, B, D]
 
 # Illustrative values produced by prepare_decode() before tensor conversion.
 input_ids = [seq.last_token for seq in seqs]
 # On rank 0, these correspond to:
-# [A.token_ids[2], B.token_ids[259], C.token_ids[128]]
+# [A.token_ids[2], B.token_ids[259], D.token_ids[128]]
 
 positions = [2, 259, 128]
 context_lens = [3, 260, 129]
@@ -900,7 +900,7 @@ context_lens = [3, 260, 129]
 slot_mapping = [770, 2819, 2432]
 # A: 3 × 256 + 2 = 770
 # B: 11 × 256 + 3 = 2819
-# C: 9 × 256 + 128 = 2432
+# D: 9 × 256 + 128 = 2432
 
 block_tables = [
     [3, -1],
@@ -939,7 +939,7 @@ else:
 
     graph_vars["input_ids"][:bs] = input_ids
     # First three rows: the actual token IDs at
-    # A.token_ids[2], B.token_ids[259], C.token_ids[128].
+    # A.token_ids[2], B.token_ids[259], D.token_ids[128].
 
     graph_vars["positions"][:bs] = positions
     # [2, 259, 128, ...]
@@ -973,7 +973,7 @@ The indexed assignments overwrite the contents of the persistent buffers without
 
 This also explains why the slot-mapping and context-length buffers can be cleared before each replay. Their contents are derived from the current scheduled sequences, not the authoritative sequence state. Clearing these buffers neither deletes token IDs from the Sequence objects nor erases the K/V vectors already stored in the persistent KV cache.
 
-If A, B and C all continue generating and appear in the same order in the next decode pass, the same four-row graph can be replayed again:
+If A, B and D all continue generating and appear in the same order in the next decode pass, the same four-row graph can be replayed again:
 
 ```python
 # First decode pass:

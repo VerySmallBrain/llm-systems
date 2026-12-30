@@ -18,11 +18,11 @@ Source file: [engine/scheduler.py](https://github.com/GeeeekExplorer/nano-vllm/b
 How does the scheduler decide which sequences to include in the next forward pass?
 :::
 
-Suppose A and B are undergoing decode when a new request C arrives with a 128-token prompt. Set `max_num_seqs = 2` for this example.
+Suppose A and B are undergoing decode when a new request D arrives with a 128-token prompt. Set `max_num_seqs = 2` for this example. The name skips C, because $C$ counts a request’s cached positions in these chapters.
 
 ```python
 self.running = deque([A, B])
-self.waiting = deque([C])
+self.waiting = deque([D])
 ```
 
 ### Prefill priority
@@ -35,36 +35,36 @@ The scheduler considers waiting sequences before running sequences. If it succes
 scheduled_seqs = []
 num_batched_tokens = 0
 
-# C is waiting, so consider C before A and B.
+# D is waiting, so consider D before A and B.
 while self.waiting and len(scheduled_seqs) < self.max_num_seqs:
-    seq = self.waiting[0]  # C
+    seq = self.waiting[0]  # D
     remaining = self.max_num_batched_tokens - num_batched_tokens
     # 16,384 - 0 = 16,384 available new positions.
 
     # ... check cache capacity and allocate blocks
 
-    # C has 128 uncached tokens.
+    # D has 128 uncached tokens.
     seq.num_scheduled_tokens = min(num_tokens, remaining)
     # min(128, 16384) = 128
     num_batched_tokens += seq.num_scheduled_tokens
 
-    # C's entire remaining prompt is scheduled: 0 + 128 == 128.
+    # D's entire remaining prompt is scheduled: 0 + 128 == 128.
     if seq.num_cached_tokens + seq.num_scheduled_tokens == seq.num_tokens:
         seq.status = SequenceStatus.RUNNING
-        self.waiting.popleft()    # Remove C from waiting.
-        self.running.append(seq)  # running = [A, B, C]
+        self.waiting.popleft()    # Remove D from waiting.
+        self.running.append(seq)  # running = [A, B, D]
 
-    scheduled_seqs.append(seq)  # [C]
+    scheduled_seqs.append(seq)  # [D]
 
 if scheduled_seqs:
-    return scheduled_seqs, True  # ([C], True)
+    return scheduled_seqs, True  # ([D], True)
 
 # Decode scheduling follows here.
 ```
 
-If C can be admitted, the runner processes its 128 prompt tokens while A and B wait for their next decode pass. C moves into the running queue when all its remaining prompt tokens have been scheduled, even before the forward pass actually executes. The runner then completes C's prefill, and postprocessing retains its first sampled completion token.
+If D can be admitted, the runner processes its 128 prompt tokens while A and B wait for their next decode pass. D moves into the running queue when all its remaining prompt tokens have been scheduled, even before the forward pass actually executes. The runner then completes D's prefill, and postprocessing retains its first sampled completion token.
 
-If C cannot be admitted because of insufficient KV-cache capacity and no other prefill sequence has been selected, the scheduler proceeds to decode instead, provided the running sequences' cache requirements can be met. Nano-vLLM therefore constructs separate prefill and decode batches.
+If D cannot be admitted because of insufficient KV-cache capacity and no other prefill sequence has been selected, the scheduler proceeds to decode instead, provided the running sequences' cache requirements can be met. Nano-vLLM therefore constructs separate prefill and decode batches.
 
 ### Scheduling limits
 
@@ -85,13 +85,13 @@ The waiting queue holds sequences that still need to be scheduled for initial, i
 
 ### Preserving decode priority
 
-After C completes prefill, assume C has not finished generating and no new requests have arrived. The next call to `schedule()` finds an empty waiting queue and a running queue containing A, B and C. With `max_num_seqs = 2`, only A and B are selected for the next decode pass.
+After D completes prefill, assume D has not finished generating and no new requests have arrived. The next call to `schedule()` finds an empty waiting queue and a running queue containing A, B and D. With `max_num_seqs = 2`, only A and B are selected for the next decode pass.
 
 ```python
 # scheduler.py — Scheduler.schedule() (second call, decode excerpt)
 
 # waiting = deque([])
-# running = deque([A, B, C])
+# running = deque([A, B, D])
 
 while self.running and len(scheduled_seqs) < self.max_num_seqs:
     seq = self.running.popleft()
@@ -107,21 +107,21 @@ while self.running and len(scheduled_seqs) < self.max_num_seqs:
     self.block_manager.may_append(seq)
     scheduled_seqs.append(seq)
 
-# running = deque([C])
+# running = deque([D])
 # scheduled_seqs = [A, B]
 
 self.running.extendleft(reversed(scheduled_seqs))
 
 # reversed([A, B]) produces B, then A.
-# Prepend B: [B, C]
-# Prepend A: [A, B, C]
+# Prepend B: [B, D]
+# Prepend A: [A, B, D]
 
 return scheduled_seqs, False
 ```
 
-The reversal is necessary because `extendleft()` inserts each successive element at the beginning of the deque. Without reversing the selected sequences, the resulting queue would be `[B, A, C]`.
+The reversal is necessary because `extendleft()` inserts each successive element at the beginning of the deque. Without reversing the selected sequences, the resulting queue would be `[B, A, D]`.
 
-The original ordering is therefore preserved across decode passes rather than rotated in round-robin fashion. C stays in the running queue, despite not being included in this particular forward pass.
+The original ordering is therefore preserved across decode passes rather than rotated in round-robin fashion. D stays in the running queue, despite not being included in this particular forward pass.
 
 ## Chunked prefill
 

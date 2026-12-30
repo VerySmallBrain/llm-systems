@@ -16,7 +16,7 @@ Source file: [layers/embed_head.py](https://github.com/GeeeekExplorer/nano-vllm/
 
 The vocabulary size is $V=151936$ and the hidden dimension is $H=1024$. In our example, the four tensor-parallel ranks ($P=4$) run on separate GPUs. Each GPU stores the learned embedding vectors of $V/P=37984$ vocabulary entries. Each vector retains all 1024 hidden features.
 
-Throughout the chapter, $N$ denotes the number of tokens processed in the current forward pass and $B$ denotes the number of scheduled sequences. During prefill, the scheduled tokens from each sequence are concatenated into a single input vector of length $N$. During decode, each scheduled sequence contributes one token, so the number of input tokens equals the number of scheduled sequences, $N=B$.
+Throughout the chapter, $N$ denotes the number of tokens processed in the current forward pass and $N_{\mathrm{seq}}$ denotes the number of scheduled sequences. During prefill, the scheduled tokens from each sequence are concatenated into a single input vector of length $N$. During decode, each scheduled sequence contributes one token, so the number of input tokens equals the number of scheduled sequences, $N=N_{\mathrm{seq}}$.
 
 ## Map token identities into hidden representations
 
@@ -106,12 +106,12 @@ $$
 
 During prefill, the $N$ rows of $X$ represent tokens from multiple sequences concatenated in sequence order. Since these sequences can contribute different numbers of tokens, the shape of $X$ alone does not reveal where each sequence ends.
 
-Let $q_i$ denote the number of newly scheduled tokens from sequence $i$, where $i=0,\ldots,B-1$. The cumulative query offsets record the boundaries between sequences:
+Let $q_i$ denote the number of newly scheduled tokens from sequence $i$, where $i=0,\ldots,N_{\mathrm{seq}}-1$. The cumulative query offsets record the boundaries between sequences:
 
 $$
 c_0=0,\qquad
 c_{i+1}=c_i+q_i,\qquad
-c_B=N.
+c_{N_{\mathrm{seq}}}=N.
 $$
 
 Sequence $i$ occupies rows $c_i,\ldots,c_{i+1}-1$ of $X$. To predict the next token after a completed prompt, the LM head needs only the contextualised hidden vector corresponding to its final token. The other hidden vectors do not require vocabulary projection.
@@ -153,7 +153,7 @@ The conceptual dense projection is
 
 $$
 L=X_*W_{\mathrm{LM}}^{T}
-\in\mathbb R^{B\times V}.
+\in\mathbb R^{N_{\mathrm{seq}}\times V}.
 $$
 
 With weight tying, the same learned matrix serves two different purposes: the input embedding retrieves vectors corresponding to token IDs, while the LM head uses those vectors to compute vocabulary logits.
@@ -168,11 +168,11 @@ $$
 W_{\mathrm{LM},r}\in\mathbb R^{37984\times1024}.
 $$
 
-Each of the four GPUs holds the complete matrix $X_*\in\mathbb R^{B\times1024}$, containing one contextualised hidden vector per sequence. Each GPU uses its local weights to compute 37984 vocabulary logits for every sequence.
+Each of the four GPUs holds the complete matrix $X_*\in\mathbb R^{N_{\mathrm{seq}}\times1024}$, containing one contextualised hidden vector per sequence. Each GPU uses its local weights to compute 37984 vocabulary logits for every sequence.
 
 $$
 L_r=X_*W_{\mathrm{LM},r}^{T}
-\in\mathbb R^{B\times37984}.
+\in\mathbb R^{N_{\mathrm{seq}}\times37984}.
 $$
 
 During embedding lookup, one GPU contributes a learned vector for each token and the other three contribute zero vectors. The all-reduce sums these contributions and makes the complete embedding available on every GPU.
@@ -181,9 +181,10 @@ In the LM head, each GPU produces logits for a different interval of the vocabul
 
 $$
 \boxed{
-L=\operatorname{concat}_{\mathrm{vocab}}
-(L_0,L_1,L_2,L_3)
-\in\mathbb R^{B\times151936}
+\begin{gathered}
+L=\operatorname{concat}_{\mathrm{vocab}}(L_0,L_1,L_2,L_3)\\
+\in\mathbb R^{N_{\mathrm{seq}}\times151936}
+\end{gathered}
 }
 $$
 
@@ -585,7 +586,7 @@ During chunked prefill, the selected row corresponds to the last token of the cu
 
 During decode, `prepare_decode()` supplies only the last token ID of each scheduled sequence to the model's forward pass. Consequently, every row of the hidden-state matrix received by `ParallelLMHead.forward()` already corresponds to the last token of its respective sequence.
 
-The selection operation `x[last_indices]` is therefore unnecessary, and all $B$ contextualised hidden vectors are projected directly into vocabulary space.
+The selection operation `x[last_indices]` is therefore unnecessary, and all $N_{\mathrm{seq}}$ contextualised hidden vectors are projected directly into vocabulary space.
 
 #### 2.2 Project the selected hidden states into vocabulary shards
 
