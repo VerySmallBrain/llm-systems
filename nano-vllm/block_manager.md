@@ -75,9 +75,7 @@ def last_block_num_tokens(self):
     return self.num_tokens - (self.num_blocks - 1) * self.block_size
 ```
 
-The scheduler first calls `can_allocate()` to count reusable prefix blocks. For each match, `allocate()` recomputes the prefix hash and looks up the physical block ID in `hash_to_block_id`. If the ID is 9 and the free queue is `[7, 9, 11, 3, …]`, `free_block_ids.remove(9)` leaves 7 at the front. `allocate()` adds 9 to the request’s block table with its cached keys and values intact.
-
-Request P has just one logical block covering positions 0 through 255. Nano-vLLM always processes the final prompt block, so `can_allocate()` returns `0` here. With `num_cached_blocks = 0`, `allocate()` calls `_allocate_block()` once.
+The scheduler first calls `can_allocate()` to count reusable prefix blocks. Request P has just one logical block covering positions 0 through 255. Nano-vLLM always processes the final prompt block, so `can_allocate()` returns `0` here. With `num_cached_blocks = 0`, `allocate()` calls `_allocate_block()` once.
 
 ```python
 # block_manager.py — BlockManager.allocate()
@@ -246,6 +244,17 @@ def _deallocate_block(self, block_id: int):
 
 Request P’s block table is empty again. Releasing block 7 leaves its hash, token IDs and cached vectors available for a later prefix match until the block is reassigned. Block 9 contains only one processed position, so it never received a prefix hash. A later request beginning with all 257 processed IDs can reuse the first 256 from block 7 and must compute the last position again.
 
+**Why release the blocks in reverse order?** A released block joins the back of the free queue, and `_allocate_block()` takes from the front. The block released first is therefore overwritten first. A prefix search starts at logical block 0 and stops at the first block that is missing, as [Prefix matching](#prefix-matching) explains, so the first block is the one worth keeping longest.
+
+Suppose a finished prompt filled blocks 0, 1 and 2 in that order, and block 3 was already free. Another request then takes two blocks.
+
+| Release order | Free queue | Overwritten | Prefix blocks that still match |
+|---|---|---|---|
+| Reverse | `[3, 2, 1, 0]` | 3 and 2 | 0 and 1 |
+| Forward | `[3, 0, 1, 2]` | 3 and 0 | none |
+
+With forward order, blocks 1 and 2 would still hold the right keys and values, but the search would stop at the missing block 0.
+
 ## Prefix matching
 
 :::{admonition} Question
@@ -379,7 +388,7 @@ To predict the first completion token, the LM head needs **the final hidden stat
 
 **Case 1 — The prompt contains 258 tokens**
 
-Tokens 257 and 258 are part of the prompt. The scheduler reuses block 7 and sends just those two tokens through the model to predict token 259.
+Positions 256 and 257 are part of the prompt. The scheduler reuses block 7 and sends just those two tokens through the model to predict the token at position 258.
 
 ```python
 # model_runner.py — ModelRunner.prepare_prefill()
@@ -388,7 +397,7 @@ start = seq.num_cached_tokens              # 256
 seqlen_q = seq.num_scheduled_tokens         # 2
 end = start + seqlen_q                     # 258
 seqlen_k = end                             # 258
-# seq[256:258] supplies tokens 257 and 258 at zero-based positions 256 and 257.
+# seq[256:258] supplies the tokens at positions 256 and 257.
 input_ids.extend(seq[start:end])
 positions.extend(range(start, end))
 # For this one request the cumulative query lengths become [0, 2].
@@ -396,28 +405,28 @@ cu_seqlens_q.append(cu_seqlens_q[-1] + seqlen_q)
 cu_seqlens_k.append(cu_seqlens_k[-1] + seqlen_k)
 ```
 
-Each layer computes $Q$, $K$ and $V$ for the two new positions. The query for token 257 attends to the first 257 positions. The query for token 258 attends to all 258.
+Each layer computes $Q$, $K$ and $V$ for the two new positions. The query at position 256 attends to the first 257 positions. The query at position 257 attends to all 258.
 
 $$
 \mathrm{seqlen}_q=2,\qquad \mathrm{seqlen}_k=258.
 $$
 
-The model returns two rows after the final normalisation. Row 0 belongs to token 257 and row 1 to token 258. The LM head selects row 1 because token 258 ends the prompt.
+The model returns two rows after the final normalisation. Row 0 belongs to position 256 and row 1 to position 257. The LM head selects row 1 because position 257 ends the prompt.
 
 ```python
 # embed_head.py — ParallelLMHead.forward()
 context = get_context()
 if context.is_prefill:
-    # [0, 2] gives [2 - 1] = [1]. Row 1 belongs to token 258.
+    # [0, 2] gives [2 - 1] = [1]. Row 1 belongs to position 257.
     last_indices = context.cu_seqlens_q[1:] - 1
     x = x[last_indices].contiguous()
-# Each GPU computes its share of the vocabulary logits for token 259.
+# Each GPU computes its share of the vocabulary logits for position 258.
 logits = F.linear(x, self.weight)
 ```
 
-**Case 2 — The prompt ends at token 256**
+**Case 2 — The prompt ends at position 255**
 
-Shorten the same prompt by two tokens. **Token 257 is now the token we want to predict.** The LM head therefore needs the hidden state of token 256.
+Shorten the same prompt by two tokens. **Position 256 is now the one we want to predict.** The LM head therefore needs the hidden state at position 255.
 
 What would happen if the scheduler counted all 256 positions as cached? It would schedule zero tokens. In `prepare_prefill()`, both `start` and `end` would equal 256, so `seq[256:256]` would add nothing to `input_ids`.
 
@@ -425,7 +434,7 @@ $$
 \mathrm{seqlen}_q=0,\qquad \mathrm{seqlen}_k=256.
 $$
 
-The cached keys and values give a query 256 positions to attend to. The cache does not store token 256’s final hidden state. With no tokens to process, the model produces no queries and the LM head has no row to select.
+The cached keys and values give a query 256 positions to attend to. The cache does not store the final hidden state at position 255. With no tokens to process, the model produces no queries and the LM head has no row to select.
 
 Nano-vLLM ensures the last prompt token goes through the model by excluding the final logical block from the prefix search.
 
@@ -444,15 +453,15 @@ for i in range(seq.num_blocks - 1):
 
 For the 258-token prompt, the final block holds just two tokens. For the 256-token prompt, the final block is the entire prompt. In that case, `num_cached_blocks` stays at zero, the runner processes all 256 positions and the LM head selects row 255.
 
-**Could we process just token 256?**
+**Could we process just position 255?**
 
-Yes. An implementation that reuses all 256 cached positions could feed token 256 back through the model at its original position, 255. The token would still pass through **all 28 transformer layers**. Each layer would recompute one query vector per query head for token 256 and use its own cached keys and values for all 256 positions, including token 256 itself.
+Yes. An implementation that reuses all 256 cached positions could feed the last token back through the model at its original position, 255. The token would still pass through **all 28 transformer layers**. Each layer would recompute one query vector per query head for position 255 and use its own cached keys and values for all 256 positions, including position 255 itself.
 
 $$
 \mathrm{seqlen}_q=1,\qquad \mathrm{seqlen}_k=256.
 $$
 
-Layer 1 recomputes its queries from token 256’s normalised embedding. Attention, the output projection, the residual connections and the MLP produce a new hidden state for that token. Layer 2 uses this hidden state to recompute its query vectors for token 256 and reads its cached keys and values. This continues through layer 28.
+Layer 1 recomputes its queries from the last token’s normalised embedding. Attention, the output projection, the residual connections and the MLP produce a new hidden state for that token. Layer 2 uses this hidden state to recompute its query vectors for position 255 and reads its cached keys and values. This continues through layer 28.
 
 With an empty cache, layer 2 needs layer 1’s outputs for the first 255 tokens to build their keys and values. That dependency continues up to the final layer. Only there could we skip the first 255 queries if we needed just the next-token logits.
 
@@ -562,6 +571,8 @@ seq.num_cached_tokens = num_cached_blocks * self.block_size
 **Case 3 — The matched block is free.** Request P has already released block 7, but its cached keys and values remain intact. Request B reclaims block 7, removing it by ID from the free queue and increasing its reference count from 0 to 1.
 
 **Common path.** Both cases leave B with `block_table = [7]` and `free_block_ids = [11]`. Block 11 is then allocated to accommodate the three new tokens.
+
+**A free match can be anywhere in the queue.** For each match, `allocate()` recomputes the prefix hash and looks up the physical block ID in `hash_to_block_id`. If the ID is 9 and the free queue is `[7, 9, 11, 3, …]`, `free_block_ids.remove(9)` leaves 7 at the front. `allocate()` adds 9 to the request’s block table with its cached keys and values intact.
 
 Prefix-cache matching begins at logical block 0 and stops at the first cache miss. The reusable blocks therefore form a contiguous prefix, not an arbitrary collection of matching blocks. `num_cached_blocks` is both the number of reusable prefix blocks and the logical index of the first uncached block. This is why the second loop begins at `num_cached_blocks` and allocates blocks for the remaining suffix.
 
