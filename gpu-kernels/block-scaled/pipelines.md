@@ -96,7 +96,7 @@ while load_tile.is_valid_tile:
         issue_TMA_loads(load_tile, k_step)  # A, B, SFA, SFB
     load_tile = load_scheduler.next()
 
-# Warp 4 in the leader CTA
+# Warp 4 in each CTA (the leader issues the work)
 while mma_tile.is_valid_tile:
     produce_ACC(mma_tile)
     mma_tile = mma_scheduler.next()
@@ -116,7 +116,7 @@ The three cursors can be on different tiles. For example, warp 5 can issue loads
 
 We can now put back the pipeline states, barriers and TMEM operations. The excerpts follow the three branches of [the CUTLASS kernel](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_blockscaled_gemm_persistent.py#L985-L1532). Comments stand in for the tensor operations traced in {doc}`Tensor trace <tensor_trace>`.
 
-Before the branches split, each CTA initialises its AB and ACC barriers and calls `pipeline_init_arrive()`. The CTAs prepare their tensor views, then call `pipeline_init_wait()` before using the pipelines.
+Before the branches split, each CTA initialises its AB and ACC barriers and calls `pipeline_init_arrive()`. The CTAs prepare their tensor views, then call `pipeline_init_wait()` before using the pipelines. It waits until every CTA in the cluster has arrived.
 
 #### TMA load warp
 
@@ -166,7 +166,7 @@ ab_pipeline.producer_tail(ab_producer_state)
 
 The TMA load warp works on one pipeline only: it fills AB. At the start of a tile it sets its K count back to 0, while the stage index carries on from the tile before. It then looks at the first stage with `producer_try_acquire()`, which checks whether the stage is empty without waiting for it. The answer is passed to `producer_acquire()`. If the stage was empty, the warp goes straight on. If not, this is the line where it stops until the MMA warp has released that stage.
 
-Each K step issues four loads, one each for A, B, SFA and SFB. In the two-CTA case the leader arms the full barrier for the pair. Each CTA has 28,672 bytes of input storage per stage, so the transaction count for the pair is 2 × 28,672 = 57,344 bytes. The transfers update the barrier as data arrives. The producer can advance its own cursor as soon as it has issued the loads. The consumer still has to wait for the data.
+Each K step issues four loads, one each for A, B, SFA and SFB. In the two-CTA case the leader's `producer_acquire()` arms the full barrier for the pair. Each CTA has 28,672 bytes of input storage per stage, so the transaction count for the pair is 2 × 28,672 = 57,344 bytes. The transfers update the barrier as data arrives. The stage becomes full when the last byte arrives, so the warp never has to commit it. The producer can advance its own cursor as soon as it has issued the loads. The consumer still has to wait for the data. Several stages can then be in different conditions at once: one being consumed, another already loaded, another still receiving data.
 
 At the start of tile 1, `count` is back at 0 and `index` is 4. After stages 4, 5 and 6, the index wraps to 0 and the phase flips. This distinguishes the new use of stage 0 from the previous one. When the tiles run out, `producer_tail()` waits for the last used input stage to be released.
 
@@ -236,7 +236,7 @@ The MMA warp first checks the AB stage with `consumer_try_wait()`. That check re
 
 For each K step the leader copies SFA and SFB into the same 32 TMEM columns and issues four multiplies of width 64. The scale factors have no separate pipeline. The same warp issues `tcgen05.cp` and then `tcgen05.mma` for the same CTA group and matching scale addresses. The [PTX ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/) describes the ordering of these accesses under *Pipelined tcgen05 Instructions*. That is why there is no separate barrier between the copy and the multiplies. The first multiply of the tile overwrites the accumulator because `ACCUMULATE` starts as `False`. The other 15 add to it.
 
-Both CTAs advance their local pipeline states. Only the leader issues the AB release after each K step and the ACC commit after the whole reduction. These calls arrange for the Tensor Core to signal the respective barriers when the preceding work completes. The warp can move on before the signals arrive.
+Both CTAs advance their local pipeline states, which keeps the two in step. Only the leader issues the AB release after each K step and the ACC commit after the whole reduction. These calls arrange for the Tensor Core to signal the respective barriers when the preceding work completes. The warp can move on before the signals arrive.
 
 Tile 0 fills accumulator 0 from AB stages 0 to 3. Tile 1 fills accumulator 1 from stages 4, 5, 6 and 0. Tile 2 needs accumulator 0 again, so the warp waits until the epilogue has released it. While it waits, no AB stage is released, and the TMA load warp soon runs out of empty stages as well.
 
@@ -314,7 +314,7 @@ The four epilogue warps wait on the same ACC stage. In the ordinary two-stage ca
 
 For each piece, every warp reads its own part of the accumulator into registers, converts it and writes it to the same output stage. The fence makes those writes visible to TMA, and the first barrier makes sure all four warps have finished writing. Warp 0 then issues the store alone. `producer_commit()` records that store, and `producer_acquire()` waits until the next output stage is empty. The other three warps have no part in that wait, so the second barrier holds them until warp 0 comes back. One slow store is enough to stop the whole group.
 
-The four pieces of tile 0 use C stages 0, 1, 2 and 0. After issuing the third store, warp 0 checks that TMA has finished reading stage 0 before the group writes the fourth piece there. After issuing the fourth store and acquiring the next stage, the group can release accumulator 0. The leader can reuse it for tile 2 once both CTAs have released their halves. Tile 1 starts at C stage 1.
+`c_buffer` keeps counting from tile to tile. The four pieces of tile 0 use C stages 0, 1, 2 and 0. After issuing the third store, warp 0 waits until TMA has finished reading stage 0 before the group writes the fourth piece there. After issuing the fourth store and acquiring the next stage, the group can release accumulator 0. The leader can reuse it for tile 2 once both CTAs have released their halves. Tile 1 starts at C stage 1.
 
 For a 256-wide tile, the release moves inside the loop. The fence waits for the reads from the overlapping region to complete. Later subtiles can still use the rest of the old accumulator.
 
