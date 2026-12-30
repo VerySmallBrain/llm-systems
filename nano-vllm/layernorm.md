@@ -134,6 +134,8 @@ It returns the pair $(y,s)$: the normalised output and the unnormalised sum. Bot
 
 `x.float().add_(residual.float())` forms the sum in FP32. `residual = x.to(orig_dtype)` preserves the sum in the original precision for reduced-precision inputs. The subsequent `pow`, `mean`, `rsqrt` and `mul_` operations normalise the FP32 sum, before the output is converted back and scaled by `self.weight`. `return x, residual` returns both representations. Both computational paths use `@torch.compile`, permitting compiler optimisation and potential fusion.
 
+With FP32 inputs, `x.float()` and `x.to(orig_dtype)` return the same tensor rather than a copy. The in-place `mul_` would then overwrite the residual. Qwen3 is loaded in bfloat16, so this does not happen in normal use.
+
 ### Dispatch — `forward`
 
 `if residual is None` selects `self.rms_forward(x)`; otherwise `self.add_rms_forward(x, residual)` is called. The return type accordingly changes from a single tensor to a pair.
