@@ -187,49 +187,48 @@ So `consumer_release()` has slightly different practical meanings in the two sit
 
 ## The full nesting structure, warp by warp
 
-Each warp role is its own branch of the kernel, and all three run at the same time. This is the whole structure:
+Each persistent CTA, or pair of CTAs working together, runs three branches at the same time, one per warp role. In outline:
 
-```text
-Persistent CTA / cooperating 2CTA pair
+```py
+# TMA load warp: fills AB
+while tile:
+    for k_step in tile:
+        AB.producer_acquire()
+        tma_load(A, B, SFA, SFB)
+        AB.advance()
+    tile = scheduler.next()
 
-├── TMA-load warp branch
-│   └── persistent scheduler loop: work tile Wn
-│       └── AB producer loop over K
-│           ├── acquire reusable AB stage
-│           ├── TMA A/B/SFA/SFB → SMEM
-│           └── advance AB producer state
-│       └── scheduler advances to Wn+1
-│
-├── MMA warp branch
-│   └── persistent scheduler loop: work tile Wn
-│       ├── acquire ACC stage
-│       │
-│       └── AB consumer loop over all K
-│           ├── wait for full AB stage
-│           ├── tcgen05.cp SFA/SFB → TMEM
-│           ├── tcgen05.mma → selected ACC stage
-│           ├── release AB stage
-│           └── advance AB consumer state
-│
-│       ├── commit completed ACC stage
-│       └── scheduler advances to Wn+1
-│
-└── Epilogue warp branch
-    └── persistent scheduler loop: work tile Wn
-        ├── wait for completed ACC stage
-        │
-        └── C-store producer loop over epi_tile subtiles
-            ├── tcgen05.ld ACC → RMEM
-            ├── convert / epilogue op
-            ├── RMEM → sC[c_buffer]
-            ├── TMA sC → GMEM
-            └── advance/recycle C-store stage
-        │
-        ├── release ACC stage
-        └── scheduler advances to Wn+1
+# MMA warp: empties AB, fills ACC
+while tile:
+    ACC.producer_acquire()
+    for k_step in tile:
+        AB.consumer_wait()
+        tcgen05.cp(SFA, SFB)
+        tcgen05.mma(A, B, ACC)
+        AB.consumer_release()
+        AB.advance()
+    ACC.producer_commit()
+    ACC.advance()
+    tile = scheduler.next()
+
+# Epilogue warps: empty ACC, fill C
+while tile:
+    ACC.consumer_wait()
+    for piece in tile:
+        regs = tcgen05.ld(ACC)
+        regs = convert(regs)
+        sC[c_buffer] = regs
+        tma_store(sC[c_buffer])
+        C.producer_commit()
+        C.producer_acquire()
+    ACC.consumer_release()
+    ACC.advance()
+    tile = scheduler.next()
 ```
 
-Below is the kernel's own code for each branch, cut down to the lines that touch a pipeline, a barrier or tensor memory. Comments stand in for the rest.
+`AB`, `ACC` and `C` are the three pipelines. Two of the warps have one pipeline inside another: they hold a stage of the outer one for as long as the inner loop runs.
+
+The rest of this section opens up each branch in turn. It shows the kernel's own code, cut down to the lines that touch a pipeline, a barrier or tensor memory. Comments stand in for the rest.
 
 Before the branches split, every CTA in the cluster sets up its AB and ACC barriers with `pipeline_init_arrive()`, then waits in `pipeline_init_wait()` until the others have done the same.
 
