@@ -445,3 +445,50 @@ There is only one accumulator stage in this case, so its index is always 0. The 
 CUTLASS could conservatively wait until the entire old accumulator had been drained and still avoid overwriting live data, but then the MMA producer would remain blocked for the whole epilogue and the intended overlapping/double-buffer behaviour would largely be lost.
 
 So `consumer_release()` has slightly different practical meanings in the two situations. For a normal disjoint ACC stage, the earliest safe meaning is essentially “all TMEM reads from this ACC stage are complete.” For the overlapping one-stage design, it means “all TMEM reads from the part that the next accumulator can overwrite are complete; the remaining non-overlapping part is still safe for the epilogue to consume.”
+
+### A worked example: the 256-wide tile
+
+Take a 256 × 256 tile. Each CTA holds a 128 × 256 half of it, so one accumulator takes 256 columns, and the epilogue reads it in 8 pieces of 32 columns.
+
+**Where the columns go.** At this width SFA takes 16 columns and SFB takes 32, which makes 48. That leaves 512 − 48 = 464 columns for the accumulators, and two separate ones would need 512. So the second position starts 48 columns before the first one ends, at 256 − 48 = 208:
+
+| Columns | Holds |
+|---|---|
+| 0–255 | accumulator position 0 |
+| 208–463 | accumulator position 1 |
+| **208–255** | **both: the 48 shared columns** |
+| 464–479 | SFA |
+| 480–511 | SFB |
+
+**Which pieces are read first.** Tile 0 goes into position 0, tile 1 into position 1, tile 2 into position 0 again. The epilogue reads each position starting from its shared end:
+
+| | Position 0 | Position 1 |
+|---|---|---|
+| Order of `real_subtile_idx` | 7, 6, 5, 4, 3, 2, 1, 0 | 0, 1, 2, 3, 4, 5, 6, 7 |
+| Columns of the first piece | 224–255 | 208–239 |
+| Columns of the second piece | 192–223 | 240–271 |
+| The two together | 192–255 | 208–271 |
+
+The shared region is 48 columns wide and a piece is 32, so one piece is not enough. After the second, all of 208–255 has been read, whichever position it was. That is what the kernel works out for the release:
+
+```py
+self.iter_acc_early_release_in_epilogue = (
+    self.num_sf_tmem_cols // self.epi_tile_n
+)
+# 48 // 32 = 1: the second piece, counting from 0
+```
+
+**Following tile 0.** The epilogue loads piece 7, then issues the load of piece 6. The fence waits until that load has completed, and only then is the accumulator released. Piece 6 has not been converted yet, and six more pieces have not been read at all. Once all the epilogue warps of the pair have released it, the leader can start tile 1 in columns 208–463. The six pieces left are in columns 0–191, which tile 1 never touches.
+
+Those six are also safe from tile 2, the next tile to write to position 0. Tile 2 has to wait until the epilogue releases tile 1, and the epilogue only gets to tile 1 after it has finished with tile 0.
+
+**Two counters.** The piece and the output stage are counted separately. This tile has 4 output stages, and for tile 0 they line up like this:
+
+| `subtile_idx` | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| `real_subtile_idx` | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+| C stage | 0 | 1 | 2 | 3 | 0 | 1 | 2 | 3 |
+
+So piece 7 is the first to go out, through C stage 0. `real_subtile_idx` decides which columns are read and where the piece lands in C. `subtile_idx` decides which output stage it passes through. Tile 1 uses the C stages in the same order, with its pieces in ascending order.
+
+**What this does to backpressure.** A slow store after the release no longer holds up tile 1's multiply, because the accumulator has already been given back. It can still hold up tile 2: the epilogue has to finish tile 0 before it can read and release tile 1. So the MMA warp gets nearly the freedom of two separate accumulators. The difference is that tile 1 cannot start until the first two pieces of tile 0 have been read.
