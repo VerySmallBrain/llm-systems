@@ -13,7 +13,7 @@
 | ACC pipeline — staged accumulators in TMEM | MMA warp, per output tile: `acc_pipeline.producer_acquire(acc_producer_state)` → execute `tcgen05.mma` over all `bK` slices into that ACC stage → `acc_pipeline.producer_commit(acc_producer_state)` → advance | Epilogue: `acc_pipeline.consumer_wait(acc_consumer_state)` → `tcgen05.ld` reads epilogue subtiles from that TMEM accumulator → `acc_pipeline.consumer_release(acc_consumer_state)` → advance |
 | C-store pipeline — staged output subtiles in SMEM | Epilogue: R2S fills stage → issue TMA SMEM→GMEM store → `producer_commit()` → `producer_acquire()`, which waits until the next stage is free | No software consumer warp. The asynchronous TMA store engine drains the stage; PipelineTmaStore tracks when that stage is safe for the software producer to reuse. |
 
-## Sensible misconceptions
+## Misconceptions and analogies
 
 A common source of confusion is thinking of the ACC pipeline as operating over all output tiles produced by all CTAs in the kernel. Each CTA has its own local accumulator pipeline state and its own TMEM accumulator stages, or participates in the corresponding shared 2CTA UMMA arrangement. The two-stage ACC pipeline therefore allows MMA production of the next output tile to overlap with epilogue consumption of the previous one while reusing a bounded amount of TMEM.
 
@@ -342,6 +342,20 @@ Here tiles 0, 1, 2 and 3 count successive tiles in one pair's assigned sequence.
 
 Read across a row and you follow one tile from the TMA load warp, through the MMA warp, to the epilogue. Read down a column and you see one pipeline going round its own stages. Every bold number is a place where whatever empties that pipeline can hold up the warp that fills it.
 
+## C-store pipeline doesn’t need two cursors
+
+The C-store pipeline is best understood as a **single software producer walking a staged SMEM ring, while the asynchronous TMA engine drains previously produced stages**. There is no second software consumer cursor because no consumer warp independently walks the C-stage ring.
+
+For each epilogue subtile, the epilogue warps select the physical C stage explicitly with `c_buffer = (num_prev_subtiles + subtile_idx) % self.num_c_stage` and populate that stage through `RMEM → sC[c_buffer]`. After the required synchronization, `epilog_warp_id[0]` launches the asynchronous store `TMA: sC[c_buffer] → GMEM`. The store pipeline is then advanced with `c_pipeline.producer_commit()` and `c_pipeline.producer_acquire()` before that physical stage can eventually be reused.
+
+From the software control-flow perspective, there is therefore only one **visible software cursor** over the C-stage ring: the epilogue's `c_buffer` selection, which progresses, with the three stages of the running example, as `C0 → C1 → C2 → C0 → ...`.
+
+That does **not**, however, mean that one cursor performs both the write and the read. Once `C0` has been handed to TMA, the TMA engine may continue asynchronously reading `C0` while the epilogue warps have already advanced to `C1` and are filling it. The epilogue cursor determines which stage is being **produced into and eventually reused**; the corresponding consumption of that stage is performed asynchronously by the TMA hardware after the store has been launched.
+
+`PipelineTmaStore` provides the reuse-safety mechanism: it prevents the software producer from wrapping around and overwriting a stage while a previous asynchronous TMA store may still be consuming that stage.
+
+This makes the C-store pipeline structurally different from the AB mainloop pipeline. In the AB pipeline, two distinct software roles visibly advance through the stage ring: the TMA producer warp produces stages, while the MMA consumer warp independently consumes stages. Their producer and consumer cursors therefore exist explicitly in software.
+
 ## Backpressure
 
 Backpressure can be traced from the downstream C-store pipeline back through the ACC and AB pipelines. The coupling occurs because the two intermediate warp roles each participate in two adjacent pipelines:
@@ -352,7 +366,7 @@ Backpressure can be traced from the downstream C-store pipeline back through the
 
 If the next required C-store stage is not yet reusable, the epilogue can block at `c_pipeline.producer_acquire()` while it is **still inside the current ACC consumer epoch**. For example, an earlier asynchronous TMA store may still be reading the physical `sC` buffer that the epilogue now wants to reuse. Until that C-store stage becomes available, the epilogue cannot complete the remaining producer work for the current accumulator tile and therefore cannot reach `acc_pipeline.consumer_release(acc_consumer_state)`.
 
-If the epilogue retains ACC stages for long enough, the finite ACC ring eventually has no free producer stage. The MMA warp then blocks at `acc_pipeline.producer_acquire(acc_producer_state)`. Because the ACC stage must be acquired **before** the MMA warp begins the enclosed AB-consumer work for that output tile, the MMA warp cannot proceed to consume those AB stages and therefore cannot release them with `ab_pipeline.consumer_release(...)`.
+If the epilogue retains ACC stages for long enough, the finite ACC ring eventually has no free producer stage. The leader's MMA warp then blocks at `acc_pipeline.producer_acquire(acc_producer_state)`. Because the ACC stage must be acquired **before** the MMA warp begins the enclosed AB-consumer work for that output tile, the MMA warp cannot proceed to consume those AB stages and therefore cannot release them with `ab_pipeline.consumer_release(...)`.
 
 The TMA load warp is not directly synchronized against ACC availability. It is only the **producer of the AB pipeline**, so it may continue running ahead and loading A/B/SFA/SFB data while free AB stages remain. However, once the blocked MMA warp stops consuming and releasing AB stages, the finite AB ring progressively fills. Eventually the TMA warp reaches an AB stage that is still owned by the consumer and blocks at `ab_pipeline.producer_acquire(ab_producer_state)`.
 
@@ -390,6 +404,10 @@ num_tma_producer = self.num_mcast_ctas_a + self.num_mcast_ctas_b - 1
 
 The `- 1` is there because its own release would be counted twice. NVIDIA's suggested cluster is a single pair, so the count is 1. In a 2 × 2 cluster, two pairs share A and the count is 2: each pair also waits for the other. In a 4 × 2 cluster, A and B are each shared by two pairs and the count is 3. Despite its name, `num_tma_producer` sets the size of the AB pipeline's consumer group: it counts the releases a stage needs before it can be reused.
 
+:::{note}
+Not confirmed: the kernel file alone doesn't show how SFB's two halves are split, along K for a 128-wide tile and along N for a 256-wide one. That split is set by `cluster_shape_to_tma_atom_SFB` in CUTLASS's `sm100_utils`, which is not part of this file.
+:::
+
 **Multiplying.** In a pair, each CTA's epilogue empties its own half of the output tile. Only the leader issues the multiply, and it needs both halves free:
 
 ```py
@@ -404,21 +422,7 @@ Put together, one slow store in one CTA can stop loading in every CTA that share
 
 slow store → that CTA's epilogue waits → the pair's next multiply waits → its input stages stay full → loading stops for every CTA sharing A or B
 
-The multiply waits only once the accumulator position it needs is still taken. The other, independent position may still be usable.
-
-## C-store pipeline doesn’t need two cursors
-
-The C-store pipeline is best understood as a **single software producer walking a staged SMEM ring, while the asynchronous TMA engine drains previously produced stages**. There is no second software consumer cursor because no consumer warp independently walks the C-stage ring.
-
-For each epilogue subtile, the epilogue warps select the physical C stage explicitly with `c_buffer = (num_prev_subtiles + subtile_idx) % self.num_c_stage` and populate that stage through `RMEM → sC[c_buffer]`. After the required synchronization, `epilog_warp_id[0]` launches the asynchronous store `TMA: sC[c_buffer] → GMEM`. The store pipeline is then advanced with `c_pipeline.producer_commit()` and `c_pipeline.producer_acquire()` before that physical stage can eventually be reused.
-
-From the software control-flow perspective, there is therefore only one **visible software cursor** over the C-stage ring: the epilogue's `c_buffer` selection, which progresses, with the three stages of the running example, as `C0 → C1 → C2 → C0 → ...`.
-
-That does **not**, however, mean that one cursor performs both the write and the read. Once `C0` has been handed to TMA, the TMA engine may continue asynchronously reading `C0` while the epilogue warps have already advanced to `C1` and are filling it. The epilogue cursor determines which stage is being **produced into and eventually reused**; the corresponding consumption of that stage is performed asynchronously by the TMA hardware after the store has been launched.
-
-`PipelineTmaStore` provides the reuse-safety mechanism: it prevents the software producer from wrapping around and overwriting a stage while a previous asynchronous TMA store may still be consuming that stage.
-
-This makes the C-store pipeline structurally different from the AB mainloop pipeline. In the AB pipeline, two distinct software roles visibly advance through the stage ring: the TMA producer warp produces stages, while the MMA consumer warp independently consumes stages. Their producer and consumer cursors therefore exist explicitly in software.
+The multiply waits only when the accumulator position it needs is still taken. The other, independent position may still be usable.
 
 ## Releasing the accumulator early
 
@@ -432,11 +436,9 @@ An ACC stage is theoretically reusable as soon as the **last `tcgen05.ld` that c
 
 Once that final `tcgen05.ld` has completed, the accumulator values needed by the epilogue are already in RMEM. The ACC stage therefore no longer needs to remain occupied while that final subtile continues through conversion, RMEM→C-SMEM copying, epilogue synchronization, TMA-store launch, and the subsequent asynchronous C store to GMEM. The corresponding C TMA store certainly does not need to complete before the ACC stage can be reused.
 
-This also explains precisely how much an early release would save in the ordinary non-overlapping path. It cannot release ACC while earlier epilogue subtiles are still waiting to perform their `tcgen05.ld`, because those subtiles still need the ACC storage.
+In the ordinary non-overlapping path, ACC cannot be released while earlier epilogue subtiles are still waiting to perform their `tcgen05.ld`, because those subtiles still need the ACC storage. So the potential overlap is only that tail of the final subtile. It does **not** eliminate an entire epilogue traversal or several earlier subtiles. The normal code instead finishes that last subtile, including its TMA launch and C-pipeline bookkeeping, exits the subtile loop, and only then calls `acc_pipeline.consumer_release(...)`. The TMA itself may still be in flight afterward.
 
-Therefore, the potential overlap is only the tail following the final required TMEM load: roughly final `tcgen05.ld` completion → final-subtile C processing / C-SMEM work / TMA launch. It does **not** eliminate an entire epilogue traversal or several earlier subtiles. The normal code instead finishes that last subtile, including its TMA launch and C-pipeline bookkeeping, exits the subtile loop, and only then calls `acc_pipeline.consumer_release(...)`. The TMA itself may still be in flight afterward.
-
-The fact that the normal configuration has two independent ACC stages is therefore not the reason that only the final-subtile tail can be saved; that follows from the `tcgen05.ld` dependency itself. Having two ACC stages simply makes that small additional overlap less valuable, because the MMA producer can already work on the other ACC stage while the epilogue is draining the first one.
+The two independent ACC stages are therefore not the reason that only the final-subtile tail can be saved; that follows from the `tcgen05.ld` dependency itself. Two stages simply make that small extra overlap less valuable, because the MMA producer can already work on the other ACC stage while the epilogue drains the first one.
 
 :::{admonition} Question
 :class: question
@@ -444,17 +446,15 @@ The fact that the normal configuration has two independent ACC stages is therefo
 Why does this CUTLASS kernel actually use an early ACC release when `num_acc_stage` == 1, and how is that different from the theoretical optimization in the normal two-stage case?
 :::
 
-The `num_acc_stage` == 1 case has a specific TMEM design reason for early release. In this kernel, `num_acc_stage` becomes one for the `cta_tile_n` == 256 configuration, and CUTLASS then sets `overlapping_accum` = True. Rather than simply using one accumulator position and serializing MMA behind the entire epilogue, it constructs **two effective accumulator positions that partially overlap in TMEM**. The allocated accumulator space is correspondingly 2 × `cta_tile_n` - `num_sf_tmem_cols`, rather than enough space for two fully disjoint accumulator tiles. The source explicitly comments that this is an “overlap and double buffer accumulator” scheme and that only this configuration needs early accumulator release in the epilogue.
+The `num_acc_stage` == 1 case has a specific TMEM design reason for early release. `num_acc_stage` becomes one for the `cta_tile_n` == 256 configuration, and CUTLASS then sets `overlapping_accum` = True. Rather than using one accumulator position and serializing MMA behind the entire epilogue, it constructs **two effective accumulator positions that partially overlap in TMEM**. The allocated accumulator space is 2 × `cta_tile_n` - `num_sf_tmem_cols`, not enough for two fully disjoint accumulator tiles. The source comments that this is an “overlap and double buffer accumulator” scheme, and that only this configuration needs early accumulator release in the epilogue.
 
 Because the two effective accumulator positions share part of their physical TMEM storage, the next MMA cannot begin writing its accumulator until the epilogue has finished reading the portion of the previous accumulator that would be overwritten. However, the epilogue does **not** need to drain the entire previous accumulator first. It only needs to make the shared region safe.
 
-CUTLASS therefore arranges the subtile traversal so that the relevant conflicting region is drained first. The deciding event is the completion of the last outstanding read of the addresses about to be overwritten, and the subtile with the largest index need not be the last one read. The code can reverse the physical subtile order through `real_subtile_idx`, and it computes an early-release iteration from the size of the TMEM overlap. At that iteration it first issues the relevant `tcgen05.ld`, then calls `cute.arch.fence_view_async_tmem_load()` to ensure the required TMEM reads have actually **completed**, and only then calls `acc_pipeline.consumer_release(...)` and advances the ACC consumer state. The remainder of that same subtile—and potentially further non-conflicting subtiles—continues through conversion, C-SMEM production, and TMA storage after the ACC pipeline has already been released.
-
-There is only one accumulator stage in this case, so its index is always 0. The kernel uses the stage's phase, which flips every tile, to switch between the two overlapping positions, and it reverses the subtile order for one of them. Reversing the order changes which subtile is processed, not the order the output stages are used in.
+CUTLASS therefore drains the shared region first. The deciding event is the completion of the last outstanding read of the addresses about to be overwritten, and the subtile with the largest index need not be the last one read. There is only one accumulator stage, so its index is always 0; the stage's phase, which flips every tile, switches between the two positions, and for one of them `real_subtile_idx` reverses the subtile order. Reversing changes which subtile is processed, not the order the output stages are used in. The kernel computes an early-release iteration from the size of the TMEM overlap. At that iteration it issues the relevant `tcgen05.ld`, calls `cute.arch.fence_view_async_tmem_load()` to ensure the required TMEM reads have actually **completed**, and only then calls `acc_pipeline.consumer_release(...)` and advances the ACC consumer state. The rest of that subtile, and the further non-conflicting subtiles, go through conversion, C-SMEM production and TMA storage after the ACC pipeline has been released. The worked example below follows this for a 256 × 256 tile.
 
 CUTLASS could conservatively wait until the entire old accumulator had been drained and still avoid overwriting live data, but then the MMA producer would remain blocked for the whole epilogue and the intended overlapping/double-buffer behaviour would largely be lost.
 
-So `consumer_release()` has slightly different practical meanings in the two situations. For a normal disjoint ACC stage, the earliest safe meaning is essentially “all TMEM reads from this ACC stage are complete.” For the overlapping one-stage design, it means “all TMEM reads from the part that the next accumulator can overwrite are complete; the remaining non-overlapping part is still safe for the epilogue to consume.”
+So `consumer_release()` means slightly different things in the two situations. For a normal disjoint ACC stage, at the earliest it means “all TMEM reads from this ACC stage are complete.” For the overlapping one-stage design, it means “all TMEM reads from the part that the next accumulator can overwrite are complete; the remaining non-overlapping part is still safe for the epilogue to consume.”
 
 ### A worked example: the 256-wide tile
 
