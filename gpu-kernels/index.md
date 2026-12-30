@@ -3,7 +3,7 @@
 How the GPU runs a kernel, and how to write fast ones. The course follows ten articles by [Colfax Research](https://research.colfax-intl.com/blog/), one page per article, and matches each one to an example kernel written by NVIDIA.
 
 :::{note}
-This is the plan. None of the ten pages is written yet. The first part of the back section is up: [the block-scaled kernel](block-scaled/sizes.md).
+This is the plan. None of the ten pages is written yet. The first part of the back section is up: [`dense_blockscaled_gemm_persistent.py`](block-scaled/source.md).
 :::
 
 ## The ten pages
@@ -64,7 +64,7 @@ Seven walkthroughs of matrix multiplication kernels, from plain CUDA to 4-bit nu
 Two sets of notes sit beside them:
 
 - **CUDA GEMM optimisation**, on the same kernels as walkthrough 1.
-- **The block-scaled kernel**, the full kernel behind Blackwell 4, in four pages: {doc}`sizes <block-scaled/sizes>`, {doc}`tensor trace <block-scaled/tensor_trace>`, {doc}`scheduler <block-scaled/scheduler>` and {doc}`pipelines <block-scaled/pipelines>`.
+- **`dense_blockscaled_gemm_persistent.py`**, the full kernel behind Blackwell 4: its {doc}`complete source <block-scaled/source>`, then four pages: {doc}`sizes <block-scaled/sizes>`, {doc}`tensor trace <block-scaled/tensor_trace>`, {doc}`scheduler <block-scaled/scheduler>` and {doc}`pipelines <block-scaled/pipelines>`.
 
 Walkthrough 5 can only quote short excerpts, because its repository has no licence.
 
@@ -90,12 +90,13 @@ Course plan <self>
 ```
 ```{toctree}
 :hidden:
-:caption: The block-scaled kernel
+:caption: dense_blockscaled_gemm_persistent.py
 
+Complete source <block-scaled/source>
 Sizes and buffers <block-scaled/sizes>
 Tensor trace <block-scaled/tensor_trace>
 Scheduler <block-scaled/scheduler>
 Pipelines <block-scaled/pipelines>
 ```
 
-The block-scaled kernel pages quote [CUTLASS](https://github.com/NVIDIA/cutlass), copyright (c) 2025 - 2026 NVIDIA CORPORATION & AFFILIATES, used under its [BSD-3-Clause licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-cutlass).
+The `dense_blockscaled_gemm_persistent.py` pages quote [CUTLASS](https://github.com/NVIDIA/cutlass), and its Complete source page reproduces one file of it in full, copyright (c) 2025 - 2026 NVIDIA CORPORATION & AFFILIATES, used under its [BSD-3-Clause licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-cutlass).
