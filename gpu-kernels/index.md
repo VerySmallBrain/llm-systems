@@ -126,6 +126,17 @@ Pipelines <pranjal-h100/pipelines>
 ```
 ```{toctree}
 :hidden:
+:caption: gau-nernst
+
+tcgen05 for dummies <gau-nernst>
+Complete source <gau-nernst/source>
+Sizes and buffers <gau-nernst/sizes>
+Tensor trace <gau-nernst/tensor_trace>
+Scheduler <gau-nernst/scheduler>
+Pipelines <gau-nernst/pipelines>
+```
+```{toctree}
+:hidden:
 :caption: Colfax articles
 
 TMA <colfax/tma>
