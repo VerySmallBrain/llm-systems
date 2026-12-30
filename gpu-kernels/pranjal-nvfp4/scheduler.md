@@ -204,7 +204,7 @@ for (int work = cluster; work < total_work;
     table[work] = pool[pool_index];
 ```
 
-So in each round of the persistent loop, the 38 clusters of a side take the next 38 tiles of that side's list. That is more than half of an 8 × 8 pocket, about five rows of 8 tiles: five 256-row blocks of A, each re-read by 8 neighbouring tiles from the same side.
+So in each round of the persistent loop, the 38 clusters of a side take the next 38 tiles of that side's list. That is more than half of an 8 × 8 pocket, about five rows of 8 tiles: five 256-row blocks of A, each re-read by 8 neighbouring tiles from the same side. The rounds aren't synchronised, so this describes clusters that keep pace.
 
 ![Rows owned by one side, visited in 8 × 8 pockets](owned-pockets.svg)
 

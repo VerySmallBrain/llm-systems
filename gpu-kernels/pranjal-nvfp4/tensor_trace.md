@@ -157,7 +157,7 @@ static __device__ __forceinline__ uint32_t ab_desc_lo_straddle(
 | 5 | 7 | 1 and 2 |
 | 6, 7 | 2, 5 | 2 |
 
-An atom is 16 bytes, so 8 atoms fill a 128-byte window and a K = 96 step covers 3 of them.
+An atom is 16 bytes, so 8 atoms fill a 128-byte window and a K = 96 step covers 3 of them. The code's comment says that "K-steps 6 and 7" cross a boundary. It means the atoms they start at: they are steps 2 and 5 of this table.
 
 ## Main loop II: the scale factors, global to shared to tensor memory
 

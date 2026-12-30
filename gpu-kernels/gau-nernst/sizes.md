@@ -8,7 +8,7 @@ Every buffer in the kernel has a fixed size, and those sizes decide how far one 
 
 ## The settings
 
-The numbers below are for the settings in NVIDIA's own example command, with gau-nernst's v6 beside them:
+The numbers below are for the settings in the example command at the top of NVIDIA's file, with gau-nernst's v6 beside them. Run without arguments, the file uses much smaller ones: 256 × 256 × 512, 32-bit inputs, one CTA per tile and no TMA store.
 
 | | NVIDIA's example | gau-nernst's v6 |
 |---|---|---|
@@ -61,6 +61,8 @@ An element of A is needed by every tile in its row of C, so its count depends on
 |---|---|---|---|
 | One element of A | N / (columns per CTA × `cN`) | 8192 / 128 = 64 | 4096 / 256 = 16 |
 | One element of B | M / (rows per CTA × `cM`) | 8192 / (128 × 2) = 32 | 4096 / (128 × 2) = 16 |
+
+These count loads by TMA, for sizes that divide evenly into tiles. A load may be served by L2, so they aren't a measure of DRAM traffic.
 
 A pair is a 2 × 1 cluster, so `cM` = 2 and `cN` = 1. A single CTA with a 128 × 128 tile would load each element of B 64 times, the same as A. The pair halves that for B, because the two CTAs cover 256 rows of C with one copy of the B tile, half in each. A is no better off, because a pair is no wider along N than one CTA.
 
@@ -182,5 +184,5 @@ The next section takes apart NVIDIA's {doc}`block-scaled kernel <../block-scaled
 | K steps per tile, in NVIDIA's example | 128 | 4 |
 | One input stage, 256 × 128 | A and B: 24,576 bytes | A, B and their scale factors: 28,672 bytes |
 | Input stages | 8, a small part of one tile | 7, almost two tiles |
-| Tensor memory | accumulators only | accumulators and scale factors |
+| Tensor memory | accumulators only. The kernel allocates the 256 columns they need | accumulators and scale factors, 288 columns. The kernel allocates all 512 whatever it uses |
 | A 256-wide tile | two separate accumulators, 512 columns | one stage with two overlapping positions, because two accumulators need 512 columns and the scale factors 48 more |

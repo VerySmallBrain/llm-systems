@@ -1,6 +1,6 @@
 # Tensor trace
 
-How each operand gets from global memory to the Tensor Cores and back, in `matmul_11.cuh`. The kernel is plain CUDA, so its "tensors" are pointers, tensor maps and index formulas. Each one is written below as a shape and a stride in elements, in the order the code builds them. Equivalences and how each shape is made go in the left column.
+How each operand gets from global memory to the Tensor Cores and back, in `matmul_11.cuh`. The kernel is plain CUDA, so its "tensors" are pointers, tensor maps and index formulas. Each one is written below as a shape and a stride in elements, in the order the code builds them. Equivalences and how each shape is made go in the left column. An arrow in a heading means one of two things: a new description of the same memory, or values moving into another one. The rows marked **Destination** are where they move to.
 
 Running numbers: $B_M = 128$, $B_N = 256$, $B_K = 64$, `QSIZE = 3`, two consumers, clusters of 2 along M.
 

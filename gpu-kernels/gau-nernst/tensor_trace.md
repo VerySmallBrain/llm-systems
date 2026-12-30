@@ -212,7 +212,7 @@ for k_tile in cutlass.range(0, k_tile_cnt, 1, unroll=1):
 
 ### The global side: a → tma_tensor_a = mA_mkl → gA_mkl → tCgA → tAgA → tAgA_slice
 
-In these tables the left column holds the shape: the tensor's name, the call that forms it after `=`, its layout after `:=`, and the real numbers for this example below it. The right column says which memory it is in, how it was formed, and what it is for. Each row is made from the one above it.
+In these tables the left column holds the shape: the tensor's name, the call that forms it after `=`, its layout after `:=`, and the real numbers for this example below it. The right column says which memory it is in, how it was formed, and what it is for. Each row is made from the one above it. An arrow in a heading, or a step down a table, means one of two things. Either the new tensor is a view of the same memory, or it only takes its layout from the row above, as `sA` does from `a_smem_layout_staged` and the accumulators do from `tCtAcc_fake`. Neither moves any values. Values move only from a row marked **Source** to a row marked **Destination**.
 
 :::{table}
 :widths: 48 52

@@ -382,7 +382,7 @@ if constexpr (DBG) {
 | Tensor Core work on one chunk | 703 |
 | Store the tile, once | 4,572 |
 
-So the Tensor Cores wait for the loads half the time, and the store is slow but happens only once per tile.
+Loading a chunk takes twice as long as multiplying it, and here the two run one after the other. So the Tensor Cores sit idle for about two thirds of the loop, $1415 / (1415 + 703)$. The store is slow but happens only once per tile.
 
 :::{admonition} Where the code and the article differ
 :class: my-word
@@ -546,7 +546,7 @@ Section 6 showed the store taking 4,572 cycles, enough time to load $4572 / 1415
 
 With 132 blocks each taking tiles in a simple order, this first fell to 400 TFLOP/s. The tiles running at the same moment were far apart in $C$, so they shared few rows of A or columns of B, and L2 kept missing.
 
-The fix is to hand out tiles in groups. With 128 blocks, a group of $16 \times 8$ tiles is exactly one tile per block, so at every step all blocks work inside one compact region of $C$ and share 16 rows of A tiles and 8 columns of B tiles. That gives 660 TFLOP/s and an L2 hit rate of 83%, against about 70% for cuBLAS. Using all 132 SMs gave 655, because 132 doesn't divide the groups evenly.
+The fix is to hand out tiles in groups. With 128 blocks, a group of $16 \times 8$ tiles is exactly one tile per block, so as long as the blocks keep pace, they all work inside one compact region of $C$ and share 16 rows of A tiles and 8 columns of B tiles. No barrier holds them together: they keep pace because the tiles take about the same time. That gives 660 TFLOP/s and an L2 hit rate of 83%, against about 70% for cuBLAS. Using all 132 SMs gave 655, because 132 doesn't divide the groups evenly.
 
 ![The 32 × 16 grid of tiles, walked one 16 × 8 group at a time by 128 persistent blocks](pranjal-h100/tile-groups.svg)
 
@@ -760,7 +760,7 @@ This is about 10% faster: 704 TFLOP/s, 98% of cuBLAS.
 
 ### 11.1 Clusters
 
-A *cluster* is a group of blocks that are guaranteed to run at the same time on different SMs, can wait for one another, and can read and write one another's shared memory. Kernel 8 declares clusters of two:
+A *cluster* is a group of blocks that are guaranteed to run at the same time on different SMs, can wait for one another, and can read and write one another's shared memory. Kernel 8 declares clusters of two. The code in this section is quoted from `matmul_11.cuh`, where these parts do the same as in `matmul_8.cuh`:
 
 [`matmul_11.cuh`, lines 343–344](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L343-L344).
 
@@ -903,14 +903,14 @@ Together: 734 to 747 TFLOP/s.
 
 ## 13. Kernel 10: asynchronous stores
 
-Instead of writing C straight from registers, the consumers write their tile into shared memory and one thread hands it to TMA, which stores it while the consumers move on. The cost is shared memory that the input stages can no longer use.
+Instead of writing C straight from registers, the consumers write their tile into shared memory and one thread hands it to TMA, which stores it while the consumers move on. The cost is shared memory that the input stages can no longer use. The code is again from `matmul_11.cuh`. Kernel 10 differs here only in the number of its named barrier.
 
 ![C goes from registers to shared memory and out with a TMA store, while the consumers already work on the next tile](pranjal-h100/async-store.svg)
 
 [`matmul_11.cuh`, lines 492–530](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L492-L530). Comments marked `>>` are added here.
 
 ```cpp
-// >> wait until the previous tile's TMA store has finished reading sC
+// >> thread 128 waits here until its previous store is complete; the other 255 have nothing to wait for
 asm volatile("cp.async.bulk.wait_group 0;");
 
 int lane = tid % 32, warp = tid / 32;
@@ -961,12 +961,12 @@ That is about 2% more, 758 TFLOP/s.
 :::{admonition} Going further
 :class: my-more
 
-Two details of this store are looser than the PTX rules. `cp.async.bulk.wait_group` waits only for the bulk groups of the thread that runs it, and only thread 128 commits one. So the other 255 consumer threads don't actually wait before writing `sC` again. And PTX asks for `fence.proxy.async.shared::cta` between ordinary writes to shared memory and a TMA store that reads them; the code has only `bar.sync`. In practice the next tile's 64 K steps take far longer than the store, so the race never shows. CUTLASS puts a proxy fence before every TMA store, as in the {doc}`Colfax TMA article <colfax/tma>`.
+Two details of this store are looser than the PTX rules. `cp.async.bulk.wait_group` waits only for the bulk groups of the thread that runs it, and only thread 128 commits one. So the other 255 consumer threads don't actually wait before writing `sC` again. For thread 128 the wait is stricter than it needs to be: without `.read` it lasts until the whole store is complete, not just until TMA has finished reading `sC`. And PTX asks for `fence.proxy.async.shared::cta` between ordinary writes to shared memory and a TMA store that reads them; the code has only `bar.sync`. In practice the next tile's 64 K steps take far longer than the store, so the race never shows. CUTLASS puts a proxy fence before every TMA store, as in the {doc}`Colfax TMA article <colfax/tma>`.
 :::
 
 ## 14. Kernel 11: Hilbert curves
 
-In kernel 10 the groups of tiles still run in a fixed order, and two groups that follow one another don't always share rows or columns. Swapping two of them helped a little. Kernel 11 goes further and orders all the tiles along a *Hilbert curve* over the grid of cluster tiles. Neighbours on the curve are always neighbours in the grid, and any stretch of the curve covers a compact patch. The host walks the curve and deals the tiles to the 64 clusters in turn, so at any moment the clusters work on a short stretch of it.
+In kernel 10 the groups of tiles still run in a fixed order, and two groups that follow one another don't always share rows or columns. Swapping two of them helped a little. Kernel 11 goes further and orders all the tiles along a *Hilbert curve* over the grid of cluster tiles. Neighbours on the curve are always neighbours in the grid, and any stretch of the curve covers a compact patch. The host walks the curve and deals the tiles to the 64 clusters in turn, so clusters that keep pace work on a short stretch of it.
 
 ![An 8 × 8 Hilbert curve: each quarter fills a 4 × 4 square before moving on](pranjal-h100/hilbert.svg)
 

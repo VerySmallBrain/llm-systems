@@ -547,7 +547,7 @@ NVIDIA's C++ tutorial does the same over a larger cluster, with multicast on top
 if (elect_one_warp && elect_one_thr) {
   // The number of CTAs that participates in multicast operation with this CTA (for both A and B matrices)
   int num_mcast_participants = size<1>(cluster_layout_vmnk) + size<2>(cluster_layout_vmnk) - 1;
-  // >> the MMA barrier counts the CTAs that share this CTA's loads
+  // >> the MMA barrier waits for one commit from each pair that uses this CTA's loads, its own pair included
   cute::initialize_barrier(shared_storage.mma_barrier, /* num_ctas */ num_mcast_participants);
   cute::initialize_barrier(shared_storage.tma_barrier, /* num_threads */ 1);
 }

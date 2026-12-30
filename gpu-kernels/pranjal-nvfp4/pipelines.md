@@ -237,4 +237,6 @@ The chain is shorter than in the block-scaled kernel, because the epilogue has n
 4. the A/B and scale rings fill
 5. the TMA warps wait on `free`
 
+How far the loads get depends on where the MMA warp stops. It waits for `acc_free` only after it has copied the new tile's first scale slot and seen its first A/B slot full (lines 697–725). So if every slot of the last tile has been freed, the TMA warps can still load 6 A/B slots of the new tile, and 8 scale slots: the 7 in the ring and the one already copied. Both come to K = 1,536. Then they wait too. This is one possible sequence, and which part stalls first depends on how long each one takes.
+
 Because only the first two bands decide the release, a slow store of the other six bands doesn't hold the MMA warp back. The cost of an uncoalesced epilogue shows up only if it takes longer than a whole tile's MMAs.

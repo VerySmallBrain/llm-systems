@@ -310,9 +310,9 @@ The barriers on the other side are local. Each CTA's consumers wait only on thei
 
 `sC` is a single buffer, not a ring. That works because it is used once per tile and the store is far shorter than a tile's 64 K steps. The order for one tile:
 
-1. Thread 128 waits until its previous store has finished reading `sC`.
-2. All 256 consumer threads write their values.
+1. Thread 128 waits until its previous store is complete.
+2. All 256 consumer threads write their values. The other 255 don't wait for step 1, as the question above explains.
 3. `bar.sync 1, 256` waits for both consumers.
 4. Thread 128 issues the TMA store and commits it.
 
-The consumers don't wait for the store to finish. They go on to the next tile's first `wait(full)` while TMA reads `sC`, and step 1 of the next tile is where the store is waited for.
+The consumers don't wait for the store to finish. They go on to the next tile's first `wait(full)` while TMA reads `sC`, and step 1 of the next tile is where thread 128 waits for the store. That wait has no `.read`, so it lasts until the whole store is complete, not just until TMA has finished reading `sC`. Reading is all that reusing the buffer needs, and it is what CUTLASS waits for.
