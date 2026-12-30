@@ -73,6 +73,14 @@ html[data-theme="dark"] {
 .bd-article div.admonition.question > .admonition-title { float: left; margin: 0 5px 0 0; }
 .bd-article div.admonition.question > .admonition-title::after { content: ":"; display: inline; position: static; font: inherit; color: inherit; background: none; opacity: 1; margin: 0; width: auto; }
 
+/* Notes woven into an article: blue for my questions, yellow for the article's wording, grey for going further */
+.bd-article div.admonition.my-q { background: #e8f2fc; }
+.bd-article div.admonition.my-word { background: #fbf3d5; }
+.bd-article div.admonition.my-more { background: var(--pst-color-surface); }
+html[data-theme="dark"] .bd-article div.admonition.my-q { background: #1b2a3a; }
+html[data-theme="dark"] .bd-article div.admonition.my-word { background: #33301c; }
+.bd-article div.admonition.my-q > .admonition-title, .bd-article div.admonition.my-word > .admonition-title, .bd-article div.admonition.my-more > .admonition-title { font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.75; }
+
 /* Inline code. Long names wrap instead of running off a phone screen */
 .bd-article :not(pre) > code { background: var(--code-tint); color: var(--code-ink); border: 0; border-radius: 4px; padding: 0.2em 0.4em; font-size: 85%; line-height: 1; font-weight: inherit; overflow-wrap: anywhere; }
 .bd-article :not(pre) > code .pre { white-space: normal; }
