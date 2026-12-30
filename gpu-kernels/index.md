@@ -3,7 +3,7 @@
 How the GPU runs a kernel, and how to write fast ones. The course follows ten articles by [Colfax Research](https://research.colfax-intl.com/blog/), one page per article, and matches each one to an example kernel written by NVIDIA.
 
 :::{note}
-This is the plan. None of the ten pages is written yet. The first part of the back section is up: [`dense_blockscaled_gemm_persistent.py`](block-scaled/source.md).
+This is the plan. Of the ten pages, only {doc}`Blackwell 4 <colfax/blackwell-4>` is up so far, with the notes as they stand. The first part of the back section is up: [`dense_blockscaled_gemm_persistent.py`](block-scaled/source.md).
 :::
 
 ## The ten pages
@@ -87,6 +87,12 @@ Points to work out or get right as each page is written.
 :hidden:
 
 Course plan <self>
+```
+```{toctree}
+:hidden:
+:caption: Colfax articles
+
+Blackwell 4 <colfax/blackwell-4>
 ```
 ```{toctree}
 :hidden:
