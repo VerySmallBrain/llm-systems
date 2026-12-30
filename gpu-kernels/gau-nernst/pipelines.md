@@ -367,12 +367,13 @@ for piece in tile.pieces:
         C.producer_commit()
         C.producer_acquire()              # wait for the next stage
     the_four_warps_meet()
+the_four_warps_meet()                     # once more, after the last piece
 ACC.consumer_release()                    # one thread of each warp
 ```
 
 Three things here are easy to run together. Picking the accumulator only works out an address, and the epilogue may do that while the multiplies are still writing there. Getting through `consumer_wait()` is what allows it to read. And a load that has been issued still has to finish before its values can be used.
 
-The four warps meet twice for each piece. The first time is so that warp 0 doesn't start the store before the others have written their part. The second is so that nobody writes to the next stage before warp 0 has seen that it is free.
+The four warps meet twice for each piece. The first time is so that warp 0 doesn't start the store before the others have written their part. The second is so that nobody writes to the next stage before warp 0 has seen that it is free. After the last piece they meet once more. By then all 128 threads have finished with the accumulator, so one thread of each warp can release it for the others.
 
 The release comes after the last piece. By then all four stores have been issued, but they may still be running. They read from shared memory, so they no longer need the accumulator.
 
@@ -402,7 +403,7 @@ A buffer that isn't emptied stops the warp that fills it. Because two of the rol
 
 No barrier runs from the output to the loads. The epilogue passes the wait from the C store to ACC, and the MMA warp passes it from ACC to AB. The TMA warp doesn't know about accumulators at all. It only finds that no stage comes free.
 
-Take tile 2, which needs accumulator 0 again. If tile 0 is still being stored, the MMA warp stops before tile 2's first multiply, even if its early check found the first input stage full. The TMA warp can then fill all 8 stages with K steps 0 to 7 of tile 2, and has to wait at step 8. That is one possible sequence. Which part stalls first depends on how long each one takes.
+Take one store that never finishes: tile 0's first piece, in output stage 0. The epilogue can still store pieces 1, 2 and 3, and then waits, because the next piece needs stage 0. Now take tile 2, which needs accumulator 0 again. If tile 0 is still being stored, the MMA warp stops before tile 2's first multiply, even if its early check found the first input stage full. The TMA warp can then fill all 8 stages with K steps 0 to 7 of tile 2, and has to wait at step 8. That is one possible sequence. Which part stalls first depends on how long each one takes.
 
 It also works in the other direction. If the loads are slow, the MMA warp waits in `wait_and_advance()` with an accumulator in its hand, and the epilogue waits for that accumulator to be full.
 

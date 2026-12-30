@@ -141,7 +141,7 @@ There is no buffer for C: the epilogue stores straight from registers.
 | Accumulator ready | 1: one commit per tile | | both CTAs, by multicast |
 | Accumulator free | 8: four epilogue warps in each CTA | | even CTA |
 
-The scale bytes count the multicast: each CTA loads 1,536 bytes of B's scales and sends them to both, so 4 × 1,536 = 6,144 bytes of them land in the pair.
+The scale bytes count the multicast: each CTA loads 1,536 bytes of B's scales and sends them to both, so 4 × 1,536 = 6,144 bytes of them land in the pair. So the 9,216 bytes the barrier waits for are only 6,144 different ones: 3,072 of A's scales, and 3,072 of B's that land twice. A and B themselves are never sent twice.
 
 ## Tensor memory
 

@@ -8,7 +8,7 @@
 - The rest is the familiar Hopper machinery: a pipeline of TMA loads, warp specialisation, and persistent blocks with two accumulators.
 :::
 
-This page follows the structure of gau-nernst's [tcgen05 for dummies](https://gau-nernst.github.io/tcgen05/) (21 December 2025, with its swizzle section corrected in August 2026), in new words.
+This page follows the structure of gau-nernst's [tcgen05 for dummies](https://gau-nernst.github.io/tcgen05/) (21 December 2025; its swizzle section was corrected later, in an update dated 08/04/2026), in new words.
 
 **About the code.** The article's own kernels are in the repository [learn-cuda](https://github.com/gau-nernst/learn-cuda/tree/3b90ac9b3f624bdf1f6f78d02dcd533675d36573/02e_matmul_sm100), at the commit the article pins, `3b90ac9`. That repository has no licence, so none of its code is reproduced here: each section links to its file instead. Where NVIDIA's [CUTLASS](https://github.com/NVIDIA/cutlass) does the same thing, its code is quoted in its place, under its BSD-3-Clause licence, at commit `c01754f`:
 
@@ -210,7 +210,7 @@ The article's descriptor also sets bit 46. On Blackwell the shared memory descri
 
 A 128-row accumulator needs at least four warps to read it, even though TMA and MMA each need only one thread. The reason, from the PTX rules rather than the article, is that warp $w$ may reach only lanes $32(w \bmod 4)$ to $32(w \bmod 4) + 31$ of tensor memory.
 
-The article reads 8 FP32 values per thread at a time with `tcgen05.ld.32x32b.x8`. The address has the lane in its upper 16 bits and the column in its lower 16. For each chunk: a `tcgen05.fence::after_thread_sync`, the load, a `tcgen05.wait::ld`, a conversion to BF16 that packs 8 values into 16 bytes, and a 16-byte store to global memory, which isn't coalesced. That runs $B_N / 8$ times. In the article's tests this direct store was faster than a TMA store. Then, after a `__syncthreads()`, one warp frees the tensor memory.
+The article reads 8 FP32 values per thread at a time with `tcgen05.ld.32x32b.x8`. The address has the lane in its upper 16 bits and the column in its lower 16. For each chunk: a `tcgen05.fence::after_thread_sync`, the load, a `tcgen05.wait::ld`, a conversion to BF16 that packs 8 values into 16 bytes, and a 16-byte store to global memory, which isn't coalesced. That runs $B_N / 8$ times. The article also had this fence in its main loop, copied from DeepGEMM, and wasn't sure it was needed there. In the article's tests this direct store was faster than a TMA store. Then, after a `__syncthreads()`, one warp frees the tensor memory.
 
 The CuTe tutorial does the same with a copy atom for `tcgen05.ld`, here one 32-bit column per load, and adds $\beta C$:
 
@@ -301,7 +301,7 @@ if (thread0()) {
 | v2a: 2D TMA, 128-byte swizzle | 681.20 | 45% |
 | v2b: 3D TMA, 128-byte swizzle | 695.43 | 46% |
 
-That is 2.7 times v1. The article makes three remarks. First, the code never computes a swizzled address: it only sets the tensor map and the descriptor, and stays right as long as TMA and the MMA agree. Second, the gain is probably not from bank conflicts. Each core matrix in v1 already spans all 32 banks. More likely the wider rows make TMA itself faster, though without Nsight Compute on Modal the article couldn't check. Third, the 128-byte mode is less about the swizzle itself than about the wider tile it allows.
+That is 2.7 times v1. The article makes three remarks. First, the code never computes a swizzled address: it only sets the tensor map and the descriptor, and stays right as long as TMA and the MMA agree. Second, the gain is probably not from bank conflicts. Each core matrix in v1 already spans all 32 banks. (That assumes the MMA reads one core matrix at a time, which isn't documented.) More likely the wider rows make TMA itself faster, though without Nsight Compute on Modal the article couldn't check. Third, the 128-byte mode is less about the swizzle itself than about the wider tile it allows.
 
 ## 4. Pipelining
 
@@ -534,6 +534,8 @@ A cluster of two CTAs can run one MMA together. With `.cta_group::2`, MMA_M goes
 ![Each CTA holds 128 rows of A, half of B and 128 rows of the result; only CTA 0 issues the MMA](gau-nernst/two-sm-mma.svg)
 
 Only CTA 0 issues the MMA. So both CTAs' TMA copies must count on CTA 0's barrier, which the article reaches by clearing the cluster-rank bit of the shared memory address (`& 0xFEFFFFFF`, a trick taken from CUTLASS code, in place of `mapa`) and arriving with `shared::cluster`. CTA 0's `tcgen05.commit` with `.cta_group::2` and a multicast mask of `0b11` then signals the MMA barrier in both CTAs. The PTX rule is that a multicast signal goes to the same offset in every destination CTA, so the shared memory layout must be the same in both.
+
+The same rule explains how one CTA can multiply data that is in two places. CTA 0's descriptors hold only its own local addresses. The hardware reads the other half from the same offset in the other CTA. The article didn't find this in the PTX manual; it learnt it on the GPU MODE Discord. All the `tcgen05` instructions of a kernel must also agree: either every one uses `.cta_group::1`, or every one uses `.cta_group::2`, the allocation included.
 
 The block numbering changes too, so that the two CTAs of a cluster are neighbours along M: with `GROUP_M = 2`, $m = \lfloor b / (2 n_\text{grid}) \rfloor \cdot 2 + (b \bmod 2)$ and $n = \lfloor b/2 \rfloor \bmod n_\text{grid}$ ([`matmul_v5.cu`](https://github.com/gau-nernst/learn-cuda/blob/3b90ac9b3f624bdf1f6f78d02dcd533675d36573/02e_matmul_sm100/matmul_v5.cu#L34-L36)).
 
