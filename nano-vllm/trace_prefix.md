@@ -21,11 +21,20 @@ What changes in each function when part of a prompt has already been computed?
 Request B has a 259-token prompt, $B_0$ through $B_{258}$, and may generate two tokens. Its first 256 token IDs are the same as P’s whole prompt. Only the last three are new.
 
 ```python
-# Inference script
-prompt = [...]  # P’s 256 token IDs, followed by three more.
+# Your own script, such as example.py
+llm = LLM(path, ...)
+
+# Trace 1: P runs first and fills block 7.
+P = [...]  # The 256 token IDs P_0 to P_255.
+llm.generate([P], SamplingParams(max_tokens=3))
+
+# Trace 2: a second call on the same llm.
+prompt = P + [...]  # Followed by three more.
 sampling_params = SamplingParams(max_tokens=2)
 outputs = llm.generate([prompt], sampling_params)
 ```
+
+Both calls must use the same `llm` object, because the cache is lost when the script ends.
 
 Trace 1 left three things that matter here.
 
