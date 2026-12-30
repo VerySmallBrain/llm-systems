@@ -16,4 +16,4 @@ Then open `_build/html/index.html`.
 
 ## Licence
 
-Notes: CC BY-NC-SA 4.0 (`LICENSE-NOTES`). Code: MIT (`LICENSE-CODE`). Fonts: SIL Open Font License. KaTeX: MIT. nano-vLLM source quoted in `nano-vllm/`: MIT (`LICENSE-nano-vllm`). Unsloth source quoted in `unsloth/`: Apache 2.0 (`LICENSE-unsloth`). tinygrad and nano-vLLM source quoted in `gpu-compilers/`: MIT (`LICENSE-tinygrad`, `LICENSE-nano-vllm`). Rough.js: MIT. Shiki (VS Code colours): MIT.
+Notes: CC BY-NC-SA 4.0 (`LICENSE-NOTES`). Code: MIT (`LICENSE-CODE`). Fonts: SIL Open Font License. KaTeX: MIT. nano-vLLM source quoted in `nano-vllm/`: MIT (`LICENSE-nano-vllm`). Unsloth source quoted in `unsloth/`: Apache 2.0 (`LICENSE-unsloth`). tinygrad and nano-vLLM source quoted in `gpu-compilers/`: MIT (`LICENSE-tinygrad`, `LICENSE-nano-vllm`). CUTLASS source quoted in `gpu-kernels/`: BSD-3-Clause (`LICENSE-cutlass`). Rough.js: MIT. Shiki (VS Code colours): MIT.

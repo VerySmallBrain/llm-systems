@@ -6,7 +6,7 @@ Working notes on how language models are trained, served and run on GPUs, organi
 
 | Course | What it covers | Status |
 |---|---|---|
-| {doc}`GPU kernel programming <gpu-kernels/index>` | How the GPU runs a kernel, and how to write fast ones, following ten Colfax Research articles alongside NVIDIA's own code | Planned: 10 pages |
+| {doc}`GPU kernel programming <gpu-kernels/index>` | How the GPU runs a kernel, and how to write fast ones, following ten Colfax Research articles alongside NVIDIA's own code | 4 pages up, 10 planned |
 | {doc}`nano-vLLM <nano-vllm/index>` | How a small inference engine serves a model, file by file | 13 chapters |
 | {doc}`Mini-SGLang <mini-sglang/index>` | How a small version of SGLang serves a model, and what it does differently from nano-vLLM | Planned: 7 chapters |
 | {doc}`Compilers for GPU kernels <gpu-compilers/index>` | How tinygrad v0.15.0 turns a line of tensor code into C and GPU kernels, file by file, and what it does with Qwen3 | 15 chapters |
