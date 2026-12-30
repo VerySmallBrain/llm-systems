@@ -722,7 +722,7 @@ Both forms need the same running process. Starting the script again begins with 
 
 ### Submit a request while others are running
 
-This limit belongs to `generate()`, not to the engine. `add_request()` only appends to the waiting queue, so a caller can write the loop and use it between two steps.
+The fixed prompt list belongs to `generate()`, not to the engine. `add_request()` only appends to the waiting queue, so a caller can write the loop and use it between two steps.
 
 ```python
 # The caller's own loop, not in nano-vLLM
