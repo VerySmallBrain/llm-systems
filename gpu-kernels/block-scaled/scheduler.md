@@ -42,7 +42,7 @@ Cluster Launch Control works more like a queue. A cluster asks for its next tile
 Is the scheduler per CTA or GPU? What distinguishes the scheduler across different CTAs?
 :::
 
-Parameters differ per CTA, but it is instantiated per warp. Each specialized warp branch constructs its own StaticPersistentTileScheduler using the same `tile_sched_params`, the CTA’s `block_idx`, and `grid_dim`. The scheduler state/cursor is therefore local to the executing warp role, while the resulting work stream is **CTA-derived** because `block_idx` distinguishes one CTA from another.
+All CTAs receive the same `tile_sched_params` and `grid_dim`, and their `block_idx` values distinguish them. The scheduler is instantiated per warp. Each specialized warp branch constructs its own StaticPersistentTileScheduler using the same `tile_sched_params`, the CTA’s `block_idx`, and `grid_dim`. The scheduler state/cursor is therefore local to the executing warp role, while the resulting work stream is **CTA-derived** because `block_idx` distinguishes one CTA from another.
 
 `grid_dim` describes the common launched grid, while `tile_sched_params` were constructed from the tiled C problem and cluster shape.
 
@@ -55,6 +55,8 @@ Parameters differ per CTA, but it is instantiated per warp. Each specialized war
 | Scheduler cursor | independent | independent |
 
 Although the specialized warp roles reconstruct corresponding scheduler streams from the same CTA-derived scheduling state, their scheduler cursors are not themselves the mechanism that keeps execution aligned. That coordination emerges from the producer-consumer dependencies of the pipelines.
+
+One scheduler per warp works as a mental model because no scheduler object is shared. The threads of each branch compute the same warp-uniform scheduler state from the same inputs, and the scheduler takes no warp-role argument. Each role advances its own cursor when it reaches the end of its part of the tile, so a pipeline wait can hold one role back while another moves on.
 
 ## Two CTAs, one tile
 
@@ -179,6 +181,7 @@ bSG_gC = bSG_gC_partitioned[
 
 acc_pipeline.consumer_wait(acc_consumer_state)
 
+subtile_cnt = cute.size(tTR_tAcc.shape, mode=[3])
 num_prev_subtiles = tile_sched.num_tiles_executed * subtile_cnt
 
 for subtile_idx in cutlass.range(subtile_cnt):
@@ -196,7 +199,7 @@ if cutlass.const_expr(not self.overlapping_accum):
     acc_consumer_state.advance()
 ```
 
-When the tiles run out, the TMA warp waits until its last input stage has been freed. The leader's MMA warp does the same for its last accumulator, and the epilogue waits for its last stores.
+When the tiles run out, the TMA warp waits until its last input stage has been freed. The leader's MMA warp does the same for its last accumulator, and the epilogue, after freeing TMEM, waits for TMA to finish reading the remaining shared-memory sources.
 
 ## When the AB buffers hold the next tile
 

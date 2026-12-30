@@ -53,31 +53,34 @@ sfa_op = sm100_utils.cluster_shape_to_tma_atom_A(
 ### sfa_smem_layout_staged → *sfa_smem_layout → tma_atom_sfa*<br>*sfa_ptr → sfa_tensor → tma_tensor_sfa=mSFA_mkl* → gSFA_mkl → tCgSFA → tAgSFA → tAgSFA_slice
 
 ```py
-tma_atom_sfa, tma_tensor_sfa =
-    cute.nvgpu.make_tiled_tma_atom_A(
-        sfa_op,
-        sfa_tensor,
-        sfa_smem_layout,
-        self.mma_tiler,
-        tiled_mma,
-        self.cluster_layout_vmnk.shape,
-        internal_type=cutlass.Int16,
-    )
+tma_atom_sfa, tma_tensor_sfa = cute.nvgpu.make_tiled_tma_atom_A(
+    sfa_op,
+    sfa_tensor,
+    sfa_smem_layout,
+    self.mma_tiler,
+    tiled_mma,
+    self.cluster_layout_vmnk.shape,
+    internal_type=cutlass.Int16,
+)
 # tma_atom_sfa: TMA copy atom / copy operation geometry
 # tma_tensor_sfa: TMA and tcgen05.mma compatible GMEM tensor
 
 
 # tma_tensor_sfa is passed directly into the device kernel:
 self.kernel(
-    ...
+    ...,
     tma_atom_sfa,
     tma_tensor_sfa,
-    ...
+    ...,
 )
 
 # and received there as:
-tma_atom_sfa: cute.CopyAtom,
-mSFA_mkl: cute.Tensor,
+# def kernel(
+#     ...,
+#     tma_atom_sfa: cute.CopyAtom,
+#     mSFA_mkl: cute.Tensor,
+#     ...,
+# )
 # tma_tensor_sfa = mSFA_mkl = TMA and tcgen05.mma compatible GMEM tensor
 ```
 
@@ -303,7 +306,9 @@ cute.gemm(
 | `tCrB`<br>`= tiled_mma.make_fragment_B(sB)`<br>`:= (MMA, MMA_N, MMA_K, STAGE)` | The same as `tCrA`, for B. |
 :::
 
-### (tCtSFA, tCtSFB_mma, tCtAcc_base) → tCtAcc
+### tCtAcc_base → tCtAcc, with the scale pointers tCtSFA and tCtSFB_mma
+
+The kernel selects the accumulator once for this output tile, before the K loop. For each K step, it copies the scales from the current AB stage into TMEM. Within that step, each multiply selects a 64-wide slice of A and B and installs the matching scale pointers on the MMA as fields. The scale pointers are not inputs to `tCtAcc`. Each multiply writes to the accumulator selected at the start.
 
 :::{table}
 :widths: 48 52
@@ -381,7 +386,7 @@ cute.copy(
 |---|---|
 | `tTR_rAcc`<br>`:= (T2R, T2R_M, T2R_N)` | RMEM tensor of the accumulator, one fragment per thread, in `acc_dtype`. Filled by Epilogue I. |
 | `acc_vec = tiled_copy_r2s.retile(tTR_rAcc).load()`<br>`acc_vec = epilogue_op(acc_vec.to(c_dtype))` | Values, rather than another tensor view. Loaded from a retiled view of `tTR_rAcc`, converted to `c_dtype` and passed through `epilogue_op()`. |
-| `tTR_rC`<br>`= make_rmem_tensor(tTR_rAcc.shape, c_dtype)`<br>`:= (T2R, T2R_M, T2R_N)` | RMEM tensor of C, one fragment per thread, in `c_dtype`. Made from the shape of `tTR_rAcc` by `make_rmem_tensor()`. It stages the converted C values for the RMEM → SMEM copy, in place of the `acc_dtype` values in `tTR_rAcc`. |
+| `tTR_rC`<br>`= make_rmem_tensor(tTR_rAcc.shape, c_dtype)`<br>`:= (T2R, T2R_M, T2R_N)` | RMEM tensor of C, one fragment per thread, in `c_dtype`. Made from the shape of `tTR_rAcc` by `make_rmem_tensor()`. It is a second register tensor, separate from `tTR_rAcc`, that holds the converted C values for the RMEM → SMEM copy. |
 | `tRS_rC`<br>`= tiled_copy_r2s.retile(tTR_rC)`<br>`:= (R2S, R2S_M, R2S_N)` | RMEM view of `tTR_rC`. Partitioned by `tiled_copy_r2s.retile()` according to the register → SMEM copy atom. **Source of the copy.** |
 | `tRS_rC.store(acc_vec)` | Stores the converted values in `tRS_rC`, before the copy. |
 :::

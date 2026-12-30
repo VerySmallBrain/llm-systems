@@ -92,9 +92,9 @@ A CTA has 512 columns of tensor memory. One 128 × 128 accumulator takes 128 col
 | SFB | 16 |
 | **Used** | **288 of 512** |
 
-The code always keeps **2 accumulators**. It doesn't work this out from the space left, as it does for the input stages. The multiply can fill one while the epilogue empties the other.
+The code keeps **2 accumulators**, as two separate pipeline stages, for every tile except a 256-wide one. It doesn't work this out from the space left, as it does for the input stages. The multiply can fill one while the epilogue empties the other.
 
-A 256-wide tile breaks this. Two accumulators would take 512 columns on their own, and the scale factors need 48 more, which makes 560. The code still keeps two, but lets them overlap by 48 columns. That is the `overlapping_accum` case, and it is why that case has to release its accumulator early.
+A 256-wide tile breaks this. Two accumulators would take 512 columns on their own, and the scale factors need 48 more, which makes 560. The code then sets `num_acc_stage` to 1: one pipeline stage with two accumulator positions, which overlap by 48 columns. That is the `overlapping_accum` case, and it is why that case has to release its accumulator early.
 
 ## What changes with the tile
 
@@ -103,7 +103,7 @@ A 256-wide tile breaks this. Two accumulators would take 512 columns on their ow
 | 128 × 128, one CTA | 5 | 2 | 5 |
 | 256 × 128, a pair | 7 | 2 | 3 |
 | 256 × 192, a pair | 6 | 2 | 2 |
-| 256 × 256, a pair | 5 | 2, overlapping | 4 |
+| 256 × 256, a pair | 5 | 1 stage, 2 overlapping positions | 4 |
 
 ## What the counts decide
 

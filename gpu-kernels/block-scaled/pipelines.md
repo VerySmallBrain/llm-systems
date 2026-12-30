@@ -2,7 +2,7 @@
 
 ## Basic knowledge
 
-- TMA pipelines can use **byte-counted transaction completion**: the pipeline stage is associated with an mbarrier and an expected `tx_count`, and the TMA engine updates that barrier as the requested bytes arrive in SMEM. The consumer can therefore wait until the expected transfer is complete.
+- TMA load pipelines can use **byte-counted transaction completion**: the pipeline stage is associated with an mbarrier and an expected `tx_count`, and the TMA engine updates that barrier as the requested bytes arrive in SMEM. The consumer can therefore wait until the expected transfer is complete. The C-store pipeline also uses TMA, but it tracks its stores as committed groups, not by bytes.
 - UMMA pipelines do **not** generally use a byte-counted transaction count. After the MMA work producing an accumulator stage has been issued, the producer explicitly commits/arrives that ACC stage through the UMMA pipeline, e.g. with `producer_commit()`. The epilogue waits on that pipeline stage before consuming the accumulator and later calls `consumer_release()` when it has finished with it.
 
 ## The three pipelines
@@ -23,7 +23,7 @@ A common source of confusion is thinking of the ACC pipeline as operating over a
 In the A/B/SFA/SFB mainloop pipeline, does TMA load a large K region into SMEM and then let the MMA select the current `bK`, or does TMA already copy only the current CTA `bK` tile?
 :::
 
-TMA already copies only the current CTA K-slice. For each RestK position, the producer selects the corresponding `bK` tile in GMEM and issues TMA to move A : `bM × bK` and B : `bN × bK` into the current SMEM pipeline stage, together with the matching SFA/SFB data. The MMA consumer then waits for that SMEM stage and iterates the smaller instruction-level K steps inside the already-loaded `bK`.
+TMA already copies only the current CTA K-slice. For each RestK position, the producer selects the corresponding `bK` tile in GMEM and issues TMA to move that slice into the current SMEM pipeline stage, together with the matching SFA/SFB data. Across the pair, the slice covers A : `bM × bK` = 256 × 256 and B : `bN × bK` = 128 × 256. Each CTA's own stage holds 128 rows of A, 64 rows of B and 128 rows of each scale tensor, as in {doc}`Sizes and buffers <sizes>`. The MMA consumer then waits for that SMEM stage and iterates the smaller instruction-level K steps inside the already-loaded `bK`: once the pair's inputs are ready, the leader issues four multiplies of width 64 into the same accumulator.
 
 :::{admonition} Question
 :class: question
@@ -31,7 +31,7 @@ TMA already copies only the current CTA K-slice. For each RestK position, the pr
 How are the A/B/SFA/SFB pipeline and the epilogue C-store pipeline analogous?
 :::
 
-They are both **subtile pipelines**. Each pipeline takes a larger CTA-level operation, partitions it, and stages successive pieces so that production of one piece can overlap consumption of another. In the mainloop, the partitioning is along K. Each SMEM stage holds one current K-slice, such as A : `bM × bK` and B : `bN × bK`, together with the corresponding SFA/SFB data. TMA produces successive `bK` stages with GMEM → SMEM, while MMA consumes previously filled stages. In the epilogue, the partitioning is across the output MN plane. One completed `bM × bN` accumulator tile is divided into smaller `epi_tile` subtiles. Each `epi_tile` moves through TMEM → RMEM → R2S → sC, while TMA can simultaneously drain a previous sC stage with SMEM → GMEM. So the parallel is: **A/B pipeline = staged `bK` input subtiles; C-store pipeline = staged `epi_tile` output subtiles.** The difference is only which dimensions are being partitioned: K in the mainloop versus MN in the epilogue.
+They are both **subtile pipelines**. Each pipeline takes a larger CTA-level operation, partitions it, and stages successive pieces so that production of one piece can overlap consumption of another. In the mainloop, the partitioning is along K. Each SMEM stage holds one current K-slice, such as A : `bM × bK` and B : `bN × bK` across the pair, together with the corresponding SFA/SFB data. TMA produces successive `bK` stages with GMEM → SMEM, while MMA consumes previously filled stages. In the epilogue, the partitioning is across the output MN plane. One completed `bM × bN` accumulator tile is divided into smaller `epi_tile` subtiles. Each `epi_tile` moves through TMEM → RMEM → R2S → sC, while TMA can simultaneously drain a previous sC stage with SMEM → GMEM. So the parallel is: **A/B pipeline = staged `bK` input subtiles; C-store pipeline = staged `epi_tile` output subtiles.** The analogy is about subdivision and overlap: K is partitioned in the mainloop, and MN in the epilogue. The protocols are different. AB has separate producer and consumer states with full and empty barriers. C has one visible software cursor, and TMA reads each stage asynchronously, as the section on why the C-store pipeline doesn't need two cursors explains.
 
 :::{admonition} Question
 :class: question
@@ -236,7 +236,7 @@ The MMA warp first checks the AB stage with `consumer_try_wait()`. That check re
 
 For each K step the leader copies SFA and SFB into the same 32 TMEM columns and issues four multiplies of width 64. The scale factors have no separate pipeline. The same warp issues `tcgen05.cp` and then `tcgen05.mma` for the same CTA group and matching scale addresses. The [PTX ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/) describes the ordering of these accesses under *Pipelined tcgen05 Instructions*. That is why there is no separate barrier between the copy and the multiplies. The first multiply of the tile overwrites the accumulator because `ACCUMULATE` starts as `False`. The other 15 add to it.
 
-Both CTAs advance their local pipeline states, which keeps the two in step. Only the leader issues the AB release after each K step and the ACC commit after the whole reduction. These calls arrange for the Tensor Core to signal the respective barriers when the preceding work completes. The warp can move on before the signals arrive.
+Both CTAs advance their local pipeline states, which keeps the two in step. Only the leader issues the AB release after each K step and the ACC commit after the whole reduction. These calls arrange for the Tensor Core to signal the respective barriers when the preceding work completes. The warp can move on before the signals arrive. So the leader can commit the ACC stage and advance its own cursor while the final multiplies are still in flight. The epilogue may already have selected that stage's addresses, but it can issue its first TMEM load only after its wait for this generation succeeds.
 
 Tile 0 fills accumulator 0 from AB stages 0 to 3. Tile 1 fills accumulator 1 from stages 4, 5, 6 and 0. Tile 2 needs accumulator 0 again, so the warp waits until the epilogue has released it. While it waits, no AB stage is released, and the TMA load warp soon runs out of empty stages as well.
 
@@ -261,6 +261,8 @@ while work_tile.is_valid_tile:
     # ACC: wait until the stage is full
     acc_pipeline.consumer_wait(acc_consumer_state)
 
+    subtile_cnt = cute.size(tTR_tAcc.shape, mode=[3])
+    num_prev_subtiles = tile_sched.num_tiles_executed * subtile_cnt
     for subtile_idx in cutlass.range(subtile_cnt):
         # tcgen05.ld: ACC → registers
 
@@ -314,6 +316,8 @@ The four epilogue warps wait on the same ACC stage. In the ordinary two-stage ca
 
 For each piece, every warp reads its own part of the accumulator into registers, converts it and writes it to the same output stage. The fence makes those writes visible to TMA, and the first barrier makes sure all four warps have finished writing. Warp 0 then issues the store alone. `producer_commit()` records that store, and `producer_acquire()` waits until the next output stage is empty. The other three warps have no part in that wait, so the second barrier holds them until warp 0 comes back. One slow store is enough to stop the whole group.
 
+Three events on C are easy to run together. `producer_commit()` commits the current store as a group, and that store can still be reading shared memory. With three C stages, `producer_acquire()` lets the two most recent groups stay outstanding, so after the third commit the first group must have finished reading C0 before it is reused. `producer_tail()` lets none stay outstanding, but it shows only that TMA has finished reading `sC`, not when the output became visible in global memory.
+
 `c_buffer` keeps counting from tile to tile. The four pieces of tile 0 use C stages 0, 1, 2 and 0. After issuing the third store, warp 0 waits until TMA has finished reading stage 0 before the group writes the fourth piece there. After issuing the fourth store and acquiring the next stage, the group can release accumulator 0. The leader can reuse it for tile 2 once both CTAs have released their halves. Tile 1 starts at C stage 1.
 
 For a 256-wide tile, the release moves inside the loop. The fence waits for the reads from the overlapping region to complete. Later subtiles can still use the rest of the old accumulator.
@@ -363,15 +367,15 @@ The important point is that the pipelines do not need an explicit synchronizatio
 
 ## Backpressure between CTAs
 
-Everything above happens inside one CTA. Two of the pipelines also reach across CTAs, so a slow CTA can hold up the others.
+Everything above follows the pipeline states of one CTA, though the running example is a pair: the leader issues the multiply for both CTAs, and a slow epilogue in either can delay reuse of the pair's accumulator. Two of the pipelines also reach across CTAs, so a slow CTA can hold up the others.
 
-**Loading.** CTAs working on the same rows of C need the same A tile. CTAs working on the same columns need the same B tile. Each one loads part of the shared tile and multicasts it to the rest, so a stage gets written by its neighbours as well. Before loading, the TMA warp has to wait until every CTA that shares its A or B has freed that stage:
+**Loading.** Within a pair, the two CTAs hold complementary parts of A and B. Each loads its own 128 rows of A and 64 rows of B, and in NVIDIA's suggested 2 × 1 cluster A, B and SFA are not multicast. SFB is the exception: it uses a separate multicast layout, which is why each CTA holds the full SFB tile. In a larger cluster, several pairs can need the same input. Pairs working on the same rows of C need the same A tile, and pairs working on the same columns need the same B tile. Each one loads part of the shared tile and multicasts it to the rest, so a stage gets written by its neighbours as well. Before loading, the TMA warp has to wait until every MMA group that uses that input has freed that stage:
 
 ```py
 num_tma_producer = self.num_mcast_ctas_a + self.num_mcast_ctas_b - 1
 ```
 
-The `- 1` is there because its own release would be counted twice. NVIDIA's suggested cluster is a single pair, so the count is 1. In a 2 × 2 cluster, two pairs share A and the count is 2: each pair also waits for the other.
+The `- 1` is there because its own release would be counted twice. NVIDIA's suggested cluster is a single pair, so the count is 1. In a 2 × 2 cluster, two pairs share A and the count is 2: each pair also waits for the other. In a 4 × 2 cluster, A and B are each shared by two pairs and the count is 3. Despite its name, `num_tma_producer` sets the size of the AB pipeline's consumer group: it counts the releases a stage needs before it can be reused.
 
 **Multiplying.** In a pair, each CTA's epilogue empties its own half of the output tile. Only the leader issues the multiply, and it needs both halves free:
 
@@ -386,6 +390,8 @@ That is 256 threads instead of 128, so the leader waits for whichever epilogue i
 Put together, one slow store in one CTA can stop loading in every CTA that shares a tile with it:
 
 slow store → that CTA's epilogue waits → the pair's next multiply waits → its input stages stay full → loading stops for every CTA sharing A or B
+
+The multiply waits only once the accumulator position it needs is still taken. The other, independent position may still be usable.
 
 ## C-store pipeline doesn’t need two cursors
 
@@ -429,7 +435,7 @@ The `num_acc_stage` == 1 case has a specific TMEM design reason for early releas
 
 Because the two effective accumulator positions share part of their physical TMEM storage, the next MMA cannot begin writing its accumulator until the epilogue has finished reading the portion of the previous accumulator that would be overwritten. However, the epilogue does **not** need to drain the entire previous accumulator first. It only needs to make the shared region safe.
 
-CUTLASS therefore arranges the subtile traversal so that the relevant conflicting region is drained first. The code can reverse the physical subtile order through `real_subtile_idx`, and it computes an early-release iteration from the size of the TMEM overlap. At that iteration it first issues the relevant `tcgen05.ld`, then calls `cute.arch.fence_view_async_tmem_load()` to ensure the required TMEM reads have actually **completed**, and only then calls `acc_pipeline.consumer_release(...)` and advances the ACC consumer state. The remainder of that same subtile—and potentially further non-conflicting subtiles—continues through conversion, C-SMEM production, and TMA storage after the ACC pipeline has already been released.
+CUTLASS therefore arranges the subtile traversal so that the relevant conflicting region is drained first. The deciding event is the completion of the last outstanding read of the addresses about to be overwritten, and the subtile with the largest index need not be the last one read. The code can reverse the physical subtile order through `real_subtile_idx`, and it computes an early-release iteration from the size of the TMEM overlap. At that iteration it first issues the relevant `tcgen05.ld`, then calls `cute.arch.fence_view_async_tmem_load()` to ensure the required TMEM reads have actually **completed**, and only then calls `acc_pipeline.consumer_release(...)` and advances the ACC consumer state. The remainder of that same subtile—and potentially further non-conflicting subtiles—continues through conversion, C-SMEM production, and TMA storage after the ACC pipeline has already been released.
 
 There is only one accumulator stage in this case, so its index is always 0. The kernel uses the stage's phase, which flips every tile, to switch between the two overlapping positions, and it reverses the subtile order for one of them. Reversing the order changes which subtile is processed, not the order the output stages are used in.
 
