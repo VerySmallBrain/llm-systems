@@ -195,7 +195,11 @@ The stride byte offset of 1,024 is the distance between groups of 8 rows: $8 \ti
 
 The first `wgmma` of each tile has `ScaleD = 0`, so it overwrites D instead of adding to it. That is why `d` is never cleared:
 
-@@m11 446
+[`matmul_11.cuh`, line 446](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L446).
+
+```cpp
+wgmma<WGMMA_N, 0, 1, 1, 0, 0>(d[m_it], &wgmma_sA[0], &wgmma_sB[0]);
+```
 
 ## Epilogue: registers to GMEM (C)
 

@@ -184,7 +184,7 @@ Here is the real code of each role. Before the roles split, every CTA sets up it
 ab_producer.tail()
 ```
 
-Each K step takes one stage and fills it with two loads. `try_acquire()` looks whether a stage is empty and returns at once. The answer goes into `acquire_and_advance()`, which returns straight away if the stage was empty and otherwise waits for it. This is the only place where the TMA warp can be held up.
+Each K step takes one stage and fills it with two loads. `try_acquire()` looks whether a stage is empty and returns at once. The answer goes into `acquire_and_advance()`, which returns straight away if the stage was empty and otherwise waits for it. Inside the loop, this is the only place where the TMA warp can be held up.
 
 Taking a stage also prepares it. In the leader, `acquire_and_advance()` tells the stage's full barrier to expect 49,152 bytes, the A and B of both CTAs. Each CTA then issues its own two loads on that barrier. The warp doesn't wait for them, and never commits the stage: the bytes do that when they land. So at any moment one stage can be in use by the multiply, another full, and a third still filling up.
 
@@ -364,7 +364,7 @@ It also works in the other direction. If the loads are slow, the MMA warp waits 
 
 Two of the counts in the creation code reach past one CTA.
 
-**Loading.** In a cluster larger than one pair, several pairs use the same inputs. Pairs beside each other along N share a tile of A, and pairs beside each other along M share a tile of B. Each CTA loads a part and multicasts it, so it also writes into the shared memory of its neighbours. It may only do that when they have all finished with that stage:
+**Loading.** Inside a pair nothing is multicast. The two CTAs hold different parts of the inputs, 128 rows of A and 64 rows of B each, and each loads its own. The multiply is what brings the two halves of B together. In a cluster larger than one pair, several pairs use the same inputs. Pairs beside each other along N share a tile of A, and pairs beside each other along M share a tile of B. Each CTA loads a part and multicasts it, so it also writes into the shared memory of its neighbours. It may only do that when they have all finished with that stage:
 
 ```py
 num_tma_producer = self.num_mcast_ctas_a + self.num_mcast_ctas_b - 1

@@ -64,6 +64,8 @@ An element of A is needed by every tile in its row of C, so its count depends on
 
 A pair is a 2 × 1 cluster, so `cM` = 2 and `cN` = 1. A single CTA with a 128 × 128 tile would load each element of B 64 times, the same as A. The pair halves that for B, because the two CTAs cover 256 rows of C with one copy of the B tile, half in each. A is no better off, because a pair is no wider along N than one CTA.
 
+Sharing means two different things here. Inside a pair, B is **split**: each CTA loads only its own half, and the multiply reads both. Between the pairs of a larger cluster, a tile is **multicast**: it is loaded once and written into the shared memory of every pair that needs it. Both halve the loads, but splitting also halves the space B takes in each CTA, and multicast doesn't. {doc}`Pranjal's H100 kernel <../pranjal-h100/sizes>` shares B across its pair the second way, so each of its CTAs still holds a whole B tile.
+
 ## Shared memory: input and output stages
 
 One input stage holds what a CTA needs for one K step: its 128 rows of A, and half of the B tile, because the pair shares B.

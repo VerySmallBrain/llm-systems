@@ -106,7 +106,11 @@ asm volatile("mov.u32 %0, %clusterid.x;\n" : "=r"(rank) :);
 if (threadIdx.x < SPACE_LEN) space[threadIdx.x] = dspace[rank*SPACE_LEN+threadIdx.x];
 ```
 
-@@m11 377
+[`matmul_11.cuh`, line 377](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L377).
+
+```cpp
+Schedule<2, NUM_SM/CLUSTERS, BM*CLUSTER_M, BN*CLUSTER_N, 16/CLUSTER_M, 8/CLUSTER_N> schedule(M, N, rank, &space[0]);
+```
 
 Then `next()` just reads the list in order until it meets `-1`, the fill value for an unused entry:
 

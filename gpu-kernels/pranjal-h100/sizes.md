@@ -133,7 +133,7 @@ The 128 accumulators are exactly what one `m64n256k16` writes: $64 \cdot 256 / 1
 | | Count it waits for | Arrivals |
 |---|---|---|
 | `full[i]` | 1 arrival + the bytes of one stage | the CTA's own producer, with `expect_tx` of $(64 \cdot 256 + 64 \cdot 128) \cdot 2 = 49{,}152$ bytes |
-| `empty[i]` | 4 arrivals | thread 0 and thread 1 of each of the two consumers: one for each CTA of the pair |
+| `empty[i]` | 4 arrivals | one from each of the pair's four consumers: this CTA's two and the other CTA's two. Each consumer arrives in both CTAs, its thread 0 on rank 0's barrier and its thread 1 on rank 1's |
 
 [`matmul_11.cuh`, lines 367–374](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L367-L374).
 
@@ -154,8 +154,8 @@ The details of who arrives where are on the {doc}`pipelines <pipelines>` page.
 
 | If you change | Then |
 |---|---|
-| `BN` to 128 or 192 | each `wgmma` is narrower (`m64n128k16`, `m64n192k16`); fewer registers, B loaded more often |
-| `BM` to 192 | three consumers (`NUM_THREADS = 512`), 160 registers each, and the producer keeps 32 |
+| `BN` to 128 or 192 | each `wgmma` is narrower (`m64n128k16`, `m64n192k16`); fewer registers, and A loaded more often: 32 times instead of 16 at `BN = 128`. B stays at 16, because its count depends on `BM` |
+| `BM` to 192 | three consumers (`NUM_THREADS = 512`), 160 registers each, and the producer keeps 32. A stage grows to 57,344 bytes and `sC` to 98,304, so only two stages fit, not three |
 | `BK` to 128 | two 64-wide swizzle columns per stage and a 96 KB stage, so beside `sC` only one stage fits |
 | `CLUSTER_N` to 2 | A is multicast along N too, but `NUM_SM` must still be a multiple of the cluster size |
 

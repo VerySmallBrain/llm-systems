@@ -56,7 +56,7 @@ So the odd CTA's `ab_ready` and `sf_ready` are never used. Its loads count on th
 1. The producer waits on the slot's `free` barrier, starting at phase 1 so that the first round passes at once.
 2. The even CTA's producer arms `ready` with the bytes of both CTAs. Both producers issue their loads.
 3. The MMA warp waits on `ready`, then issues the MMAs or the copies that read the slot.
-4. Right after the last of them, the MMA warp issues `tcgen05.commit` to `free`, multicast to both CTAs. It arrives when everything issued before it has finished, not when the commit is issued.
+4. After the last of them, the MMA warp issues `tcgen05.commit` to `free`, multicast to both CTAs. It arrives when everything issued before it has finished, not when the commit is issued. The commit usually comes right after that last operation. The exception is the second A/B slot of each group: its last reader is step 5, but its commit waits until the next scale copies have been issued. The code's comment calls that a measured placement (line 811).
 
 The A/B and scale rings run on their own, with separate slots and phases. In one group the MMA warp waits 3 times on `ab_ready` and 4 times on `sf_ready`, interleaved in the order its eight steps need them (see the {doc}`article's section 4 <../pranjal-nvfp4>`).
 
@@ -74,14 +74,14 @@ static __device__ __forceinline__ void mbar_wait_relaxed(
         uint32_t bar_smem, uint32_t parity) {
     asm volatile(
         "{\n\t.reg .pred p;\n\t"
-        // >> no .acquire on the MMA warp's waits
+        // >> no .acquire: used by the MMA warp, and by the epilogue for acc_ready
         "WAIT_%=: mbarrier.try_wait.parity.shared.b64 p, [%0], %1, 10000000;\n\t"
         "@!p bra WAIT_%=;\n\t}\n"
         :: "r"(bar_smem), "r"(parity) : "memory");
 }
 ```
 
-The producers' waits use `.acquire` (line 149). The MMA warp's don't: what it does after a wait is to issue `tcgen05` operations, and the comment relies on their own ordering. The code says the `.acquire` form disturbed the timing of the issuing warp.
+The producers' waits use `.acquire` (line 149). The MMA warp's don't: what it does after a wait is to issue `tcgen05` operations, and the comment relies on their own ordering. The code says the `.acquire` form disturbed the timing of the issuing warp. The epilogue's wait on `acc_ready` uses the same form (line 1527). There too the next thing the warp does with the data is a `tcgen05` operation, the load from tensor memory.
 
 ### The tail
 

@@ -893,7 +893,11 @@ ST(row+8, col+9, d[m_it][w/16][7]);
 ST(row, col+9, d[m_it][w/16][5]);
 ```
 
-@@m9 483
+[`matmul_9.cuh`, line 483](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_9.cuh#L483).
+
+```cpp
+wgmma<WGMMA_N, 0, 1, 1, 0, 0>(d[m_it], &wgmma_sA[0], &wgmma_sB[0]);
+```
 
 Together: 734 to 747 TFLOP/s.
 
