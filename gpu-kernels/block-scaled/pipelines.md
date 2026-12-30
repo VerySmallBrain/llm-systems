@@ -167,8 +167,6 @@ Therefore, the potential overlap is only the tail following the final required T
 
 The fact that the normal configuration has two independent ACC stages is therefore not the reason that only the final-subtile tail can be saved; that follows from the `tcgen05.ld` dependency itself. Having two ACC stages simply makes that small additional overlap less valuable, because the MMA producer can already work on the other ACC stage while the epilogue is draining the first one.
 
-CUTLASS’s normal path chooses the simpler later point and releases only after the whole epilogue-subtile loop.
-
 :::{admonition} Question
 :class: question
 
@@ -181,11 +179,15 @@ Because the two effective accumulator positions share part of their physical TME
 
 CUTLASS therefore arranges the subtile traversal so that the relevant conflicting region is drained first. The code can reverse the physical subtile order through `real_subtile_idx`, and it computes an early-release iteration from the size of the TMEM overlap. At that iteration it first issues the relevant `tcgen05.ld`, then calls `cute.arch.fence_view_async_tmem_load()` to ensure the required TMEM reads have actually **completed**, and only then calls `acc_pipeline.consumer_release(...)` and advances the ACC consumer state. The remainder of that same subtile—and potentially further non-conflicting subtiles—continues through conversion, C-SMEM production, and TMA storage after the ACC pipeline has already been released.
 
+There is only one accumulator stage in this case, so its index is always 0. The kernel uses the stage's phase, which flips every tile, to switch between the two overlapping positions, and it reverses the subtile order for one of them. Reversing the order changes which subtile is processed, not the order the output stages are used in.
+
 CUTLASS could conservatively wait until the entire old accumulator had been drained and still avoid overwriting live data, but then the MMA producer would remain blocked for the whole epilogue and the intended overlapping/double-buffer behaviour would largely be lost.
 
 So `consumer_release()` has slightly different practical meanings in the two situations. For a normal disjoint ACC stage, the earliest safe meaning is essentially “all TMEM reads from this ACC stage are complete.” For the overlapping one-stage design, it means “all TMEM reads from the part that the next accumulator can overwrite are complete; the remaining non-overlapping part is still safe for the epilogue to consume.”
 
-## The full nesting structure
+## The full nesting structure, warp by warp
+
+Each warp role is its own branch of the kernel, and all three run at the same time. This is the whole structure:
 
 ```text
 Persistent CTA / cooperating 2CTA pair
@@ -227,15 +229,219 @@ Persistent CTA / cooperating 2CTA pair
         └── scheduler advances to Wn+1
 ```
 
-### Details the tree leaves out
+Below is the kernel's own code for each branch, cut down to the lines that touch a pipeline, a barrier or tensor memory. Comments stand in for the rest.
 
-- **The scale factors have no pipeline of their own.** Every K step copies new ones over the same 32 columns of tensor memory. No barrier separates that copy from the multiplies, so the kernel depends on the hardware keeping them in the order the leader issued them.
-- **The first multiply of a tile overwrites the accumulator.** `ACCUMULATE` starts as False and is set to True after it. With four K steps of four multiplies each, the other 15 add to the result.
-- **Moving on is not the same as ready.** `producer_acquire()` sets how many bytes to expect. The TMA warp then issues the loads and advances straight away, before the data has arrived. The stage counts as full only when the last bytes land. So several stages can be in different conditions at once: one being consumed, another already loaded, another still receiving data.
-- **Releasing and committing happen later than they look.** `consumer_release` on an input stage and `producer_commit` on an accumulator are both sent to the Tensor Core along with the multiplies. They take effect when the multiplies have finished, not when the code passes the line.
-- **With a 256-wide tile, the phase picks the accumulator.** There is only one accumulator stage then, so its index is always 0. The kernel uses the stage's phase, which flips every tile, to switch between the two overlapping positions. It also reverses the subtile order for one of them.
-- **The waits are tried in advance.** The TMA warp probes the next stage with `producer_try_acquire`, and the MMA warp does the same with `consumer_try_wait`. The probe is an optimization of the wait path, not permission to skip the wait.
-- **The output is made visible before it is stored.** Once a subtile is in SMEM, `fence_proxy("async.shared")` and a barrier across the four epilogue warps make sure TMA can see all of it. Only then does warp 0 issue the store.
-- **One epilogue warp waits on behalf of all four.** Only warp 0 stores the output and waits for a free stage. A second barrier then holds the other three warps until it is done.
-- **Output stages keep counting from tile to tile.** With 4 subtiles and 3 stages, the first tile uses stages 0, 1, 2, 0. The next tile starts at stage 1. Reversing the subtile order changes which subtile is processed, not the order the stages are used in.
-- **Tensor memory is given back before the last store lands.** The epilogue warps allocate it at the start, while the MMA warp waits. At the end they free it first, then wait for the remaining stores.
+Before the branches split, every CTA in the cluster sets up its AB and ACC barriers with `pipeline_init_arrive()`, then waits in `pipeline_init_wait()` until the others have done the same.
+
+### TMA load warp
+
+```py
+ab_producer_state = pipeline.make_pipeline_state(
+    pipeline.PipelineUserType.Producer, self.num_ab_stage
+)
+
+while work_tile.is_valid_tile:
+    # select this tile of A, B, SFA, SFB
+
+    # try the first stage, no waiting
+    ab_producer_state.reset_count()
+    peek_ab_empty_status = cutlass.Boolean(1)
+    if ab_producer_state.count < k_tile_cnt:
+        peek_ab_empty_status = ab_pipeline.producer_try_acquire(
+            ab_producer_state
+        )
+
+    for k_tile in cutlass.range(0, k_tile_cnt, 1, unroll=1):
+        # AB: wait until the stage is empty
+        ab_pipeline.producer_acquire(
+            ab_producer_state, peek_ab_empty_status
+        )
+
+        # TMA: A, B, SFA, SFB → SMEM
+        # four copies, all on one barrier
+        cute.copy(
+            ...,
+            tma_bar_ptr=ab_pipeline.producer_get_barrier(ab_producer_state),
+        )
+
+        # try the next stage, no waiting
+        ab_producer_state.advance()
+        peek_ab_empty_status = cutlass.Boolean(1)
+        if ab_producer_state.count < k_tile_cnt:
+            peek_ab_empty_status = ab_pipeline.producer_try_acquire(
+                ab_producer_state
+            )
+
+    tile_sched.advance_to_next_work()
+    work_tile = tile_sched.get_current_work()
+
+# AB: wait until every stage is empty
+ab_pipeline.producer_tail(ab_producer_state)
+```
+
+The TMA load warp works on one pipeline only: it fills AB. At the start of a tile it sets its K count back to 0, while the stage index carries on from the tile before. It then looks at the first stage with `producer_try_acquire()`, which checks whether the stage is empty without waiting for it. The answer is passed to `producer_acquire()`. If the stage was empty, the warp goes straight on. If not, this is the line where it stops until the MMA warp has released that stage.
+
+`producer_acquire()` also tells the stage's barrier how many bytes to expect. All four loads carry that same barrier, so the stage becomes full when the last byte arrives, and the warp never has to commit it. That is why it can advance straight after issuing the loads, before any data has landed. Several stages can then be in different conditions at once: one being consumed, another already loaded, another still receiving data.
+
+With the sizes from {doc}`Sizes and buffers <sizes>`, tile 0 fills stages 0 to 3, and tile 1 fills stages 4, 5 and 6. The last K step of tile 1 needs stage 0 again. That is the first place this warp can be held up, because it has to wait until the MMA warp has finished with the first K step of tile 0. Once the tiles run out, `producer_tail()` keeps the warp alive until every stage has been emptied.
+
+### MMA warp
+
+```py
+# wait until TMEM has been allocated
+tmem.wait_for_alloc()
+
+ab_consumer_state = pipeline.make_pipeline_state(
+    pipeline.PipelineUserType.Consumer, self.num_ab_stage
+)
+acc_producer_state = pipeline.make_pipeline_state(
+    pipeline.PipelineUserType.Producer, self.num_acc_stage
+)
+
+while work_tile.is_valid_tile:
+    # select this tile's ACC stage
+
+    # try the first AB stage, no waiting
+    ab_consumer_state.reset_count()
+    peek_ab_full_status = cutlass.Boolean(1)
+    if ab_consumer_state.count < k_tile_cnt and is_leader_cta:
+        peek_ab_full_status = ab_pipeline.consumer_try_wait(
+            ab_consumer_state
+        )
+
+    # ACC: wait until the stage is empty
+    if is_leader_cta:
+        acc_pipeline.producer_acquire(acc_producer_state)
+
+    for k_tile in range(k_tile_cnt):
+        if is_leader_cta:
+            # AB: wait until the stage is full
+            ab_pipeline.consumer_wait(
+                ab_consumer_state, peek_ab_full_status
+            )
+
+            # tcgen05.cp: SFA, SFB → TMEM
+            # tcgen05.mma, four times → ACC
+
+            # AB: release the stage
+            ab_pipeline.consumer_release(ab_consumer_state)
+
+        # try the next AB stage, no waiting
+        ab_consumer_state.advance()
+        peek_ab_full_status = cutlass.Boolean(1)
+        if ab_consumer_state.count < k_tile_cnt:
+            if is_leader_cta:
+                peek_ab_full_status = ab_pipeline.consumer_try_wait(
+                    ab_consumer_state
+                )
+
+    # ACC: commit the stage as full
+    if is_leader_cta:
+        acc_pipeline.producer_commit(acc_producer_state)
+    acc_producer_state.advance()
+
+    tile_sched.advance_to_next_work()
+    work_tile = tile_sched.get_current_work()
+
+# ACC: wait for the last stage to empty
+acc_pipeline.producer_tail(acc_producer_state)
+```
+
+The MMA warp stands between two pipelines. It empties AB and fills ACC, and the code shows which one is on the outside. The accumulator is acquired before the K loop and committed after it, so a single ACC stage is held while all four AB stages of the tile pass through. If no accumulator is free, the warp stops at `acc_pipeline.producer_acquire()` before it has consumed any input. That is how pressure from the epilogue reaches the loads.
+
+Inside the loop, each K step waits for its AB stage to be full, copies the scale factors to tensor memory, issues four multiplies and releases the stage. The scale factors have no pipeline of their own. Every K step copies new ones over the same 32 columns, and no barrier separates that copy from the multiplies, so the kernel depends on the hardware keeping them in the order the leader issued them. The first multiply of a tile overwrites the accumulator, because `ACCUMULATE` starts as False, and the other 15 add to it.
+
+In a pair, only the leader acquires, waits, multiplies, releases and commits. Both CTAs still advance their states, which keeps the two in step. The release and the commit go to the Tensor Core along with the multiplies, so they take effect when the multiplies have finished, not when the code passes the line.
+
+Tile 0 fills accumulator 0 from AB stages 0 to 3. Tile 1 fills accumulator 1 from stages 4, 5, 6 and 0. Tile 2 needs accumulator 0 again, so the warp waits until the epilogue has released it. While it waits, no AB stage is released, and the TMA load warp soon runs out of empty stages as well.
+
+### Epilogue warps
+
+```py
+# allocate TMEM, which wakes the MMA warp
+tmem.allocate(self.num_tmem_alloc_cols)
+tmem.wait_for_alloc()
+
+acc_consumer_state = pipeline.make_pipeline_state(
+    pipeline.PipelineUserType.Consumer, self.num_acc_stage
+)
+c_pipeline = pipeline.PipelineTmaStore.create(
+    num_stages=self.num_c_stage,
+    producer_group=c_producer_group,
+)
+
+while work_tile.is_valid_tile:
+    # select this tile's ACC stage and C tile
+
+    # ACC: wait until the stage is full
+    acc_pipeline.consumer_wait(acc_consumer_state)
+
+    for subtile_idx in cutlass.range(subtile_cnt):
+        # tcgen05.ld: ACC → registers
+
+        # only for a 256-wide tile:
+        # release ACC early
+        if cutlass.const_expr(self.overlapping_accum):
+            if subtile_idx == self.iter_acc_early_release_in_epilogue:
+                cute.arch.fence_view_async_tmem_load()
+                acc_pipeline.consumer_release(acc_consumer_state)
+                acc_consumer_state.advance()
+
+        # convert to C's type
+        c_buffer = (num_prev_subtiles + subtile_idx) % self.num_c_stage
+        # registers → sC[c_buffer]
+
+        # make the writes visible to TMA,
+        # then wait for all four warps
+        cute.arch.fence_proxy(
+            "async.shared",
+            space="cta",
+        )
+        self.epilog_sync_barrier.arrive_and_wait()
+
+        if warp_idx == self.epilog_warp_id[0]:
+            # TMA: sC[c_buffer] → GMEM
+
+            # C: commit the store, then wait
+            # until the next stage is empty
+            c_pipeline.producer_commit()
+            c_pipeline.producer_acquire()
+        self.epilog_sync_barrier.arrive_and_wait()
+
+    # ACC: release the stage
+    if cutlass.const_expr(not self.overlapping_accum):
+        acc_pipeline.consumer_release(acc_consumer_state)
+        acc_consumer_state.advance()
+
+    tile_sched.advance_to_next_work()
+    work_tile = tile_sched.get_current_work()
+
+# give TMEM back
+tmem.relinquish_alloc_permit()
+self.epilog_sync_barrier.arrive_and_wait()
+tmem.free(acc_tmem_ptr)
+
+# C: wait for the last stores
+c_pipeline.producer_tail()
+```
+
+The four epilogue warps also stand between two pipelines. They empty ACC and fill the output stages, and once more the outer pipeline is held for the whole inner loop. The accumulator stays taken until all four of its pieces have been handed to TMA.
+
+For each piece, every warp reads its own part of the accumulator into registers, converts it and writes it to the same output stage. The fence makes those writes visible to TMA, and the first barrier makes sure all four warps have finished writing. Warp 0 then issues the store alone. `producer_commit()` records that store, and `producer_acquire()` waits until the next output stage is empty. The other three warps have no part in that wait, so the second barrier holds them until warp 0 comes back. One slow store is enough to stop the whole group.
+
+`c_buffer` keeps counting from tile to tile. The four pieces of tile 0 use output stages 0, 1, 2 and 0. After the third store, warp 0 therefore has to wait until the first one has finished. Only when the fourth piece has been stored does the group release accumulator 0, which lets the MMA warp start tile 2. Tile 1 then begins at output stage 1. With a 256-wide tile the release sits inside the loop instead, after a fence that waits for the reads from the overlapping part to complete.
+
+These warps also look after tensor memory. They allocate it before the loop, while the MMA warp waits, and free it after the last tile. `producer_tail()` comes after that, so tensor memory is given back before the last output has reached global memory.
+
+### All three together
+
+Each row is one output tile, and each cell shows the stages that hold it. Bold marks a stage that is being used again, so the warp may have to wait there.
+
+| Tile | AB stages, K steps 0 to 3 | ACC stage | C stages, pieces 0 to 3 |
+|---|---|---|---|
+| 0 | 0, 1, 2, 3 | 0 | 0, 1, 2, **0** |
+| 1 | 4, 5, 6, **0** | 1 | **1**, **2**, **0**, **1** |
+| 2 | **1**, **2**, **3**, **4** | **0** | **2**, **0**, **1**, **2** |
+| 3 | **5**, **6**, **0**, **1** | **1** | **0**, **1**, **2**, **0** |
+
+Read across a row and you follow one tile from the TMA load warp, through the MMA warp, to the epilogue. Read down a column and you see one pipeline going round its own stages. Every bold number is a place where whatever empties that pipeline can hold up the warp that fills it.
