@@ -104,6 +104,12 @@ Variable name changes <cuda-gemm/names>
 ```
 ```{toctree}
 :hidden:
+:caption: Simon Boehm
+
+From naive to warptiling <boehm>
+```
+```{toctree}
+:hidden:
 :caption: Colfax articles
 
 TMA <colfax/tma>
