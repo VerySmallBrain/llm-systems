@@ -302,6 +302,35 @@ d_parity ^= 1u;
 const uint32_t d_tmem = d_parity * uint32_t(D_STRIDE) + taddr;
 ```
 
+The **instruction descriptor** says what kind of multiply it is. It is one 32-bit word, the same for every step but for the scale ids:
+
+[`gemm9.cuh`, lines 680–687](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm9.cuh#L680-L687). Comments marked `>>` are added here.
+
+```cpp
+constexpr uint32_t IDESC = ptx::mma_inst_desc_mxf4nvf4_block16(
+        256u, 256u, 0u, 0u, ptx::Major::K, ptx::Major::K,
+        false, false, /*k_dim=*/true, ptx::ScaleFormat::E4M3);
+// >> checked at compile time
+static_assert(IDESC == 0x90400480u, "K=96 NVFP4 idesc drifted");
+const uint32_t w0_id_bits =
+        ((sfa_t0 >> 1) & 0x60000000u) | ((sfb_t0 >> 26) & 48u);
+// >> steps that read scale word 0
+const uint32_t idesc_w0 = w0_id_bits | IDESC;
+// >> steps that read scale word 1
+const uint32_t idesc_w1 = w1_id_bits | IDESC;
+```
+
+| Bits of `0x90400480` | Value | Meaning |
+|---|---|---|
+| 7–9 | 1 | A is E2M1 |
+| 10–12 | 1 | B is E2M1 |
+| 15, 16 | 0 | A and B are K-major |
+| 17–22 | 32 | N = 32 × 8 = 256 |
+| 23 | 0 | the scales are UE4M3 |
+| 24–28 | 16 | M = 16 × 16 = 256, both CTAs together |
+| 31 | 1 | K = 96. With 0 it is K = 64, as in the last two steps of the tail |
+| 4–5, 29–30 | filled in | which part of a scale word B and A start at |
+
 The MMA warp never needs the tile's coordinates. Everything it reads arrives through the rings, so it only has to know how many tiles its cluster does.
 
 ## The epilogue: tensor memory to registers to global memory
@@ -380,3 +409,16 @@ for (int q = 0; q < 2; ++q) {
 | `col_base` | `n_grp × 256 + band × 32` |
 
 Each thread's stores run along its own row, so a warp's 32 stores of one instruction go to 32 different rows of C. They are not coalesced. That is the price of keeping no C buffer in shared memory, which leaves all of it to the input slots.
+
+## The whole chain at a glance
+
+| From | To | Moved by | Shape per move |
+|---|---|---|---|
+| A in GMEM | `a[slot]` | TMA, warp 5 of each CTA | 128 rows × 256 values, 16,384 bytes |
+| B in GMEM | `b[slot]` | TMA, warp 5 of each CTA | the same |
+| Scales of A | `sfa[slot]` | TMA, warp 6 of each CTA | 128 rows × 12 scales, 1,536 bytes |
+| Scales of B | one half of `sfb[slot]`, in both CTAs | TMA multicast, warp 6 of each CTA | 1,536 bytes |
+| `sfa[slot]`, `sfb[slot]` | tensor memory, columns 476–511 | 9 × `tcgen05.cp`, warp 4 of the even CTA | 512 bytes each |
+| `a`, `b` and the scales | an accumulator in tensor memory | `tcgen05.mma`, warp 4 of the even CTA | 256 × 256 × 96 |
+| The accumulator | registers | `tcgen05.ld`, warps 0–3 | 32 FP32 values per thread |
+| Registers | C in GMEM | two 256-bit stores per thread | 16 FP16 values each |

@@ -8,7 +8,7 @@
 - The rest is the familiar Hopper machinery: a pipeline of TMA loads, warp specialisation, and persistent blocks with two accumulators.
 :::
 
-This page follows the structure of gau-nernst's [tcgen05 for dummies](https://gau-nernst.github.io/tcgen05/) (21 December 2025; its swizzle section was corrected later, in an update dated 08/04/2026), in new words.
+This page follows the structure of gau-nernst's [tcgen05 for dummies](https://gau-nernst.github.io/tcgen05/) (21 December 2025, with its swizzle section corrected on 8 April 2026), in new words.
 
 **About the code.** The article's own kernels are in the repository [learn-cuda](https://github.com/gau-nernst/learn-cuda/tree/3b90ac9b3f624bdf1f6f78d02dcd533675d36573/02e_matmul_sm100), at the commit the article pins, `3b90ac9`. That repository has no licence, so none of its code is reproduced here: each section links to its file instead. Where NVIDIA's [CUTLASS](https://github.com/NVIDIA/cutlass) does the same thing, its code is quoted in its place, under its BSD-3-Clause licence, at commit `c01754f`:
 
@@ -51,6 +51,8 @@ What changes from one GPU generation to the next is the instruction for each hal
 ### 2.1 TMA and mbarrier
 
 `cp.async` moves at most 16 bytes per thread per instruction. TMA moves a whole tile, issued by one thread, described on the host by a *tensor map*. `cuTensorMapEncodeTiled` takes the global shape, the global strides in bytes (the innermost has an implied stride of one element), the box to copy and the data type. The kernel gives TMA only the coordinates of the box.
+
+TMA works in what PTX calls the *async proxy*. The article's picture of that is a separate device: the threads of the CTA and TMA only see each other's data after an explicit synchronisation. The barrier below is that synchronisation.
 
 An *mbarrier* is an 8-byte word in shared memory with two counts:
 
@@ -257,15 +259,17 @@ The CuTe tutorial does the same with a copy atom for `tcgen05.ld`, here one 32-b
 
 ## 3. 128-byte loads and swizzling
 
-The 128-byte swizzle is the widest TMA offers. TMA swizzles in 16-byte chunks: within each 128-byte row, the eight chunks are permuted by the row's position in a group of 8. Each row now holds 64 BF16 values of K.
+Swizzling shuffles data in shared memory so that reads which happen together fall in different memory banks. The 128-byte swizzle is the widest TMA offers. TMA swizzles in 16-byte chunks: within each 128-byte row, the eight chunks are permuted by the row's position in a group of 8. Each row now holds 64 BF16 values of K.
 
 ![Chunk c of row r goes to chunk c XOR (r mod 8)](gau-nernst/swizzle-128b.svg)
+
+The rule for the layout grows with it. Without a swizzle, each piece of 8 rows × 16 bytes has to be contiguous. With the 128-byte swizzle, each piece of 8 rows × 128 bytes is, shuffled inside in units of 16 bytes.
 
 All the canonical layouts, from no swizzle to 128 bytes, have the shape $((8, m), (16\text{ B}, 2k))$ and differ only in their strides. For the 128-byte mode, SBO is $8 \times 128 = 1{,}024$ bytes and LBO isn't used. The changes in the kernel are small:
 
 - **Tensor map:** an inner dimension of 64 elements, 128 bytes, and `CU_TENSOR_MAP_SWIZZLE_128B`. In 3D the view is $(64, M, K/64)$ with strides of $2K$ and 128 bytes and a box of $(64, B_M, B_K/64)$.
 - **Descriptor:** SBO = 1,024, and swizzle mode 2 in bits 61 to 63.
-- **MMA:** inside each 64-wide column, two K16 MMAs 32 bytes apart. Across columns, a step of $B_M \cdot 128$ bytes.
+- **MMA:** inside each 64-wide column, two K16 MMAs 32 bytes apart. Across columns, a step of $B_M \cdot 128$ bytes. The descriptor holds one address, and it is worked out as if nothing were shuffled, from the first row. The hardware finds the other rows.
 
 In CuTe this is one layout atom, and the layout it gives prints as `Sw<3,4,3>`, the same 3-bit XOR of 16-byte chunks:
 
@@ -403,7 +407,7 @@ v3 reaches 939.61 TFLOP/s, 35% more than v2b.
 
 ## 5. Warp specialisation
 
-Now one warp only issues TMA and another only issues MMAs, each from one elected thread (`elect.sync`), so the other 31 threads of those warps do nothing. Each stage has a TMA barrier and an MMA barrier, both with one arrival. A fence makes the freshly initialised barriers visible to the asynchronous proxy that TMA and the Tensor Cores use.
+Now one warp only issues TMA and another only issues MMAs, each from one elected thread (`elect.sync`), so the other 31 threads of those warps do nothing. The MMA warp also stops waiting for each stage's multiplies before it issues the next stage's. It only has to make sure that TMA doesn't refill a buffer the multiplies still read, which is what the second barrier of each stage is for. Each stage has a TMA barrier and an MMA barrier, both with one arrival. A fence makes the freshly initialised barriers visible to the asynchronous proxy that TMA and the Tensor Cores use.
 
 ![The TMA warp fills stages, the MMA warp empties them, and a third barrier hands the finished accumulator to the epilogue](gau-nernst/warp-roles.svg)
 
@@ -535,7 +539,7 @@ A cluster of two CTAs can run one MMA together. With `.cta_group::2`, MMA_M goes
 
 Only CTA 0 issues the MMA. So both CTAs' TMA copies must count on CTA 0's barrier, which the article reaches by clearing the cluster-rank bit of the shared memory address (`& 0xFEFFFFFF`, a trick taken from CUTLASS code, in place of `mapa`) and arriving with `shared::cluster`. CTA 0's `tcgen05.commit` with `.cta_group::2` and a multicast mask of `0b11` then signals the MMA barrier in both CTAs. The PTX rule is that a multicast signal goes to the same offset in every destination CTA, so the shared memory layout must be the same in both.
 
-The same rule explains how one CTA can multiply data that is in two places. CTA 0's descriptors hold only its own local addresses. The hardware reads the other half from the same offset in the other CTA. The article didn't find this in the PTX manual; it learnt it on the GPU MODE Discord. All the `tcgen05` instructions of a kernel must also agree: either every one uses `.cta_group::1`, or every one uses `.cta_group::2`, the allocation included.
+The same rule explains how one CTA can multiply data that is in two places. CTA 0's descriptors hold only its own local addresses. The hardware reads the other half from the same offset in the other CTA. A descriptor couldn't name a remote address anyway, because it keeps only the low 18 bits. The article's guess is that each CTA's Tensor Cores use their own half of A, and read B half from their own shared memory and half from the other's. The article didn't find this in the PTX manual; it learnt it on the GPU MODE Discord. All the `tcgen05` instructions of a kernel must also agree: either every one uses `.cta_group::1`, or every one uses `.cta_group::2`, the allocation included. And CTA 1 has to keep the space for barriers it never uses, because giving it to something else would shift everything after it.
 
 The block numbering changes too, so that the two CTAs of a cluster are neighbours along M: with `GROUP_M = 2`, $m = \lfloor b / (2 n_\text{grid}) \rfloor \cdot 2 + (b \bmod 2)$ and $n = \lfloor b/2 \rfloor \bmod n_\text{grid}$ ([`matmul_v5.cu`](https://github.com/gau-nernst/learn-cuda/blob/3b90ac9b3f624bdf1f6f78d02dcd533675d36573/02e_matmul_sm100/matmul_v5.cu#L34-L36)).
 
@@ -641,7 +645,9 @@ v5 reaches 1,302.29 TFLOP/s, only 8% more than v4, which the article finds disap
 
 **Looking inside the kernel.** Without Nsight Compute, the article times events inside the kernel: each warp reads a clock register at the start and end of each step, the times go to global memory, and the host writes them as a Chrome trace to view in Perfetto ([`profiler.h`](https://github.com/gau-nernst/learn-cuda/blob/3b90ac9b3f624bdf1f6f78d02dcd533675d36573/02e_matmul_sm100/profiler.h)). In v5's trace, the Tensor Cores sat idle during each tile's epilogue and set-up.
 
-**The change.** v6 launches 148 CTAs, one per SM, and each walks the tiles with a stride of 148, so set-up happens once. Tensor memory holds two accumulators: with $B_N \le 256$, two of them fit in 512 columns. Six warps share the work: one for TMA, one for MMA, and four for the epilogue, the fewest that can read all of tensor memory. Two producer and consumer pairs connect them: TMA to MMA through shared memory, and MMA to the epilogue through tensor memory.
+**The change.** v6 launches 148 CTAs, one per SM, and each walks the tiles with a stride of 148, so set-up happens once. Tensor memory holds two accumulators: with $B_N \le 256$, two of them fit in 512 columns. Six warps share the work: one for TMA, one for MMA, and four for the epilogue, the fewest that can read all of tensor memory. Two producer and consumer pairs connect them: TMA to MMA through shared memory, and MMA to the epilogue through tensor memory. The first turns once per K step, the second once per tile.
+
+One detail changes in the main loop. Until now a stage was simply the K step modulo the number of stages. Now the TMA and MMA warps keep going from tile to tile, so the stage number has to carry on across tiles instead of starting again at 0.
 
 ![While the epilogue reads one accumulator, the MMA warp fills the other with the next tile](gau-nernst/persistent-tmem.svg)
 

@@ -346,7 +346,7 @@ But the compiler treats the two differently. Values that are the same in every t
 
 ## 4. Optimisation 2: K = 256 and a pipeline
 
-The A and B slots are 128 bytes wide, the width of one 128-byte swizzle, but the baseline filled only 96 bytes of each. Filling them, so that a slot holds K = 256, needs a different plan for the MMAs, because 256 is not a multiple of 96.
+The A and B slots are 128 bytes wide, the width of one 128-byte swizzle, but the baseline filled only 96 bytes of each. Filling them is more efficient for TMA. But a slot that holds K = 256 needs a different plan for the MMAs, because 256 is not a multiple of 96.
 
 The answer is a fixed group of K = 768, three slots, written out by hand. Its eight K = 96 steps start at different offsets in their slots, and two of them, steps 2 and 5, run from one slot into the next:
 
@@ -373,7 +373,9 @@ static __device__ __forceinline__ uint32_t ab_desc_lo_straddle(
 }
 ```
 
-Each A and B slot is committed as free after the last MMA that reads it. For the first and third slots of a group that is right away. The second slot's commit waits until the next scale copies have been issued, which the code's comment calls a measured placement. The scale copies for each pair of steps are issued before the steps themselves:
+Each A and B slot is committed as free after the last MMA that reads it. For the first and third slots of a group that is right away. The second slot's commit waits until the next scale copies have been issued, which the code's comment calls a measured placement. The article explains that putting the copy first keeps copies and multiplies from serialising.
+
+It also says why the copies don't get a warp of their own. Once Cluster Launch Control needs a warp, there is often none to spare, and at FP4 speed the extra barriers would cost a little too. The scale copies for each pair of steps are issued before the steps themselves:
 
 [`gemm2.cuh`, lines 700–734](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm2.cuh#L700-L734). Comments marked `>>` are added here.
 
@@ -477,7 +479,7 @@ for (int k = 0; k < EPI_BANDS; ++k) {
     }
 ```
 
-That gave **6.822 PFLOP/s**, 2.2%. Freeing the accumulator after only the 36 shared columns, in place of two whole bands, was 0.5% slower, so it was dropped.
+That gave **6.822 PFLOP/s**, 2.2%. Freeing the accumulator after only the 36 shared columns, in place of two whole bands, was 0.5% slower, so it was dropped. A band of 32 columns also needs only 32 registers per thread, so there is no need to move registers between warps as on Hopper.
 
 ## 6. Optimisation 4: 256-bit stores
 
@@ -530,7 +532,7 @@ static __device__ __forceinline__ void st_global_na_ef_b256(
 constexpr bool GRID_IN_CLUSTERS = true;
 ```
 
-The compiled code needs fewer `BSSY`/`BSYNC` pairs, and registers drop from 62 to 52. **7.441 PFLOP/s**, 0.3%.
+Without that promise the compiler can't be sure every warp is full, and it guards each instruction that a whole warp has to reach together. The compiled code now needs fewer `BSSY`/`BSYNC` pairs, and registers drop from 62 to 52. **7.441 PFLOP/s**, 0.3%.
 
 ## 9. Optimisation 7: skip the dead tail
 
@@ -604,7 +606,7 @@ if (b64 != 0u) {
 
 ## 11. Hardware-aware scheduling
 
-Up to now the tiles were handed out in order, down M first. Neighbouring tiles then share B, but not A. The {doc}`H100 worklog <pranjal-h100>` grouped tiles into pockets so that both get reused. Here that didn't help:
+Up to now the tiles were handed out in order, down M first. Neighbouring tiles then share B, but not A. The {doc}`H100 worklog <pranjal-h100>` grouped tiles into pockets so that both get reused. The article's explanation for what follows comes later: a good local order can still lose if groups of SMs push each other's data out of L2, and nothing coordinates them. Here the pockets didn't help:
 
 | Order | PFLOP/s |
 |---|---|
@@ -615,7 +617,7 @@ Up to now the tiles were handed out in order, down M first. Neighbouring tiles t
 
 A GB300 is two dies, with 152 SMs and about 128 MB of L2 between them. Each address has a home side, chosen by a hash of the address, and each SM has a near side, its own die. A dependent `atomicAdd` to the near side takes about 148 ns and to the far side about 344 ns, 2.3 times as long.
 
-The side of an address is the parity of the physical address under the mask `0x1EF000`, flipped by a phase for each 2 MB slab. So each 4 KB piece lives on one side, and neighbouring slabs can map the opposite way. The article adds that the longer trip hardly slows a GEMM by itself, because TMA keeps many requests in flight. The article credits the A100 whitepaper, a talk by Citadel, a footnote in the H100 worklog and ademeure's QuickRunCUDA.
+The side of an address is the parity of the physical address under the mask `0x1EF000`, flipped by a phase for each 2 MB slab. So each 4 KB piece lives on one side, and neighbouring slabs can map the opposite way. The article adds that the longer trip hardly slows a GEMM by itself, because TMA keeps many requests in flight. What matters more, it says, is how large the L2 is in effect. It suggests that without coordination the same data can end up resident in both halves. The article credits the A100 whitepaper, a talk by Citadel, a footnote in the H100 worklog and ademeure's QuickRunCUDA.
 
 **Splitting the SMs.** Timing each SM against one shared address sorts them into two groups. Not every GPU splits evenly: the article saw 76/76, 72/80 and 74/78 SMs, which is 38/38, 36/40 and 37/39 clusters. The two CTAs of a cluster were always on the same side.
 

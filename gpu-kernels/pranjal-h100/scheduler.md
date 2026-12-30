@@ -22,6 +22,21 @@ while (schedule.next(num_block_m, num_block_n)) {
     num_block_m = num_block_m * CLUSTER_M + rank_m;
 ```
 
+The rank in the pair comes from a second register, read into the same variable that held the cluster's number:
+
+[`matmul_11.cuh`, lines 379–381](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L379-L381). Comments marked `>>` are added here.
+
+```cpp
+// >> %cluster_ctarank: 0 or 1, this CTA's place in its cluster
+asm volatile("mov.u32 %0, %cluster_ctarank;\n" : "=r"(rank) :);
+// >> CLUSTER_N = 1: rank_m is the rank itself
+uint32_t rank_m = rank / CLUSTER_N;
+// >> always 0 here
+uint32_t rank_n = rank % CLUSTER_N;
+```
+
+Before this line `rank` is the number of the cluster, which picks the list. After it, `rank` is the CTA's place in the pair, which picks its half of the tile.
+
 ## How the list is made
 
 Unlike the schedulers of kernels 6 to 10, which compute the next tile from a formula, kernel 11's order is worked out on the host, once, and handed to the GPU as a list per cluster.
@@ -93,6 +108,31 @@ The coordinates are in cluster tiles, so (m, n) covers rows $256m$ to $256m + 25
 | Rank 1 | 384–511 | 2304–2559 |
 
 ![An 8 × 8 Hilbert curve: each quarter fills a 4 × 4 square before moving on](hilbert.svg)
+
+**From a number to a point.** `d2xy` turns the position on the curve into a grid point. It reads the number two bits at a time, from the smallest square up. The two bits say which quarter of the square the point is in, and `rot` turns the square so that the curve comes in and goes out at the right corners:
+
+[`matmul_11.cuh`, lines 550–561](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L550-L561). Comments marked `>>` are added here.
+
+```cpp
+void d2xy(int n, int d, int& x, int& y) {
+    int rx, ry, s, t = d;
+    x = y = 0;
+    // >> s: the side of the square built so far, 1, 2, 4, ...
+    for (s = 1; s < n; s *= 2) {
+        // >> the two bits that pick a quarter
+        rx = 1 & (t/2);
+        ry = 1 & (t ^ rx);
+        // >> turn what is there already
+        rot(s, x, y, rx, ry);
+        // >> then move it into its quarter
+        x += s * rx;
+        y += s * ry;
+        t /= 4;
+    }
+}
+```
+
+On a 2 × 2 grid the points are (0, 0), (0, 1), (1, 1), (1, 0). Each step moves by one row or one column, and that stays true at every size.
 
 **What the order buys.** At the $s$-th call of `next()`, cluster $c$ is on curve point $64s + c$. So in each round all 64 clusters work on one stretch of 64 consecutive points of the curve. For a $16 \times 16$ grid, a stretch of 64 starting at a multiple of 64 is exactly one $8 \times 8$ quarter of the grid. Round 0 is the quarter at rows 0–7 and columns 0–7, round 1 rows 0–7 and columns 8–15, round 2 rows 8–15 and columns 8–15, and round 3 rows 8–15 and columns 0–7. Inside a round, all the clusters need only 8 strips of A and 8 strips of B, $8 \cdot 256$ rows and columns each, and consecutive rounds share one side of their square. A round is a way of counting, not a step the clusters take together. Nothing synchronises them, so one cluster can start round 2 while a slower one is still in round 1.
 
