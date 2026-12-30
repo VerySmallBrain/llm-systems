@@ -37,47 +37,6 @@ constexpr int N_EPI_WARPS  = 4;      // warps 0-3
 
 A group is the smallest K that fills a whole number of both kinds of slot: 768 is the least common multiple of 256 and 192. So the group is written out by hand, and its eight MMAs always start at the same places in their slots, as the {doc}`article's section 4 <../pranjal-nvfp4>` shows.
 
-### How K is split
-
-The kernel works out the groups and the tail from K:
-
-[`gemm9.cuh`, lines 1268–1271](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm9.cuh#L1268-L1271). Comments marked `>>` are added here.
-
-```cpp
-// >> 8192 / 768 = 10 full groups, 512 values left
-const int full_groups = K / 768;
-// >> 512 / 96, rounded up: 6 multiplies in the tail
-const int tail_cells  = (K - full_groups * 768 + (MMA_K - 1)) / MMA_K;
-// >> two multiplies per scale slot: 3 slots
-const int t_sf        = (tail_cells + 1) / 2;   // live SF slots in the tail
-// >> the tail counts as a group of its own: 11
-const int num_groups  = full_groups + (tail_cells ? 1 : 0);
-```
-
-[`gemm9.cuh`, lines 1277–1283](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm9.cuh#L1277-L1283). Comments marked `>>` are added here.
-
-```cpp
-// >> 512
-const int k_rem   = K - full_groups * 768;
-// >> 512 % 96 = 32, so the last 2 multiplies can be K = 64
-const int b64_try = (k_rem % 96 == 64) ? 1 : (k_rem % 96 == 32) ? 2 : 0;
-// >> and the other 4 stay K = 96: 4 × 96 + 2 × 64 = 512
-const int a64     = tail_cells - b64_try;
-const int b64     = (b64_try != 0 && k_rem % 32 == 0 && a64 >= 0 &&
-                     !(a64 & 1)) ? b64_try : 0;
-// Live A/B tail windows on the K64 path (b == 0 keeps all 3).
-// >> 512 values are 256 bytes: 2 A/B slots, not 3
-const int t_win   = b64 ? (k_rem / 2 + 127) / 128 : 3;
-```
-
-| Per tile, at K = 8192 | Full groups | Tail | Total |
-|---|---|---|---|
-| A/B slots | 10 × 3 | 2 | 32 |
-| Scale slots | 10 × 4 | 3 | 43 |
-| Multiplies | 10 × 8 | 6 | 86 |
-
-All four roles use these same numbers. If one of them counted a slot that the others skip, the rings would get out of step and the kernel would lock up.
-
 ### How often each value is loaded
 
 As in the {doc}`block-scaled kernel's sizes <../block-scaled/sizes>`, count the output tiles that need a value. The tile is 256 wide in both directions, so:

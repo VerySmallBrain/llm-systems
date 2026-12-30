@@ -49,7 +49,6 @@ self.cta_tile_shape_mnk = (
 | Each CTA's part of the tile | `cta_tile_shape_mnk` | 128 × 128 | 128 × 256 |
 | One K step | `bK` | 64 | 64 |
 | K steps per tile | `k_tile_cnt` | 8192 / 64 = 128 | 4096 / 64 = 64 |
-| Threads per CTA | `threads_per_cta` | 6 warps × 32 = 192 | 192 |
 | One piece of output | `epi_tile` | 128 × 32, so 4 pieces per CTA | not staged in shared memory |
 
 ### How often each value is loaded
@@ -140,25 +139,6 @@ For NVIDIA's example:
 - 18,432 bytes are left, which is two more output stages: **4 output stages**.
 
 gau-nernst's v6 stores C straight from registers, so it keeps no output stages. NVIDIA's code has the same option, and with the TMA store turned off `num_c_stage` is 0. For v6's 256 × 256 tile that gives (232,448 − 1,024) / 32,768 = 7.06, so **7 input stages**, which is exactly what `matmul_v6.cu` uses. Its shared memory is $7 \times 32{,}768 = 229{,}376$ bytes, with its barriers declared separately.
-
-**What the 1,024 bytes are for.** They are set aside for barriers, and the kernel uses 172 of them:
-
-[`dense_gemm_persistent.py`, lines 590–597](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L590-L597). Comments marked `>>` are added here.
-
-```py
-@cute.struct
-class SharedStorage:
-    # >> 8 full and 8 empty, 8 bytes each: 128
-    ab_full_mbar_ptr: cute.struct.MemRange[cutlass.Int64, self.num_ab_stage * 2]
-    # >> 2 full and 2 empty: 32
-    acc_full_mbar_ptr: cute.struct.MemRange[
-        cutlass.Int64, self.num_acc_stage * 2
-    ]
-    # >> one for the end, when the pair frees tensor memory: 8
-    tmem_dealloc_mbar_ptr: cutlass.Int64
-    # >> where the address of the allocated columns is left: 4
-    tmem_holding_buf: cutlass.Int32
-```
 
 ## Tensor memory: accumulators
 

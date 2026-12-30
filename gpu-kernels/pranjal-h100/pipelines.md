@@ -208,29 +208,6 @@ if (wg_idx == 0) {
         }
 ```
 
-`arrive_cluster` is how a consumer reaches a barrier in the other CTA:
-
-[`matmul_11.cuh`, lines 275–286](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L275-L286). Comments marked `>>` are added here.
-
-```cpp
-__device__ void arrive_cluster(uint64_t* bar, uint32_t cta_id, uint32_t count=1) {
-    uint32_t smem_addr = static_cast<uint32_t>(__cvta_generic_to_shared(bar));
-    // Call arrive on barrier stored in SM number `cta_id`
-    // Use mapa.shared instruction to access other SM's barrier.
-    asm volatile(
-        "{\n"
-        ".reg .b32 remAddr32;\n"
-        // >> mapa: from this CTA's address to the same place in CTA cta_id
-        "mapa.shared::cluster.u32  remAddr32, %0, %1;\n"
-        // >> then one arrival there
-        "mbarrier.arrive.shared::cluster.b64  _, [remAddr32], %2;\n"
-        "}"
-        :: "r"(smem_addr), "r"(cta_id), "r"(count));
-}
-```
-
-It works because both CTAs lay out shared memory the same way, so an address differs only in which CTA it belongs to. For its own CTA the code uses the same path.
-
 The other 63 K steps are the same with `ScaleD = 1`:
 
 [`matmul_11.cuh`, lines 469–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L469-L490).
@@ -336,7 +313,6 @@ The barriers on the other side are local. Each CTA's consumers wait only on thei
 | Wait | Who takes part | What it proves |
 |---|---|---|
 | `barrier.cluster`, once at the start | all 768 threads of the pair | both CTAs have set up their barriers and tile lists |
-| `setmaxnreg.inc`, once at the start | the 256 consumer threads of one CTA | the producer warpgroup has given up its registers with `setmaxnreg.dec`, so there are enough to take |
 | `empty[i]` | the producer thread of each CTA waits; four arrivals, one per consumer of the pair | no consumer still reads that stage |
 | `full[i]` | the 256 consumer threads of one CTA wait | A and B of that K step have landed in this CTA |
 | `bar.sync 1, 256` | the 256 consumer threads of one CTA | both halves of `sC` are written |

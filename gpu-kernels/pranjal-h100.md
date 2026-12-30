@@ -157,7 +157,7 @@ Each block has 128 threads, one warpgroup, and computes a $64 \times 64$ tile, t
 
 ### 4.2 Loads with TMA
 
-`wgmma` reads its operands from shared memory in a fixed, swizzled layout. The swizzle avoids conflicts between the memory banks. But the layout is awkward to produce by hand, and NVIDIA's documentation describes it wrongly, according to the article. The Tensor Memory Accelerator (TMA) solves both problems. It is a copy engine that moves a multi-dimensional tile between global and shared memory and applies the swizzle on the way. One thread issues the copy, and the others wait on a barrier.
+`wgmma` reads its operands from shared memory in a fixed, swizzled layout that is awkward to produce by hand, and which NVIDIA's documentation describes wrongly, according to the article. The Tensor Memory Accelerator (TMA) solves both problems. It is a copy engine that moves a multi-dimensional tile between global and shared memory and applies the swizzle on the way. One thread issues the copy, and the others wait on a barrier.
 
 The host describes each matrix to TMA once, as a *tensor map*. Here the box is $B_K$ elements along K by $B_M$ rows, with the 128-byte swizzle:
 
@@ -289,7 +289,7 @@ Each thread knows which entries of D it holds from its thread number and registe
 }
 ```
 
-This kernel reaches 317 TFLOP/s, ten times kernel 1. The article adds that Boehm's A6000 gets to 92% of its peak without Tensor Cores, which an H100 can't.
+This kernel reaches 317 TFLOP/s, ten times kernel 1.
 
 ## 5. Kernel 3: larger output tiles
 
@@ -540,7 +540,7 @@ void runKernel5(int M, int N, int K, bf16 *A, bf16 *B, bf16 *C, int *DB) {
 
 ### 9.1 Persistent blocks
 
-Section 6 showed the store taking 4,572 cycles, enough time to load $4572 / 1415 \approx 3.2$ chunks. In kernels 2 to 5 a block's store is followed by nothing: the block ends, and the next block has to start its loads from scratch. Kernel 6 launches one block per SM instead, and each block computes tile after tile. While the consumers store one tile, the producer is already loading the next. The two don't get in each other's way: here the store goes from registers to global memory, and the loads go into shared memory.
+Section 6 showed the store taking 4,572 cycles, enough time to load $4572 / 1415 \approx 3.2$ chunks. In kernels 2 to 5 a block's store is followed by nothing: the block ends, and the next block has to start its loads from scratch. Kernel 6 launches one block per SM instead, and each block computes tile after tile. While the consumers store one tile, the producer is already loading the next.
 
 ### 9.2 Scheduling and L2
 
@@ -603,9 +603,7 @@ void runKernel6(int M, int N, int K, bf16 *A, bf16 *B, bf16 *C, int *DB) {
 :::{admonition} Where the code and the article differ
 :class: my-word
 
-The article says the first attempt at kernel 6 fell from "about 640" TFLOP/s to 400, though it measured kernel 5 at 631.
-
-It first launches 132 blocks, one per SM, and only later settles on 128. The code of kernel 6, and of every kernel after it, has `NUM_SM = 128`, so four SMs stay idle by design.
+The article first launches 132 blocks, one per SM, and only later settles on 128. The code of kernel 6, and of every kernel after it, has `NUM_SM = 128`, so four SMs stay idle by design.
 :::
 
 ## 10. Kernel 7: faster barriers

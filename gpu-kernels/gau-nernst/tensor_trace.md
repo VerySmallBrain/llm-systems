@@ -6,66 +6,6 @@ The names say two things. The small letter just before the last capital is the m
 
 ## Main loop I: A and B from global to shared memory
 
-### Two objects everything is cut by: the tiled MMA and the cluster
-
-Almost every tensor on this page is partitioned by one of two objects, so they come first. The first describes the multiply:
-
-[`dense_gemm_persistent.py`, lines 303–311](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L303-L311). Comments marked `>>` are added here.
-
-```py
-def _create_tiled_mma(self):
-    return utils.sm100.make_trivial_tiled_mma(
-        self.a_dtype,
-        self.a_major_mode,
-        self.b_major_mode,
-        self.acc_dtype,
-        # >> one CTA or a pair
-        self.cta_group,
-        # >> M and N of the whole tile
-        self.mma_tiler[:2],
-    )
-```
-
-| `tiled_mma` | In NVIDIA's example |
-|---|---|
-| `shape_mnk`, one multiply | 256 × 128 × 16 |
-| `thr_id`, the CTAs that share it | 2 |
-
-*Trivial* means that one multiply covers the whole tile in M and N, so nothing has to be repeated along those. `tiled_mma.get_slice(0)` or `get_slice(1)` is one CTA's half.
-
-The second says where a CTA is in its cluster:
-
-[`dense_gemm_persistent.py`, lines 345–354](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L345-L354). Comments marked `>>` are added here.
-
-```py
-# >> split the cluster's M and N into (V, M, N, K)
-self.cluster_layout_vmnk = cute.tiled_divide(
-    cute.make_layout((*self.cluster_shape_mn, 1)),
-    (tiled_mma.thr_id.shape,),
-)
-
-# Compute number of multicast CTAs for A/B
-# >> pairs that share a tile of A: those along N
-self.num_mcast_ctas_a = cute.size(self.cluster_layout_vmnk.shape[2])
-# >> pairs that share a tile of B: those along M
-self.num_mcast_ctas_b = cute.size(self.cluster_layout_vmnk.shape[1])
-self.is_a_mcast = self.num_mcast_ctas_a > 1
-self.is_b_mcast = self.num_mcast_ctas_b > 1
-```
-
-V is the CTA's place in its pair, and M and N are the pair's place in the cluster:
-
-| CTA in the cluster | 2 × 1 cluster: (V, M, N, K) | 4 × 2 cluster |
-|---|---|---|
-| 0 | (0, 0, 0, 0) | (0, 0, 0, 0) |
-| 1 | (1, 0, 0, 0) | (1, 0, 0, 0) |
-| 2 | | (0, 1, 0, 0) |
-| 3 | | (1, 1, 0, 0) |
-| 4 | | (0, 0, 1, 0) |
-| 5 to 7 | | (1, 0, 1, 0), (0, 1, 1, 0), (1, 1, 1, 0) |
-
-So `block_in_cluster_coord_vmnk[2]`, the N place, is what splits a shared load of A, and `[1]`, the M place, is what splits a shared load of B. In NVIDIA's example both are always 0: there is only one pair, and nothing to share outside it.
-
 ### On the host: the TMA atom and the bytes to expect
 
 The layout of A in shared memory is made first, with every stage in it:
