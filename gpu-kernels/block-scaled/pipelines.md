@@ -166,7 +166,7 @@ ab_pipeline.producer_tail(ab_producer_state)
 
 The TMA load warp works on one pipeline only: it fills AB. At the start of a tile it sets its K count back to 0, while the stage index carries on from the tile before. It then looks at the first stage with `producer_try_acquire()`, which checks whether the stage is empty without waiting for it. The answer is passed to `producer_acquire()`. If the stage was empty, the warp goes straight on. If not, this is the line where it stops until the MMA warp has released that stage.
 
-Each K step issues four loads, one each for A, B, SFA and SFB. In the two-CTA case the leader's `producer_acquire()` arms the full barrier for the pair. Each CTA has 28,672 bytes of input storage per stage, so the transaction count for the pair is 2 × 28,672 = 57,344 bytes. The transfers update the barrier as data arrives. The stage becomes full when the last byte arrives, so the warp never has to commit it. The producer can advance its own cursor as soon as it has issued the loads. The consumer still has to wait for the data. Several stages can then be in different conditions at once: one being consumed, another already loaded, another still receiving data.
+Each K step issues four loads, one each for A, B, SFA and SFB. In the two-CTA case the leader's `producer_acquire()` arms the full barrier for the pair. Each CTA has 28,672 bytes of input storage per stage, so the transaction count for the pair is 2 × 28,672 = 57,344 bytes. That counts every byte that lands. SFB lands twice, once in each CTA, so only 55,296 of those bytes are different. The transfers update the barrier as data arrives. The stage becomes full when the last byte arrives, so the warp never has to commit it. The producer can advance its own cursor as soon as it has issued the loads. The consumer still has to wait for the data. Several stages can then be in different conditions at once: one being consumed, another already loaded, another still receiving data.
 
 At the start of tile 1, `count` is back at 0 and `index` is 4. After stages 4, 5 and 6, the index wraps to 0 and the phase flips. This distinguishes the new use of stage 0 from the previous one. When the tiles run out, `producer_tail()` waits for the last used input stage to be released.
 
@@ -327,6 +327,8 @@ For a 256-wide tile, the release moves inside the loop. The fence waits for the 
 
 Warp 0 also handles TMEM allocation. At the end of the kernel, the epilogue frees TMEM before `c_pipeline.producer_tail()` waits for the remaining stores to finish reading `sC`. Those stores take their input from shared memory, so they no longer need the accumulator.
 
+Two kinds of meeting join threads, not stages. The MMA warp and the four epilogue warps, 160 threads, meet once at the start, so that all of them see the tensor memory address. The 128 epilogue threads meet twice for each output piece.
+
 #### All three together
 
 Here tiles 0, 1, 2 and 3 count successive tiles in one pair's assigned sequence. The numbers in the table are physical stage indices. Bold marks reuse, where the producer may have to wait.
@@ -366,13 +368,21 @@ The full propagation is therefore:
 1. the AB ring fills
 1. TMA load warp blocks at `ab_pipeline.producer_acquire()`
 
+Say TMA never finishes reading C stage 0 after tile 0's first store. Warp 0 waits after its third commit, and the other epilogue warps wait at the second barrier. The fourth piece can't use stage 0, so accumulator 0 stays taken.
+
+The MMA warp can still fill accumulator 1 with tile 1. For tile 2 it needs accumulator 0 again, and stops.
+
+The loader keeps going. It fills stages 1 to 4 with tile 2, then stages 5, 6 and 0 with the first three K steps of tile 3. The fourth K step of tile 3 needs stage 1, and there it stops too.
+
+This is one possible sequence. Which part stalls first depends on how long each one takes.
+
 The important point is that the pipelines do not need an explicit synchronization primitive spanning all three levels. **Backpressure crosses each pipeline boundary through the warp that is simultaneously a consumer of one buffered resource and a producer of the next.** The epilogue transmits pressure from C-store to ACC; the MMA warp transmits pressure from ACC to AB. The standalone TMA load warp is therefore simply the upstream endpoint of this chain, not a missing software consumer of the C-store pipeline.
 
 ## Backpressure between CTAs
 
 Everything above follows the pipeline states of one CTA, though the running example is a pair: the leader issues the multiply for both CTAs, and a slow epilogue in either can delay reuse of the pair's accumulator. Two of the pipelines also reach across CTAs, so a slow CTA can hold up the others.
 
-**Loading.** Within a pair, the two CTAs hold complementary parts of A and B. Each loads its own 128 rows of A and 64 rows of B, and in NVIDIA's suggested 2 × 1 cluster A, B and SFA are not multicast. SFB is the exception: it uses a separate multicast layout, which is why each CTA holds the full SFB tile. In a larger cluster, several pairs can need the same input. Pairs working on the same rows of C need the same A tile, and pairs working on the same columns need the same B tile. Each one loads part of the shared tile and multicasts it to the rest, so a stage gets written by its neighbours as well. Before loading, the TMA warp has to wait until every MMA group that uses that input has freed that stage:
+**Loading.** Within a pair, the two CTAs hold complementary parts of A and B. Each loads its own 128 rows of A and 64 rows of B, and in NVIDIA's suggested 2 × 1 cluster A, B and SFA are not multicast. SFB is the exception: it uses a separate multicast layout, which is why each CTA holds the full SFB tile. Neither CTA loads all of it. Each loads half and multicasts that half to both. For a 128-wide tile the halves are split along K, 128 values each. For a 256-wide tile they are split along N, 128 rows of B each. In a larger cluster, several pairs can need the same input. Pairs working on the same rows of C need the same A tile, and pairs working on the same columns need the same B tile. Each one loads part of the shared tile and multicasts it to the rest, so a stage gets written by its neighbours as well. Before loading, the TMA warp has to wait until every MMA group that uses that input has freed that stage:
 
 ```py
 num_tma_producer = self.num_mcast_ctas_a + self.num_mcast_ctas_b - 1

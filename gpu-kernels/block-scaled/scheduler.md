@@ -81,6 +81,10 @@ In 2-CTA mode, CTA-level M indices `2q` and `2q + 1` both map to logical MMA M i
 
 Both CTAs still instantiate and walk their scheduler loop. The leader performs `acc_pipeline.producer_acquire(...)`, waits on the AB stage, performs the SFA/SFB `tcgen05.cp` copies, issues the cute.gemm(...) that maps to the `tcgen05.mma` work, releases the consumed AB stage, and finally commits the completed ACC stage.
 
+In NVIDIA's example, C has 32 rows and 64 columns of pair tiles. Take tile number 34. 34 = 1 × 32 + 2, so it is row 2 of column 1.
+
+The leader has CTA row 4: rows 512–639 of C, columns 128–255. The other CTA has CTA row 5: rows 640–767, the same columns.
+
 ## The loop every warp runs
 
 ```py

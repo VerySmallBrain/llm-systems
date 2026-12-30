@@ -321,6 +321,25 @@ The kernel selects the accumulator once for this output tile, before the K loop.
 | `tCtAcc`<br>`= tCtAcc_base[(None, None, None, acc_stage_index)]`<br>`:= (MMA, MMA_M, MMA_N)` | TMEM view of `tCtAcc_base`. Selected by `acc_stage_index`, the current accumulator stage. **Destination of the multiply.** |
 :::
 
+### What one multiply uses
+
+| Input | What picks it | When it changes |
+|---|---|---|
+| `tCtAcc` | `acc_stage_index` | once per output tile |
+| `tCrA`, `tCrB` | `ab_consumer_state.index` for the stage, `kblock_idx` for the slice | stage every K step, slice every multiply |
+| SFA, SFB | `kblock_idx`, among the columns filled for this K step | columns refilled every K step, pointer moved every multiply |
+| `ACCUMULATE` | off for the first multiply of the tile, then on | reset at the next tile |
+
+The `r` in `tCrA` can mislead. The multiply reads A and B from shared memory through descriptors. Making the fragment doesn't load them into registers.
+
+### Why SFB sometimes starts two columns later
+
+SFB always comes in groups of 128 rows of B. A 64-wide tile is half a group, so two neighbouring tiles share one, and the odd tile starts 64 rows in.
+
+A 192-wide tile is one and a half groups. Tile 0 uses groups 0 and 1, tile 1 uses groups 1 and 2, and tile 1 again starts 64 rows into its first group.
+
+In tensor memory every 32 rows take one column, so 64 rows are two columns. The 128-wide and 256-wide tiles always start at a group, so they need no shift.
+
 ## Epilogue I, Tensor Trace, TMEM to RMEM
 
 ### tcgen05.ld copy operation

@@ -100,12 +100,12 @@ A 256-wide tile breaks this. Two accumulators would take 512 columns on their ow
 
 ## What changes with the tile
 
-| MMA tile | Input stages | Accumulators | Output stages |
-|---|---|---|---|
-| 128 × 128, one CTA | 5 | 2 | 5 |
-| 256 × 128, a pair | 7 | 2 | 3 |
-| 256 × 192, a pair | 6 | 2 | 2 |
-| 256 × 256, a pair | 5 | 1 stage, 2 overlapping positions | 4 |
+| MMA tile | One input stage, per CTA | Input stages | Accumulators | Output stages |
+|---|---|---|---|---|
+| 128 × 128, one CTA | 36,864 bytes | 5 | 2 | 5 |
+| 256 × 128, a pair | 28,672 bytes | 7 | 2 | 3 |
+| 256 × 192, a pair | 34,816 bytes | 6 | 2 | 2 |
+| 256 × 256, a pair | 38,912 bytes | 5 | 1 stage, 2 overlapping positions | 4 |
 
 ## What the counts decide
 
