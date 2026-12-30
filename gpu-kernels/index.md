@@ -1,3 +1,84 @@
 # GPU kernel programming
 
-How the GPU runs a kernel, and how to write fast ones.
+How the GPU runs a kernel, and how to write fast ones. The course follows ten articles by [Colfax Research](https://research.colfax-intl.com/blog/), one page per article, and matches each one to an example kernel written by NVIDIA.
+
+:::{note}
+This is the plan. None of the ten pages is written yet.
+:::
+
+## The ten pages
+
+| | Article | NVIDIA code to follow | Match |
+|---|---|---|---|
+| 1 | [TMA](https://research.colfax-intl.com/tutorial-hopper-tma/) | [`wgmma_tma_sm90.cu`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/cute/tutorial/hopper/wgmma_tma_sm90.cu#L149-L185) for loading, with short excerpts from [`tma_store.py`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/python/CuTeDSL/experimental/primitives/tma/tma_store.py) and [`tma_multicast.py`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/python/CuTeDSL/experimental/primitives/tma/tma_multicast.py) for storing and multicast. | Closest |
+| 2 | [WGMMA](https://research.colfax-intl.com/cutlass-tutorial-wgmma-hopper/) | [`wgmma_sm90.cu`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/cute/tutorial/hopper/wgmma_sm90.cu) | Same |
+| 3 | [Pipelining](https://research.colfax-intl.com/cutlass-tutorial-design-of-a-gemm-kernel/) | [`wgmma_tma_sm90.cu`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/cute/tutorial/hopper/wgmma_tma_sm90.cu#L206-L254) for the main loop, where the same threads load and compute. [`dense_gemm_persistent.py`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/python/CuTeDSL/cute/hopper/kernel/dense_gemm/dense_gemm_persistent.py) shows the second design, where separate threads do each job. | Closest |
+| 4 | [Stream-K](https://research.colfax-intl.com/cutlass-tutorial-persistent-kernels-and-stream-k/) | [`blackwell_gemm_streamk.cu`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/74_blackwell_gemm_streamk/blackwell_gemm_streamk.cu) | Closest |
+| 5 | [Blackwell 1: Tensor Memory](https://research.colfax-intl.com/cutlass-tutorial-writing-gemm-kernels-using-tensor-memory-for-nvidia-blackwell-gpus/) | [`01_mma_sm100.cu`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/cute/tutorial/blackwell/01_mma_sm100.cu) | Same |
+| 6 | [Blackwell 2: clusters](https://research.colfax-intl.com/cutlass-tutorial-gemm-with-thread-block-clusters-on-nvidia-blackwell-gpus/) | [`03_mma_tma_multicast_sm100.cu`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/cute/tutorial/blackwell/03_mma_tma_multicast_sm100.cu). Then [`04_mma_tma_2sm_sm100.cu`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/cute/tutorial/blackwell/04_mma_tma_2sm_sm100.cu). The article uses both. | Same |
+| 7 | [Blackwell 3: FP4 and FP6](https://research.colfax-intl.com/cutlass-tutorial-sub-byte-gemm-on-nvidia-blackwell-gpus/) | [`10_minimal_tensor_mma_fp8.py`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/python/CuTeDSL/experimental/primitives/tutorial/10_minimal_tensor_mma_fp8.py). It uses the same instruction, but with FP8 values. | Closest |
+| 8 | [Blackwell 4: block scaling](https://research.colfax-intl.com/cutlass-tutorial-hardware-supported-block-scaling-with-nvidia-blackwell-gpus/) | [`dense_blockscaled_gemm_persistent.py`](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_blockscaled_gemm_persistent.py). An earlier version of the file, the one the notes were written from. | Same |
+| 9 | [Cluster Launch Control](https://research.colfax-intl.com/dynamic-persistent-tile-scheduling-with-cluster-launch-control-clc-on-nvidia-blackwell-gpus/) | [`dense_gemm_persistent_dynamic.py`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent_dynamic.py) | Same |
+| 10 | [NVFP4 on RTX Pro](https://research.colfax-intl.com/cutlass-tutorial-nvfp4-blockscaled-gemm-on-nvidia-rtx-pro-blackwell-gpus-sm12x/) | [`dense_blockscaled_gemm_persistent_cooperative.py`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/python/CuTeDSL/cute/blackwell_geforce/kernel/blockscaled_gemm/dense_blockscaled_gemm_persistent_cooperative.py) | Closest |
+
+**Same** means the code in the article or in the notes comes from that file. **Closest** means the article uses its own code, or a changed version, so NVIDIA's file shows the same idea in different lines. All the files are in [CUTLASS](https://github.com/NVIDIA/cutlass), NVIDIA's library of matrix multiplication kernels.
+
+## Inside each page
+
+Each page follows its article from top to bottom. At every point that needs explaining, it has three things:
+
+1. a link to that part of the article
+2. the matching lines of NVIDIA's code
+3. a question in a box, with its answer underneath, like this
+
+:::{admonition} Question
+:class: question
+
+Does TMA multicast increase the number of bytes a barrier waits for?
+:::
+
+No. A 16 KB tile sent to two CTAs lands in both, but each CTA has its own barrier in its own shared memory, and that barrier waits for its own 16 KB.
+
+## Working rules
+
+- **The article stays on Colfax's site.** Each page links to it and quotes a few words at most.
+- **NVIDIA's code is quoted under its BSD-3 licence**, with the copyright notice.
+- **Questions stay as they were first written.** An answer gives the point, then the reason, then one example.
+- **Every answer is checked** against a line of code or NVIDIA's documentation. Where the first answer was never clear, it is worked out again from the source.
+- **One main file per page.** A second file is only used for something the main one doesn't show.
+
+## At the back
+
+Seven walkthroughs of matrix multiplication kernels, from plain CUDA to 4-bit numbers on Blackwell Ultra. They stand on their own and are not matched to the articles.
+
+| | Written up from | GPU | Numbers |
+|---|---|---|---|
+| 1 | [Lei Mao](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/) | RTX 3090 | FP32 |
+| 2 | [Simon Boehm](https://siboehm.com/articles/22/CUDA-MMM) | RTX A6000 | FP32 |
+| 3 | [Amanzhol Salykov](https://salykova.github.io/sgemm-gpu) | RTX 3090 | FP32 |
+| 4 | [Pranjal Shankhdhar](https://cudaforfun.substack.com/p/outperforming-cublas-on-h100-a-worklog) | H100 | BF16 |
+| 5 | [gau-nernst](https://gau-nernst.github.io/tcgen05/) | B200 | BF16 |
+| 6 | [NVIDIA CUTLASS](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_blockscaled_gemm_persistent.py) | B200 | NVFP4 |
+| 7 | [Pranjal Shankhdhar](https://cudaforfun.substack.com/p/outperforming-cublas-on-nvfp4) | GB300 | NVFP4 |
+
+Two sets of notes sit beside them:
+
+- **CUDA GEMM optimisation**, on the same kernels as walkthrough 1.
+- **Tensor trace, pipelines and scheduler**, on the full kernel behind Blackwell 4.
+
+Walkthrough 5 can only quote short excerpts, because its repository has no licence.
+
+## Still to settle
+
+Points to work out or get right as each page is written.
+
+| Page | Point |
+|---|---|
+| TMA | What type each `auto` in the kernel is |
+| WGMMA | What the permutation of the MMA atom does, and how to read the layout printed for `tCrA` |
+| Blackwell 2 | In `ArithTuple(0,128)`, the 128 is an offset along M, not K |
+| Blackwell 3 | There are no notes yet, so this page starts from scratch |
+| Blackwell 4 | The block32 layouts are not worked out yet |
+| Blackwell 4 | In the MXF8 diagram, the four columns hold the four groups of 32 rows, and the four bytes in each cell hold the K steps |
+| Blackwell 4 | Whether a persistent kernel starts loading its next tile before the current one is finished |
+| CUDA GEMM | Each element of B is loaded $T_A$ times, not $T_B$, and each thread makes $B_K/B_Y$ loads for the B tile, not $B_K/B_X$ |
