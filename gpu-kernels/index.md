@@ -3,7 +3,7 @@
 How the GPU runs a kernel, and how to write fast ones. The course follows ten articles by [Colfax Research](https://research.colfax-intl.com/blog/), one page per article, and matches each one to an example kernel written by NVIDIA.
 
 :::{note}
-This is the plan. Of the ten pages, {doc}`TMA <colfax/tma>`, {doc}`Hopper 1 <colfax/hopper-1>`, {doc}`Hopper 2 <colfax/hopper-2>`, {doc}`Hopper 3 <colfax/hopper-3>`, {doc}`Blackwell 1 <colfax/blackwell-1>`, {doc}`Blackwell 2 <colfax/blackwell-2>`, {doc}`Blackwell 4 <colfax/blackwell-4>`, {doc}`Cluster Launch Control <colfax/cluster-launch-control>` and {doc}`nvfp 1 <colfax/nvfp-1>` are up so far. All of them have the notes woven in. The first part of the back section is up: [`dense_blockscaled_gemm_persistent.py`](block-scaled/source.md).
+Nine of the ten pages are up: {doc}`TMA <colfax/tma>`, {doc}`Hopper 1 <colfax/hopper-1>`, {doc}`Hopper 2 <colfax/hopper-2>`, {doc}`Hopper 3 <colfax/hopper-3>`, {doc}`Blackwell 1 <colfax/blackwell-1>`, {doc}`Blackwell 2 <colfax/blackwell-2>`, {doc}`Blackwell 4 <colfax/blackwell-4>`, {doc}`Cluster Launch Control <colfax/cluster-launch-control>` and {doc}`nvfp 1 <colfax/nvfp-1>`, each with the notes woven in. Blackwell 3 waits until it has notes. The first part of the back section is up: [`dense_blockscaled_gemm_persistent.py`](block-scaled/source.md).
 :::
 
 ## The ten pages
@@ -29,15 +29,15 @@ Each page follows its article from top to bottom. At every point that needs expl
 
 1. a link to that part of the article
 2. the matching lines of NVIDIA's code
-3. a question in a box, with its answer underneath, like this
+3. the notes, beside the passage they clear up: questions in blue, wording in yellow, and points for further learning in grey, like this
 
-:::{admonition} Question
-:class: question
+:::{admonition} My question
+:class: my-q
 
-Does TMA multicast increase the number of bytes a barrier waits for?
-:::
+**Does TMA multicast increase the number of bytes a barrier waits for?**
 
 No. A 16 KB tile sent to two CTAs lands in both, but each CTA has its own barrier in its own shared memory, and that barrier waits for its own 16 KB.
+:::
 
 ## Working rules
 
@@ -76,11 +76,11 @@ Points to work out or get right as each page is written.
 |---|---|
 | TMA | What type each `auto` in the kernel is |
 | WGMMA | What the permutation of the MMA atom does, and how to read the layout printed for `tCrA` |
-| Blackwell 2 | In `ArithTuple(0,128)`, the 128 is an offset along M, not K |
+| Blackwell 2 | Settled on the page: in `ArithTuple(0,128)`, the 128 is an offset along M, not K |
 | Blackwell 3 | There are no notes yet, so this page starts from scratch |
 | Blackwell 4 | The block32 layouts are not worked out yet |
-| Blackwell 4 | In the MXF8 diagram, the four columns hold the four groups of 32 rows, and the four bytes in each cell hold the K steps |
-| Blackwell 4 | Whether a persistent kernel starts loading its next tile before the current one is finished |
+| Blackwell 4 | Settled on the page: in the MXF8 diagram, the four columns hold the four groups of 32 rows, and the four bytes in each cell hold the K steps |
+| Blackwell 4 | Settled on the page: this kernel's TMA warp starts the next tile's loads as soon as stages are free |
 
 ```{toctree}
 :hidden:
