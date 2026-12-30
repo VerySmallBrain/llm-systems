@@ -63,7 +63,7 @@ Seven walkthroughs of matrix multiplication kernels, from plain CUDA to 4-bit nu
 
 Two sets of notes sit beside them:
 
-- **CUDA GEMM optimisation**, on the same kernels as walkthrough 1.
+- **CUDA GEMM Optimization**, on the same kernels as walkthrough 1: a {doc}`preface on the variable names <cuda-gemm/names>`, then one page per rung, from {doc}`rung 0 <cuda-gemm/rung-0>` to {doc}`rung 5 <cuda-gemm/rung-5>`.
 - **`dense_blockscaled_gemm_persistent.py`**, the full kernel behind Blackwell 4: its {doc}`complete source <block-scaled/source>`, then four pages: {doc}`sizes <block-scaled/sizes>`, {doc}`tensor trace <block-scaled/tensor_trace>`, {doc}`scheduler <block-scaled/scheduler>` and {doc}`pipelines <block-scaled/pipelines>`.
 
 Walkthrough 5 can only quote short excerpts, because its repository has no licence.
@@ -81,7 +81,6 @@ Points to work out or get right as each page is written.
 | Blackwell 4 | The block32 layouts are not worked out yet |
 | Blackwell 4 | In the MXF8 diagram, the four columns hold the four groups of 32 rows, and the four bytes in each cell hold the K steps |
 | Blackwell 4 | Whether a persistent kernel starts loading its next tile before the current one is finished |
-| CUDA GEMM | Each element of B is loaded $T_A$ times, not $T_B$, and each thread makes $B_K/B_Y$ loads for the B tile, not $B_K/B_X$ |
 
 ```{toctree}
 :hidden:
