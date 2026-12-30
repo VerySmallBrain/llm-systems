@@ -137,6 +137,17 @@ Pipelines <gau-nernst/pipelines>
 ```
 ```{toctree}
 :hidden:
+:caption: Pranjal Shankhdhar: NVFP4
+
+Outperforming cuBLAS on NVFP4 <pranjal-nvfp4>
+Complete source <pranjal-nvfp4/source>
+Sizes and buffers <pranjal-nvfp4/sizes>
+Tensor trace <pranjal-nvfp4/tensor_trace>
+Scheduler <pranjal-nvfp4/scheduler>
+Pipelines <pranjal-nvfp4/pipelines>
+```
+```{toctree}
+:hidden:
 :caption: Colfax articles
 
 TMA <colfax/tma>
