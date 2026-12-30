@@ -177,7 +177,7 @@ class ModelRunner:
 
 All four runners call `run_model()`. The LM head gathers the local logit matrices onto GPU 0, where `logits` contains the complete $(2,151936)$ matrix. The other three runners receive `None`. The two `self.rank == 0` checks ensure that only the runner on GPU 0 prepares the temperatures and calls its sampler.
 
-**Where do the two temperatures come from?** In the inference script, we supplied a single `SamplingParams()` for prompts A and B. When the engine created a separate `Sequence` for each prompt, each sequence stored the temperature from that configuration.
+**Where do the two temperatures come from?** The inference script in [llm_engine.py](llm_engine.md#construct-a-sequence-for-each-prompt) supplies a single `SamplingParams()` for prompts A and B. When the engine created a separate `Sequence` for each prompt, each sequence stored the temperature from that configuration.
 
 ```python
 # sequence.py — Sequence.__init__

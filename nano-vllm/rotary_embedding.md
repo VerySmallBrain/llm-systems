@@ -431,7 +431,7 @@ What is being rotated, and how do token position and feature-pair position deter
 
 The caller supplies projected, head-normalised query and key tensors. The argument `x` of `apply_rotary_emb(x, cos, sin)` is the entire query tensor on the first call and the entire key tensor on the second call, not a selected token or head. At $P=1$, their shapes are $(N,16,128)$ and $(N,8,128)$ respectively. Here $N$ counts all tokens processed in the current forward pass, potentially from multiple sequences.
 
-`x1, x2 = torch.chunk(x.float(), 2, dim=-1)` first converts the input to FP32 and then splits the last dimension of length 128 into two dimensions of length 64. The token and head axes remain unchanged. For queries:
+`x1, x2 = torch.chunk(x.float(), 2, dim=-1)` first converts the input to FP32 and then splits the last dimension of length 128 into two halves of length 64. The token and head axes remain unchanged. For queries:
 
 $$
 \underbrace{(N,16,128)}_{x}\longrightarrow\underbrace{(N,16,64)}_{x_1},\quad\underbrace{(N,16,64)}_{x_2}
@@ -454,8 +454,6 @@ The split does not create a separate explicit axis of length two; the two coordi
 #### 1.4 Determine the rotation angle — two independent notions of position
 
 Initialisation — `RotaryEmbedding.__init__`
-
-Let $N$ be the number of tokens in the current forward pass and $h$ the number of heads of the input ($h_q$ for queries or $h_{kv}$ for keys at $P=1$).
 
 | Initialisation tensor | Shape | Meaning |
 | --- | --- | --- |

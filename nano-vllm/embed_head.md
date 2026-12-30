@@ -10,7 +10,7 @@
 
 Source file: [layers/embed_head.py](https://github.com/GeeeekExplorer/nano-vllm/blob/main/nanovllm/layers/embed_head.py).
 
-{doc}`qwen3.py <qwen3>` establishes the dense embedding lookup and vocabulary projection that surround the decoder layers. This chapter explains how the input embedding and LM head distribute their weight matrices across multiple GPUs. The input embedding reconstructs the complete hidden representation of each token, while the LM head assembles the vocabulary logits required for next-token prediction. The construction and loading mechanisms build directly on {doc}`linear.py <linear>` and {doc}`loader.py <loader>`.
+{doc}`qwen3.py <qwen3>` establishes the dense embedding lookup and vocabulary projection that surround the decoder layers. This chapter explains how the input embedding and LM head distribute their weight matrices across multiple GPUs. The input embedding reconstructs the complete hidden representation of each token, while the LM head assembles the vocabulary logits required for next-token prediction. The construction and loading mechanisms build directly on {doc}`linear.py <linear>`. Both {doc}`qwen3.py <qwen3>` and {doc}`loader.py <loader>` come later in the course, and this chapter can be read before them.
 
 ## Model parameters — Qwen3-0.6B
 

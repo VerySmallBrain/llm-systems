@@ -139,7 +139,7 @@ B has a 3,000-token prompt. The scheduler considers B three times, but the model
 max_num_batched_tokens: int = 16384
 # Number of sequences the scheduler may select at once.
 max_num_seqs: int = 512
-# Configured length of one sequence, including its completion.
+# Intended length of one sequence, including its completion. Not enforced.
 max_model_len: int = 4096
 ```
 

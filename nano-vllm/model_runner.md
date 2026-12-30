@@ -363,6 +363,8 @@ def write_shm(self, method_name, *args):
 
 The segment always has a capacity of 1 MiB, but a serialised command can have a different length on each step. Rank 0 uses a simple message format: four bytes containing the message length, followed immediately by the message itself. For example, if the serialised command were 300 bytes, `n.to_bytes(4, "little")` would represent 300 as the four bytes `[44, 1, 0, 0]`. Bytes `[0:4]` hold that length and bytes `[4:304]` hold the payload. A worker can recover exactly the message for that step without reading the unused portion of the segment or any bytes left over from a longer previous message.
 
+**What if the command does not fit in the segment?** Rank 0 does not check. If `data` is longer than the space left in `self.shm.buf`, the assignment raises a `ValueError`. With the default limits, prompts with nothing cached stay far below 1 MiB, because a prefill batch computes at most 16,384 positions. A shared prefix changes this. During prefill, `__getstate__()` sends every token ID of a sequence, including those whose keys and values are already cached. A batch of 300 prompts that share 2,048 cached tokens and add 50 each computes only 15,000 positions, but its command takes about 2.6 MB.
+
 **Notifying the workers.** Writing the bytes alone does not tell a worker that a new command is ready. After both writes, rank 0 calls `set()` on each of its three events, setting the notification flag for each worker. Each worker waiting on its own event is now free to read the complete command.
 
 ```python
@@ -685,9 +687,9 @@ return self.model.compute_logits(self.model(input_ids, positions))
 
 The token IDs are consumed by the embedding layer, and the positions by RoPE. The context provides execution metadata to the attention layers and LM head without requiring every intermediate forward method to receive all these fields as arguments.
 
-**`@torch.inference_mode()`.** Both `run_model()` and `capture_cudagraph()` carry this decorator, which the excerpts leave out. It tells PyTorch that no gradients will be calculated. PyTorch then stops recording operations for a backward pass and does not keep the intermediate tensors that such a pass would need. The model’s weights are `nn.Parameter` objects, which ask for gradients by default, so without the decorator every forward pass would use that extra memory.
-
 This is a design choice: the input tensors could have been stored in `Context` too, but the developer chose to keep the model's primary inputs explicit.
+
+**`@torch.inference_mode()`.** Both `run_model()` and `capture_cudagraph()` carry this decorator, which the excerpts leave out. It tells PyTorch that no gradients will be calculated. PyTorch then stops recording operations for a backward pass and does not keep the intermediate tensors that such a pass would need. The model’s weights are `nn.Parameter` objects, which ask for gradients by default, so without the decorator every forward pass would use that extra memory.
 
 ### Contrasting decode preparation
 
@@ -808,9 +810,13 @@ self.graph_pool = None
 
 With the default configuration, each runner allocates persistent buffers large enough to accommodate 512 simultaneous decode sequences. Each sequence can address up to 16 physical blocks, corresponding to the configured maximum context length of 4,096 tokens. Each output row holds 1,024 hidden features.
 
+**Nothing keeps a request within those 16 blocks.** The scheduler never compares a request with `max_model_len`. A sequence with 4,097 known tokens needs a seventeenth block, so its block table no longer fits the buffer. The next decode raises a `RuntimeError` when the runner copies the table.
+
 During `capture_cudagraph()`, the default device is still CUDA, so all six tensors are allocated on the runner's selected GPU. However, the default floating-point dtype applies only to `outputs`, since the other tensors explicitly specify their dtypes. `input_ids` and `positions` use `int64` for indexing, while `slot_mapping`, `context_lens` and `block_tables` use `int32` to match the attention and cache-kernel interfaces. Only after graph capture does the runner restore the default device and floating-point dtype.
 
 Rather than capture a graph for every possible batch size, the runner captures selected sizes. A batch can use the smallest available graph that accommodates it: three sequences use the four-row graph, five use the eight-row graph, and seventeen use the 32-row graph. This trades off the cost of capturing many graphs against the cost of executing unused rows. Beyond the initial powers of two, the fixed spacing of 16 limits the number of spare rows to at most 15 in the default configuration.
+
+**A batch can also be too large for every graph.** The sizes above 8 are multiples of 16. With `max_num_seqs = 100`, the largest graph has 96 rows, so a decode batch of 97 to 100 sequences finds none and raises `StopIteration`. Unless `enforce_eager=True`, set `max_num_seqs` to a multiple of 16, or to 8 or less.
 
 ### Capturing the model's forward pass
 

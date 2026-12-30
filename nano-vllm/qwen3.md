@@ -10,7 +10,7 @@
 
 Source file: [models/qwen3.py](https://github.com/GeeeekExplorer/nano-vllm/blob/main/nanovllm/models/qwen3.py).
 
-This chapter synthesises the preceding computational primitives. FlashAttention is treated as a mathematical black box; cache mechanics are deferred.
+This chapter synthesises the preceding computational primitives. FlashAttention is treated as a mathematical black box; {doc}`attention.py <attention>` covers the cache mechanics.
 
 ## Model parameters — Qwen3-0.6B
 
