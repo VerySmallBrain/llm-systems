@@ -64,7 +64,7 @@ One input stage holds everything a CTA needs for one K step:
 | SFB | 128 × 16 | 2,048 |
 | **One input stage** | | **28,672** |
 
-B is only 64 rows because the pair shares it: each CTA stores half.
+B is only 64 rows because the pair shares it: each CTA stores half. SFB is not halved the same way. Each CTA stores the scale factors for all 128 rows of the B tile.
 
 One output stage holds one 128 × 32 piece in FP16, which is 8,192 bytes.
 
@@ -91,6 +91,8 @@ A CTA has 512 columns of tensor memory. One 128 × 128 accumulator takes 128 col
 | SFA | 16 |
 | SFB | 16 |
 | **Used** | **288 of 512** |
+
+These are the columns the kernel uses. It allocates all 512, whatever the tile, so here the other 224 are left empty.
 
 The code keeps **2 accumulators**, as two separate pipeline stages, for every tile except a 256-wide one. It doesn't work this out from the space left, as it does for the input stages. The multiply can fill one while the epilogue empties the other.
 

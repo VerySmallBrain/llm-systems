@@ -402,7 +402,7 @@ The C-store pipeline is best understood as a **single software producer walking 
 
 For each epilogue subtile, the epilogue warps select the physical C stage explicitly with `c_buffer = (num_prev_subtiles + subtile_idx) % self.num_c_stage` and populate that stage through `RMEM → sC[c_buffer]`. After the required synchronization, `epilog_warp_id[0]` launches the asynchronous store `TMA: sC[c_buffer] → GMEM`. The store pipeline is then advanced with `c_pipeline.producer_commit()` and `c_pipeline.producer_acquire()` before that physical stage can eventually be reused.
 
-From the software control-flow perspective, there is therefore only one **visible software cursor** over the C-stage ring: the epilogue's `c_buffer` selection, which progresses, with two stages, as `C0 → C1 → C0 → C1 → ...`.
+From the software control-flow perspective, there is therefore only one **visible software cursor** over the C-stage ring: the epilogue's `c_buffer` selection, which progresses, with the three stages of the running example, as `C0 → C1 → C2 → C0 → ...`.
 
 That does **not**, however, mean that one cursor performs both the write and the read. Once `C0` has been handed to TMA, the TMA engine may continue asynchronously reading `C0` while the epilogue warps have already advanced to `C1` and are filling it. The epilogue cursor determines which stage is being **produced into and eventually reused**; the corresponding consumption of that stage is performed asynchronously by the TMA hardware after the store has been launched.
 

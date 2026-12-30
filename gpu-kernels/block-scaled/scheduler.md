@@ -19,7 +19,7 @@ The scheduler does **not** schedule the K reduction. Once the M/N/L work tile is
 NVIDIA's scheduler numbers the output tiles down each column of C, then moves to the next column. Each number covers one cluster's worth of tiles. The rule has three parts:
 
 - **Start:** a cluster begins at its own number in the grid.
-- **Next:** it jumps ahead by the number of clusters that are running.
+- **Next:** it jumps ahead by the number of clusters that were launched. That number is fixed at launch, so it doesn't change when a cluster finishes early.
 - **Stop:** it ends when its number goes past the last tile.
 
 Take a 512 × 256 output with 128 × 128 tiles. That is 4 rows and 2 columns, so 8 tiles. With three clusters of one CTA each:
@@ -32,7 +32,7 @@ Take a 512 × 256 output with 128 × 128 tiles. That is 4 rows and 2 columns, so
 
 The whole order is fixed before the first tile starts, so this is not a queue. Each cluster owns its list of tiles, and a fast cluster can't take one from a slow one.
 
-Cluster Launch Control works more like a queue. A cluster asks for its next tile when it is free, so which cluster gets which tile is not decided in advance. A faster cluster ends up doing more tiles.
+Cluster Launch Control works more like a queue. A cluster asks for its next tile when it is free, so which cluster gets which tile is not decided in advance. It asks by trying to cancel a cluster that has not launched yet. If the cancel succeeds, it takes over that cluster's tile. A faster cluster can end up doing more tiles.
 
 ## One scheduler per warp role
 
