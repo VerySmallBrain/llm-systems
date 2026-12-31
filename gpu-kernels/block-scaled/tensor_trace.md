@@ -241,6 +241,25 @@ In the tables below, the left column holds everything about the shape of a tenso
 | `tAsSFA[(None, ab_producer_state.index)]`<br>`:= ((atom_v, rest_v))` | SMEM view of `tAsSFA`. Selected by `ab_producer_state.index`, the current physical pipeline stage. **Destination of the copy.** |
 :::
 
+### A, B and SFB, beside SFA
+
+SFA stands for all four inputs here. A, B and SFB go through the same calls under their own names, such as `gA_mkl`, `gB_nkl` and `gSFB_nkl`. This is where they differ:
+
+| Input | Cut by | Rows each CTA keeps | One stage | Tile picked by |
+|---|---|---|---|---|
+| A | `tiled_mma` | 128 | 32,768 values, 16,384 bytes | M |
+| SFA | `tiled_mma` | 128 | 2,048 scales, 2,048 bytes | M |
+| B | `tiled_mma` | 64 | 16,384 values, 8,192 bytes | N |
+| SFB | `tiled_mma_sfb` | 128 | 2,048 scales, 2,048 bytes | N, halved for a 64-wide tile |
+
+`tiled_mma_sfb` is a second tiled MMA that the kernel makes only for SFB. It describes a multiply done by one CTA, with N rounded up to a multiple of 128. Cutting by it leaves each CTA with all 128 rows, where `tiled_mma` would leave it with half.
+
+### Where a CTA is in its cluster
+
+The cluster coordinate in the tables above has four parts, (V, M, N, K). V is the CTA's place in its pair. M and N are the pair's place in the cluster. In a 2 × 1 cluster the two CTAs are (0, 0, 0, 0) and (1, 0, 0, 0). CTAs that differ in N share a tile of A, and those that differ in M share a tile of B.
+
+SFB has a layout of its own, `cluster_layout_sfb_vmnk`, made for multiplies of one CTA. In it the same two CTAs are (0, 0, 0, 0) and (0, 1, 0, 0). They differ in M, so they count as sharing a tile. That is why SFB is multicast inside a pair and B isn't.
+
 ## Main Loop II, Tensor Trace, SMEM to TMEM (SFA)
 
 ```py

@@ -94,6 +94,8 @@ A CTA has 512 columns of tensor memory. One 128 × 128 accumulator takes 128 col
 
 These are the columns the kernel uses. It allocates all 512, whatever the tile, so here the other 224 are left empty.
 
+One K step has 2,048 bytes of SFA. `tcgen05.cp` writes the same scales into all four groups of 32 lanes, so a column holds only 32 × 4 = 128 different bytes. 2,048 / 128 = 16 columns. The code gets there another way: 128 rows / 32, times 4 multiplies. SFB is the same here, and twice that for a 256-wide tile.
+
 The code keeps **2 accumulators**, as two separate pipeline stages, for every tile except a 256-wide one. It doesn't work this out from the space left, as it does for the input stages. The multiply can fill one while the epilogue empties the other.
 
 A 256-wide tile breaks this. Two accumulators would take 512 columns on their own, and the scale factors need 48 more, which makes 560. The code then sets `num_acc_stage` to 1: one pipeline stage with two accumulator positions, which overlap by 48 columns. That is the `overlapping_accum` case, and it is why that case has to release its accumulator early.
