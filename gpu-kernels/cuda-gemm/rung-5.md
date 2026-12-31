@@ -188,6 +188,11 @@ __global__ void gemm_v06_vectorized(
 }
 ```
 
+```{image} index-chain.svg
+:alt: The whole chain of indices, from the matrix C to the outputs one thread writes. The block tile, the warp, the layer, the thread and the register tile each add one jump to the row and one to the column. In the example they add up to row 202, column 228. The layers are drawn flat by outputs and stacked by threads.
+:target: ../../_images/index-chain.svg
+```
+
 :::{admonition} My question
 :class: my-q
 
