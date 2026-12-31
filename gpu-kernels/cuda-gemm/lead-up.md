@@ -342,27 +342,13 @@ Why does the transposed vectorized GEMM kernel require compile-time divisibility
 
 Each compile-time check guarantees that one of the vectorized memory operations can partition its contiguous dimension into complete vectors of `NE_PER_VEC` elements.
 
-- `static_assert(BK % NE_PER_VEC == 0U);` ensures that the **A global-memory tile load** can partition each row of the `BM × BK` tile into contiguous vectors.
+- `static_assert(BK % NE_PER_VEC == 0U);` ensures that the **A global-memory tile load** can partition each row of the `BM × BK` tile into contiguous vectors. With `BK = 14`, a row would split as `4 + 4 + 4 + 2`, and this loader has no way to load the last two elements. The dot-product reduction doesn't need this check, because it goes through K one position at a time.
 - `static_assert(BN % NE_PER_VEC == 0U);` ensures that the **B global-memory tile load** can partition each row of the `BK × BN` tile into contiguous vectors.
 - `static_assert(BM * sizeof(T) % sizeof(VECTOR_TYPE) == 0U);`, in the loader, is the same rule for `BM`. After the transpose, each row of `BKBM_shared[BK][BM]` holds `BM` values, so this ensures that each row is a whole number of vectors. The row splits into `BM / TM` slices of `TM` values. Each thread needs one slice, and its values sit side by side, so they can be loaded into `TM_reg_cache` as vectors.
 - `static_assert(TN % NE_PER_VEC == 0U);` ensures that each thread's register tile `TN_reg_cache` contains an integer number of vectors when loading from `BKBN_shared`. The results are also written to C in vectors along `TN`.
 - `static_assert(TM % NE_PER_VEC == 0U);` ensures that each thread's register tile `TM_reg_cache` contains an integer number of vectors when loading from `BKBM_shared`.
 
 Therefore, the transposed kernel is designed so that **every contiguous memory access can, in principle, be vectorized.** The transpose changes the contiguous access direction for A from **`BK`** to **`BM`**, which is why the additional requirement on `BM` appears in the transposed implementation.
-
-:::{admonition} Question
-:class: question
-
-If each accumulator is updated by partial dot products that reduce the K dimension, why must `BK` be divisible by `NE_PER_VEC`?
-:::
-
-The divisibility requirement is **not** caused by the dot-product reduction itself. It comes from the **vectorized loads** that bring the `BM × BK` tile of A from global memory into shared memory, which is the first check in the answer above.
-
-The contiguous dimension of that tile is `BK`, so each row of `BK` elements is loaded as vectors of `NE_PER_VEC = sizeof(int4) / sizeof(T)` elements. That is `4` when `T` is `float`. If `BK = 16`, each row takes `16 / 4 = 4` vector loads. If `BK = 14`, the row would split as `14 = 4 + 4 + 4 + 2`. The last two elements would need a separate scalar or masked load, which this loader doesn't have.
-
-Once the tile is in shared memory, the reduction proceeds exactly as it does without vectorized loads. Each `BK_iter` handles one position along K and updates every accumulator: `TMTN_acc[TM_iter][TN_iter] += TM_reg_cache[TM_iter] * TN_reg_cache[TN_iter]`. After all `BK` iterations, each accumulator has received one `BK`-length partial dot product.
-
-So `BK % NE_PER_VEC == 0` is purely a requirement of the **loading** stage. The reduction still processes K one position at a time.
 
 :::{admonition} Question
 :class: question
@@ -376,7 +362,7 @@ For each `BK_iter`, the thread loads: `BKBM_shared[BK_iter][cuda_block_row_idx +
 
 The rest of the row belongs to other threads. It splits into `BM / TM` slices, and each slice is loaded by the `BN / TN` threads whose output tiles sit on those rows of C.
 
-`NV_PER_BK` counts something different: the vectors along **K**, in one row of the original A tile. That is what the loader steps through, because K is the contiguous direction in global memory. After the transpose, the contiguous direction is M, and K is what `BK_iter` steps through, one position at a time.
+`NV_PER_BK` counts in the wrong direction. Picture `BKBM_shared` as `BK` rows of `BM` values. `BK_iter` goes **down** the rows, one at a time, and in each row the thread reads **across** its own slice. So the number of vector loads is how many vectors fit across that slice, which is `NV_PER_TM`. `NV_PER_BK` counts vectors along K, and K now runs down the rows. It belongs to the loader, which reads the original A tile from global memory, where K runs across.
 
 ## Implementation with 2D Block Tiling and 2D Thread Tiling
 
