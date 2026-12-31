@@ -1,5 +1,7 @@
 # Variable name changes
 
+The names on the left are from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
+
 | Lei Mao | Notes |
 |---|---|
 | `BLOCK_TILE_SIZE_Y` | `BM` |
@@ -91,5 +93,3 @@ Add new variables under `cuda_block_linear_thread_idx`:
 |---|---|
 | | added: `cuda_block_row_idx = cuda_block_linear_thread_idx / (BN / TN) * TM` |
 | | added: `cuda_block_col_idx = cuda_block_linear_thread_idx % (BN / TN) * TN` |
-
-The names on the left are from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
