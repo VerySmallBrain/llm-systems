@@ -396,7 +396,7 @@ The important point is that the pipelines do not need an explicit synchronizatio
 
 Everything above follows the pipeline states of one CTA, though the running example is a pair: the leader issues the multiply for both CTAs, and a slow epilogue in either can delay reuse of the pair's accumulator. Two of the pipelines also reach across CTAs, so a slow CTA can hold up the others.
 
-**Loading.** Within a pair, the two CTAs hold complementary parts of A and B. Each loads its own 128 rows of A and 64 rows of B, and in NVIDIA's suggested 2 × 1 cluster A, B and SFA are not multicast. SFB is the exception. Each CTA needs the full SFB tile, so the pair shares the loads through a separate multicast layout. Neither CTA loads all of it. Each loads half and multicasts that half to both. For a 128-wide tile the halves are split along K, 128 values each. For a 256-wide tile they are split along N, 128 rows of B each. In a larger cluster, several pairs can need the same input. Pairs working on the same rows of C need the same A tile, and pairs working on the same columns need the same B tile. Each one loads part of the shared tile and multicasts it to the rest, so a stage gets written by its neighbours as well. Before loading, the TMA warp has to wait until every MMA group that uses that input has freed that stage:
+**Loading.** Within a pair, the two CTAs hold complementary parts of A and B. Each loads its own 128 rows of A and 64 rows of B, and in NVIDIA's suggested 2 × 1 cluster A, B and SFA are not multicast. SFB is the exception. Each CTA needs the full SFB tile, so the pair shares the loads through a separate multicast layout. Neither CTA loads all of it. Each loads half and multicasts that half to both. For a 128-wide tile the halves are split along K: each CTA loads 8 of the 16 scales of every row, which cover 128 values of K. For a 256-wide tile they are split along N: each loads all 16 scales for 128 of the 256 rows of B. In a larger cluster, several pairs can need the same input. Pairs working on the same rows of C need the same A tile, and pairs working on the same columns need the same B tile. Each one loads part of the shared tile and multicasts it to the rest, so a stage gets written by its neighbours as well. Before loading, the TMA warp has to wait until every MMA group that uses that input has freed that stage:
 
 ```py
 num_tma_producer = self.num_mcast_ctas_a + self.num_mcast_ctas_b - 1
@@ -404,7 +404,17 @@ num_tma_producer = self.num_mcast_ctas_a + self.num_mcast_ctas_b - 1
 
 The `- 1` is there because its own release would be counted twice. NVIDIA's suggested cluster is a single pair, so the count is 1. In a 2 × 2 cluster, two pairs share A and the count is 2: each pair also waits for the other. In a 4 × 2 cluster, A and B are each shared by two pairs and the count is 3. Despite its name, `num_tma_producer` sets the size of the AB pipeline's consumer group: it counts the releases a stage needs before it can be reused.
 
-The kernel file doesn't show how SFB's halves are split, but the compiled kernel does. For a 128-wide tile, the SFB load adds this CTA's own offset to its K position. For a 256-wide tile, its K position is the same as SFA's and only its N position differs. `cluster_shape_to_tma_atom_SFB` doesn't set the split. It only chooses whether the load is multicast.
+The kernel file doesn't show how SFB's halves are split, but the compiled kernel does. For a 128-wide tile, the SFB load adds this CTA's own offset to its K position. For a 256-wide tile, its K position is the same as SFA's and only its N position differs. `cluster_shape_to_tma_atom_SFB` doesn't set the split. It picks the kind of load: whether it is multicast, and whether it is made for one CTA or for a pair. The split comes from SFB's own layout and from the TMA partition.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** The split "is set by `cluster_shape_to_tma_atom_SFB`". Then: "It only chooses whether the load is multicast."
+
+**Corrected:** Both were wrong. It returns one of three copy operations, and none of them says which rows or which K a CTA loads.
+
+**The trap:** The name sounds like the place where SFB's loads are planned. To find what a helper decides, read what it returns.
+:::
 
 **Multiplying.** In a pair, each CTA's epilogue empties its own half of the output tile. Only the leader issues the multiply, and it needs both halves free:
 
