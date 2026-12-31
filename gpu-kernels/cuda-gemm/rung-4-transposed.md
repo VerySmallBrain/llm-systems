@@ -238,6 +238,26 @@ Each compile-time check guarantees that one of the vectorized memory operations 
 Therefore, the transposed kernel is designed so that **every contiguous memory access can, in principle, be vectorized.** The transpose changes the contiguous access direction for A from **`BK`** to **`BM`**, which is why the additional requirement `BM % NE_PER_VEC == 0U` appears in the transposed implementation.
 :::
 
+:::{admonition} My question
+:class: my-q
+
+**If each accumulator is updated by partial dot products that reduce the K dimension, why must `BK` be divisible by `NE_PER_VEC`?**
+
+The divisibility requirement is **not** caused by the dot-product reduction itself. Instead, it is required by the **vectorized loads** that bring the `BM × BK` tile of `A` from global memory into shared memory.
+
+Each vectorized load transfers `NE_PER_VEC = sizeof(int4) / sizeof(T)` consecutive elements. Since the contiguous dimension of the `A` tile is `BK`, each `BK`-element row is partitioned into vectors containing `NE_PER_VEC` elements.
+
+Therefore, `static_assert(BK % NE_PER_VEC == 0U);` guarantees that every row can be divided into complete vectors. Without this requirement, the final vector load would contain fewer than `NE_PER_VEC` elements and would require a separate scalar or masked load.
+
+For example, when `T` is `float`, `NE_PER_VEC = 4`. If `BK = 16`, each row is loaded using `16 / 4 = 4` vector loads. However, if `BK = 14`, the row would be partitioned as `14 = 4 + 4 + 4 + 2`, leaving two elements that cannot be loaded by the existing vectorized loader.
+
+Once the tile has been loaded into shared memory, the reduction proceeds exactly as before. Each iteration of `BK_iter` processes one scalar value from the reduction dimension and updates every accumulator: `TMTN_acc[TM_iter][TN_iter] += TM_reg_cache[TM_iter] * TN_reg_cache[TN_iter]`.
+
+After all `BK_iter` iterations have completed, each accumulator has received one `BK`-length partial dot product.
+
+Therefore, `BK % NE_PER_VEC == 0` is purely a requirement of the **vectorized loading** stage. It is **not** a requirement of the reduction stage, which still processes the `K` dimension one scalar at a time.
+:::
+
 ## 2 of 2 Main functions
 
 ```cuda

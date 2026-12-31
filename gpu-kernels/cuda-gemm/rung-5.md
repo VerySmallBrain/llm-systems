@@ -270,5 +270,5 @@ Because both are loaded into the thread's register caches as whole vectors, `NE_
 
 Thus, `TM` supports vectorized register-cache loads, while `TN` supports both vectorized register-cache loads and vectorized global-memory writes.
 
-`TM` only has this rule because A is loaded in vectors too, and the transpose is what makes that possible. In {doc}`4* <rung-4-vectorised>`, a thread's `TM` values sit in a column of shared memory and are loaded one at a time, so only `TN` has to be divisible.
+`TM` only has this rule because A is loaded in vectors too, and the transpose is what makes that possible. Without it, a thread's `TM` values would sit in a column of shared memory and be loaded one at a time, so only `TN` would have to be divisible.
 :::

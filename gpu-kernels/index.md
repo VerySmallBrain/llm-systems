@@ -97,7 +97,6 @@ Naive Implementation with Coalesced Memory Access <cuda-gemm/rung-1>
 Implementation with 2D Block Tiling <cuda-gemm/rung-2>
 Implementation with 2D Block Tiling and 1D Thread Tiling <cuda-gemm/rung-3>
 Implementation with 2D Block Tiling and 2D Thread Tiling <cuda-gemm/rung-4>
-4* 2D block tiling 2D thread tiling vectorised <cuda-gemm/rung-4-vectorised>
 Implementation with 2D Block Tiling and 2D Thread Tiling and Vectorized Memory Access <cuda-gemm/rung-4-transposed>
 Implementation with 2D Block Tiling and 2D Warp Tiling and 2D Thread Tiling and Vectorized Memory Access <cuda-gemm/rung-5>
 ```
