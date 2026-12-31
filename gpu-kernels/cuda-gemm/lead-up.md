@@ -278,6 +278,29 @@ Found by Claude.
 :::{admonition} Question
 :class: question
 
+Why is the A tile transposed in shared memory, but not the B tile?
+:::
+
+So that each thread can load its A values into registers in **vectors of `NE_PER_VEC = 4` values rather than one at a time**.
+
+1. A thread computes a `TM × TN` tile of C. In one `BK_iter`, that takes a **column piece of A** (`TM` values) times a **row piece of B** (`TN` values), all at the same position along K.
+2. A vector load reads values that are next to each other in memory. Each tile is stored row by row, so a vector load only runs **across a row**.
+3. B's piece already lies along a row, so it can be loaded in vectors as it is. A's piece runs down a column, so its values are `BK` apart. Storing the A tile on its side, as `BKBM_shared`, turns that column piece into a row piece.
+
+With the sizes here, `TM = TN = 8`, this is what each thread loads from shared memory in one `BK_iter`:
+
+| | A | B | Total |
+|---|---|---|---|
+| **Not transposed** | 8 single loads | 2 vector loads | 10 |
+| **Transposed** | 2 vector loads | 2 vector loads | 4 |
+
+That saving matters because these loads sit in the innermost part of the kernel. Every thread repeats them in every `BK_iter`.
+
+Only the **copy in shared memory** is transposed. A itself stays as it was in global memory, and the maths doesn't change. The thread multiplies the same values, it just finds them in a different place.
+
+:::{admonition} Question
+:class: question
+
 Why does the load helper transpose the A tile after performing vectorized loads? Doesn't the transpose destroy the vectorization?
 :::
 
