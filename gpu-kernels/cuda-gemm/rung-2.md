@@ -196,30 +196,31 @@ void launch_gemm_kernel_v02(size_t m, size_t n, size_t k, T const* alpha,
 }
 ```
 
-:::{admonition} My question
-:class: my-q
+:::{admonition} Question
+:class: question
 
-**How does global-memory traffic differ within a single CUDA thread block compared with across multiple CUDA thread blocks during cooperative loading?**
+How does global-memory traffic differ within a single CUDA thread block compared with across multiple CUDA thread blocks during cooperative loading?
+:::
 
 The key distinction is that **cooperation eliminates redundancy within a CUDA thread block, whereas CUDA's execution model necessarily introduces redundancy across thread blocks**.
 
 Within a single CUDA thread block, cooperative loading is non-overlapping: each thread is assigned a unique element of the current A and B tiles, so every tile element is loaded exactly once from global memory into shared memory. Consequently, there is no redundant loading within the block, and the threads cooperate to populate a single shared-memory copy of each input tile.
 
 Across neighbouring CUDA thread blocks, however, the situation differs because shared memory is private to each block. Blocks computing adjacent output tiles cannot reuse one another's shared-memory tiles, so they independently reload many of the same input elements. Horizontally adjacent blocks reload the same A tile but different B tiles, while vertically adjacent blocks reload the same B tile but different A tiles. Therefore, **cooperation removes redundant loading only within a thread block; redundancy across thread blocks is an unavoidable consequence of CUDA's block-local shared-memory model**. Although hardware caches may reduce the resulting DRAM traffic, each block logically performs its own independent global-memory loads.
+
+:::{admonition} Question
+:class: question
+
+When considering the first cooperative loading phase (`thread_block_tile_idx = 0`) across all CUDA thread blocks executing in parallel, which regions of matrices $A$ and $B$ are loaded? Describe the answer geometrically.
 :::
-
-:::{admonition} My question
-:class: my-q
-
-**When considering the first cooperative loading phase (`thread_block_tile_idx = 0`) across all CUDA thread blocks executing in parallel, which regions of matrices $A$ and $B$ are loaded? Describe the answer geometrically.**
 
 During the first tile iteration (`thread_block_tile_idx = 0`), each CUDA thread block $(by,bx)$ loads the tiles $A_{by,0}$ and $B_{0,b_x}$ required to compute its assigned output tile. Consequently, the distinct $A$ tiles loaded by the entire grid are $A_{0,0},A_{1,0}, \ldots, A_{T_A-1,0}$ which collectively cover **every row tile of** $A$ but only the **first tile column along the shared $K$-dimension**. Similarly, the distinct B tiles loaded are $B_{0,0}, B_{0,1}, \ldots, B_{0,T_B-1}$ which cover **every column tile of** $B$ but only the **first tile row along the shared $K$-dimension**. Ignoring the final partial-tile boundary case, the first cooperative loading phase therefore accesses exactly the **leftmost $1/T_K$ of** $A$ and the **topmost $1/T_K$ of** $B$, where $T_K$ is the number of tiles along the reduction dimension.
+
+:::{admonition} Question
+:class: question
+
+How many times is each accessed input element loaded from global memory during a single cooperative loading phase?
 :::
-
-:::{admonition} My question
-:class: my-q
-
-**How many times is each accessed input element loaded from global memory during a single cooperative loading phase?**
 
 Although the first cooperative loading phase accesses only the **leftmost $1/T_K$ of** $A$ and the **topmost $1/T_K$ of** $B$, these elements are **not** loaded only once. Because shared memory is private to each CUDA thread block, neighbouring blocks cannot reuse one another's shared-memory tiles.
 
@@ -228,58 +229,57 @@ For a fixed tile $A_{b_y,0}$, every block with the same `blockIdx.y` but a diffe
 Similarly, for a fixed tile $B_{0,b_x}$, every block with the same `blockIdx.x` but a different `blockIdx.y` independently loads that tile. Since there are $T_A$ output tiles in the vertical direction, **every accessed element of $B$ is loaded $T_A$ times**.
 
 The duplication factor is determined by the number of output tiles in the **perpendicular** direction, not by the number of tiles along the shared $K$-dimension.
+
+:::{admonition} Question
+:class: question
+
+How many global-memory loads are performed in total during the first cooperative loading phase?
 :::
-
-:::{admonition} My question
-:class: my-q
-
-**How many global-memory loads are performed in total during the first cooperative loading phase?**
 
 During the first cooperative loading phase, the grid accesses the distinct regions consisting of $M \times B_K$ elements of $A$ and $N \times B_K$ elements of $B$, corresponding to the leftmost $1/T_K$ of $A$ and the topmost $1/T_K$ of $B$. However, each accessed element is independently loaded by multiple CUDA thread blocks because shared memory is private to each block.
 
 Consequently, every accessed element of $A$ is loaded $T_B$ times, while every accessed element of $B$ is loaded $T_A$ times. Therefore, the total number of global-memory loads performed during the first cooperative loading phase is $M B_K T_B + N B_K T_A$.
 
 This expression counts the **actual** global-memory loads performed by all CUDA thread blocks during a single $K$-tile iteration, including the unavoidable duplication arising from CUDA's block-local shared-memory model. It should be distinguished from the **distinct** elements accessed, which comprise only the leftmost $1/T_K$ of $A$ and the topmost $1/T_K$ of $B$.
+
+:::{admonition} Question
+:class: question
+
+If a thread loads multiple elements into shared memory, does it also compute multiple output elements? How are the loading and computation phases related?
 :::
-
-:::{admonition} My question
-:class: my-q
-
-**If a thread loads multiple elements into shared memory, does it also compute multiple output elements? How are the loading and computation phases related?**
 
 No. The shared-memory loading phase and the output computation phase serve two distinct purposes, even though they are executed by the same CUDA threads. The helper function `load_data_to_shared_memory(...)` does **not** create new threads or modify the thread-to-output mapping. Instead, it temporarily assigns each thread the role of **cooperatively loading** one or more elements from global memory into the shared-memory tiles. When the number of elements in the A or B tiles exceeds the number of threads in the block, each thread simply performs multiple loads (typically by iterating over `load_idx`) until the entire tile has been populated.
 
 Once all threads have finished loading and synchronize using `__syncthreads()`, the loading phase ends. Each thread then resumes its original role as a **compute thread**, calculating the partial dot product for the single output element assigned by its `threadIdx` and `blockIdx`. Consequently, **the number of elements a thread loads into shared memory has no relationship to the number of output elements it computes**. A thread may cooperatively load many input values on behalf of the block while still computing exactly one output element. The shared-memory loading routine should therefore be viewed as a cooperative preprocessing stage that prepares data for computation, rather than as part of the thread-to-output mapping.
+
+:::{admonition} Question
+:class: question
+
+Assuming the CUDA thread block dimensions equal the output tile dimensions (i.e. `blockDim.x = B_X` and `blockDim.y = B_Y`), how does the K-tile size determine the number of cooperative loads each thread performs?
 :::
-
-:::{admonition} My question
-:class: my-q
-
-**Assuming the CUDA thread block dimensions equal the output tile dimensions (i.e. `blockDim.x = B_X` and `blockDim.y = B_Y`), how does the K-tile size determine the number of cooperative loads each thread performs?**
 
 In this kernel, each thread computes one output element, so the number of threads in a block is $B_Y B_X$.
 
 The A tile has dimensions $B_YB_K$, sharing its row dimension with the thread block, while the B tile has dimensions $B_KB_X$, sharing its column dimension with the thread block. Assuming the A and B tile sizes are exact multiples of `NUM_THREADS`, the cooperative loads performed by each thread are $\frac{B_YB_K}{B_YB_X}=\frac{B_K}{B_X}$ for $A$ and $\frac{B_KB_X}{B_YB_X}=\frac{B_K}{B_Y}$ for $B$.
 
 Therefore, **the number of cooperative loads each thread performs increases linearly with the K-tile size**. For the A tile, the loads per thread are inversely proportional to the output tile width $B_X$; for the B tile, they are inversely proportional to the output tile height $B_Y$. This relationship directly explains how increasing $B_K$ redistributes the loading work among the threads while leaving the number of output threads unchanged.
+
+:::{admonition} Question
+:class: question
+
+When the number of elements in an A tile exceeds the number of threads in a CUDA block, how are the additional loads distributed among the threads? Does the loader assign the "right-hand extension" of the tile to specific threads?
 :::
-
-:::{admonition} My question
-:class: my-q
-
-**When the number of elements in an A tile exceeds the number of threads in a CUDA block, how are the additional loads distributed among the threads? Does the loader assign the "right-hand extension" of the tile to specific threads?**
 
 No. The loader does **not** assign loads based on the geometric layout of the tile. Instead, it first **flattens the A tile into a row-major 1D sequence** and partitions that sequence into consecutive chunks of `NUM_THREADS` elements. During loading round `load_idx`, thread `t` is assigned the flattened tile element `linear_tile_idx=t+load_idx*NUM_THREADS` which is then converted back into a `(row, column)` coordinate within the A tile. Consequently, if the tile contains an exact multiple of `NUM_THREADS` elements, every thread performs the same number of loads. If the final chunk is incomplete (in the general case with boundary checks), only the first `remaining_elements` threads perform an additional valid load, while the remaining threads are inactive during that loading round. Thus, extra loads are assigned according to **row-major linear order**, not according to the visual right-hand extension of the tile.
+
+:::{admonition} Question
+:class: question
+
+Suppose the tile dimensions along the non-shared matrix dimensions do not match the output tile dimensions (for example, the $A$ tile has fewer or more than $B_Y$ rows, or the $B$ tile has fewer or more than $B_X$ columns). How would you modify the thread-to-tile index mapping to correctly load the shared-memory tiles?
 :::
-
-:::{admonition} My question
-:class: my-q
-
-**Suppose the tile dimensions along the non-shared matrix dimensions do not match the output tile dimensions (for example, the $A$ tile has fewer or more than $B_Y$ rows, or the $B$ tile has fewer or more than $B_X$ columns). How would you modify the thread-to-tile index mapping to correctly load the shared-memory tiles?**
 
 The question is based on a false premise. There is **no alternative thread-to-tile mapping** that can correct such a mismatch, because the input tile dimensions along the non-shared matrix dimensions are determined by the mathematics of matrix multiplication, not by the indexing scheme.
 
 For an output tile of dimensions $B_Y \times B_X$, the corresponding input tiles must have dimensions $A_{\text{tile}} : B_Y \times B_K$ and $B_{\text{tile}} : B_K \times B_X$. The A tile must span exactly the same rows as the output tile, while the B tile must span exactly the same columns as the output tile. Otherwise, the input tiles would either omit values required to compute the output tile or include values belonging to neighbouring output tiles. Consequently, **no modification of the thread indices can compensate for an incorrectly sized matrix tile**.
 
 The only flexibility lies in **how the output tile is partitioned among the CUDA threads**. For example, the per-thread tile size need not evenly divide $B_Y$ or $B_X$; a partially filled thread tile can be handled using boundary checks. However, **the matrix tiles themselves must always align with the output tile along the non-shared dimensions**, since this alignment is a mathematical property of tiled matrix multiplication rather than an implementation choice.
-:::

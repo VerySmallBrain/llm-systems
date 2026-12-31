@@ -110,10 +110,11 @@ void launch_gemm_kernel_v03(size_t M, size_t N, size_t K,
 }
 ```
 
-:::{admonition} My question
-:class: my-q
+:::{admonition} Question
+:class: question
 
-**Why can one thread compute eight outputs after loading only one A and one B element from global memory?**
+Why can one thread compute eight outputs after loading only one A and one B element from global memory?
+:::
 
 Because GEMM uses **outer-product accumulation**. The thread's global-memory loads simply help cooperatively fill the shared-memory tiles. Once the block synchronizes, every thread reuses the entire shared-memory tile.
 
@@ -122,24 +123,24 @@ For each `k_i`, a thread loads one **B** value from shared memory, and eight dif
 This is possible because each `k_i` contributes **one term of the dot product** (equivalently, a rank-1 outer-product update to the output tile). The same `B` value is therefore reused across eight partial sums before moving to the next `k_i`.
 
 **The key insight:** register tiling increases **data reuse from shared memory and registers**, not **global-memory traffic**. One cooperative load of the input tiles is reused to compute many output elements.
+
+:::{admonition} Question
+:class: question
+
+If register tiling reduces the number of threads by 8×, how are all the input tiles still loaded into shared memory?
 :::
-
-:::{admonition} My question
-:class: my-q
-
-**If register tiling reduces the number of threads by 8×, how are all the input tiles still loaded into shared memory?**
 
 The number of inputs that must be loaded is much smaller than the number of outputs being computed. For each K tile, the block cooperatively loads a **64 × 8 A tile (512 elements)** and an **8 × 64 B tile (512 elements)** into shared memory. The kernel has 512 threads so each thread can load 1 element of A and 1 element of B from global memory into shared memory.
 
 The block then uses those shared-memory tiles to compute 64 × 64 = 4096 output elements.
 
 The key is that input values are reused across many outputs. Register tiling reduces the number of threads responsible for the outputs, but it does not require proportionally more global-memory traffic.
+
+:::{admonition} Question
+:class: question
+
+What is a sensible design order when developing a register-tiled GEMM kernel?
 :::
-
-:::{admonition} My question
-:class: my-q
-
-**What is a sensible design order when developing a register-tiled GEMM kernel?**
 
 A natural design progression is:
 1. **Choose the output tile size** (e.g., a `64 × 64` tile of `C`).
@@ -148,12 +149,12 @@ A natural design progression is:
 4. **Choose the register tile size**, deciding how much of the output tile each thread computes (e.g., an `8 × 1` register tile per thread).
 
 The register tile size is therefore chosen **after** the output tile, input tile, and thread mapping have been established. It is an optimization that improves reuse of the shared-memory tiles, rather than something that determines the tile geometry itself. The exact per-thread output tile (e.g., `8 × 1`) is a design choice chosen to balance register usage, occupancy, and computation efficiency.
+
+:::{admonition} Question
+:class: question
+
+At first glance, 1D register tiling seems confusing because the code fixes one `b_reg` and updates several outputs. Is it actually performing a different computation from ordinary tiled matrix multiplication?
 :::
-
-:::{admonition} My question
-:class: my-q
-
-**At first glance, 1D register tiling seems confusing because the code fixes one `b_reg` and updates several outputs. Is it actually performing a different computation from ordinary tiled matrix multiplication?**
 
 No. It is performing exactly the same computation. Each output element is still computed as a row-column dot product: `C[row][col] += A[row][k]*B[k][col]`. The outer `k_tile_idx` loop advances through successive `BK`-wide tiles of the K dimension, while the inner `k_i` loop computes the scalar products for that tile.
 
@@ -166,4 +167,3 @@ Conceptually, the computation is identical to ordinary tiled GEMM without regist
 The only difference introduced by **1D register tiling** is that each thread owns **eight vertically adjacent output elements** instead of one. Consequently, each thread maintains **eight accumulators (`C_reg`),** the row index is adjusted using `TM_iter`,  and the same scalar multiplication is simply performed for **eight rows at a time**.
 
 The mathematical algorithm is unchanged—the register tiling only changes **how the work is assigned to threads and how the row indices are generated**, not the dot-product computation itself.
-:::

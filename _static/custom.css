@@ -187,3 +187,12 @@ html[data-theme="dark"] { --rope-0: #94a3b8; --rope-1: #60a5fa; --rope-2: #2dd4b
 /* Tensor trace tables: the left column holds names, code and layouts, so it gets half the width */
 .bd-article table.tensor-table { table-layout: fixed; width: 100%; }
 .bd-article table.tensor-table td code { overflow-wrap: anywhere; word-break: normal; }
+
+/* Drop-downs, like Notion's toggles: an arrow, then the label. The content opens underneath at full width */
+.bd-article details.toggle { margin: 16px 0; }
+.bd-article details.toggle > summary { display: flex; align-items: baseline; gap: 8px; padding: 4px 6px; border-radius: 6px; cursor: pointer; list-style: none; font-weight: 600; }
+.bd-article details.toggle > summary::-webkit-details-marker { display: none; }
+.bd-article details.toggle > summary::before { content: ""; flex: none; border-style: solid; border-width: 5px 0 5px 8px; border-color: transparent transparent transparent currentColor; transition: transform .15s; }
+.bd-article details.toggle[open] > summary::before { transform: rotate(90deg); }
+.bd-article details.toggle > summary:hover { background: var(--pst-color-surface); }
+.bd-article details.toggle > div[class*="highlight-"] { margin: 8px 0 0; }
