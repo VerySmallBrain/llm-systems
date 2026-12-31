@@ -212,8 +212,6 @@ In the original kernel, each `BK_iter` loads **one** `TM` register cache and **o
 `TM` and `TN` must both be divisible by `NE_PER_VEC` because they are loaded into the thread's register caches using vectorized memory operations. Additionally, `TN` must be divisible by `NE_PER_VEC` because the thread later reads the `TMTN_acc` accumulators in vector-sized chunks when writing the results back to global memory. Thus, `TM` supports vectorized register-cache loads, while `TN` supports both vectorized register-cache loads and vectorized global-memory writes.
 :::
 
-![Thread 37 followed from the block tile to warp 1, to layer (1, 1), to its own register tile, with the formula for the jump at each step: row 0 + 64 + 8 = 72, column 64 + 32 + 8 = 104](layer-indexing.svg)
-
 :::{admonition} My question
 :class: my-q
 

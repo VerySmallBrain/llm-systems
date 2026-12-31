@@ -768,8 +768,6 @@ $$
 
 ![The block tile splits into four warp tiles; each warp covers its tile in four subtiles; each lane owns an 8 × 4 thread tile in every subtile](boehm/warptiling.svg)
 
-![Thread 101 followed from the block tile to warp 3, to layer (0, 2), to its own register tile, with the formula for the jump at each step: row 64 + 0 + 8 = 72, column 64 + 32 + 4 = 100](boehm/warp-layers.svg)
-
 ### 11.3 The code
 
 [`10_kernel_warptiling.cuh`, lines 100–159](https://github.com/siboehm/SGEMM_CUDA/blob/5a7dcc513d951ba764d51bc9d587b3163f3a894d/src/kernels/10_kernel_warptiling.cuh#L100-L159). Comments marked `>>` are added here.
