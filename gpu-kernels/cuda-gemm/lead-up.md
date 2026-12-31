@@ -342,7 +342,12 @@ For the A tile, the total number of vectors is `BM * NV_PER_BK` because there ar
 
 Therefore, the number of vector-load rounds per thread is: `(BM * NV_PER_BK + cuda_block_size - 1U) / cuda_block_size`. Likewise, for the B tile, there are `BK` rows and `NV_PER_BN` vector positions per row, giving a total of `BK * NV_PER_BN` vectors. Hence each thread performs: `(BK * NV_PER_BN + cuda_block_size - 1U) / cuda_block_size` load rounds.
 
-The addition of `cuda_block_size - 1U` implements **ceiling division**, ensuring that enough rounds are performed even when the number of vectors is not an exact multiple of the number of threads.
+The addition of `cuda_block_size - 1U` implements **ceiling division**, ensuring that enough rounds are performed even when the number of vectors is not an exact multiple of the number of threads. With the sizes here, the A tile has `128 * 4 = 512` vectors and the B tile has `16 * 32 = 512`. The block has 256 threads, so each thread does two rounds for each tile. Thread `101` loads vectors `101` and `357` of each.
+
+```{image} load-rounds.svg
+:alt: The A tile is 128 rows of 4 vectors and the B tile is 16 rows of 32 vectors. In round 1 the 256 threads load vectors 0 to 255 of each tile, which are the top half. In round 2 they load vectors 256 to 511, the bottom half. Thread 101 loads vectors 101 and 357. Zoomed in, vector 101 of A is columns 4 to 7 of row 25.
+:width: 520px
+```
 
 For example, if a tile contains `300` vectors and the block contains `256` threads, then: `ceil(300 / 256) = (300 + 256 - 1) / 256 = 2`. Thus every thread executes **two** load rounds. During the second round, only the remaining valid vectors are loaded, while the out-of-range work items are discarded by the subsequent bounds checks.
 :::
@@ -370,7 +375,12 @@ Therefore, the transposed kernel is designed so that **every contiguous memory a
 
 Because the A tile has already been transposed into `BKBM_shared`, we refer to each fixed `BK_iter` as selecting one **row** of the transposed shared-memory tile. However, each thread does **not** load the entire row, which holds `BM` values. Instead, it loads only the `TM` values that belong to its own output tile.
 
-For each `BK_iter`, the thread loads: `BKBM_shared[BK_iter][cuda_block_row_idx + 0]`  through `BKBM_shared[BK_iter][cuda_block_row_idx + TM - 1]`  into `TM_reg_cache`. Since the thread loads exactly `TM` contiguous elements, the number of vector loads required is: `NV_PER_TM = TM / NE_PER_VEC`.
+For each `BK_iter`, the thread loads: `BKBM_shared[BK_iter][cuda_block_row_idx + 0]`  through `BKBM_shared[BK_iter][cuda_block_row_idx + TM - 1]`  into `TM_reg_cache`. Since the thread loads exactly `TM` contiguous elements, the number of vector loads required is: `NV_PER_TM = TM / NE_PER_VEC`. Thread `101`, for example, loads columns `48` to `55` of the row as two vectors, `48` to `51` and `52` to `55`. The row has `128 / 8 = 16` such slices.
+
+```{image} register-vectors.svg
+:alt: BKBM_shared has 16 rows of 128 values, cut into 16 slices of 8 columns. BK_iter goes down the rows. Thread 101 reads columns 48 to 55 in every row. At BK_iter 3 it loads them as two vectors, 48 to 51 and 52 to 55, into TM_reg_cache. Threads 96 to 111 all read this slice.
+:width: 520px
+```
 
 The rest of the row belongs to other threads. It splits into `BM / TM` slices, and each slice is loaded by the `BN / TN` threads whose output tiles sit on those rows of C.
 
@@ -593,7 +603,12 @@ void launch_gemm_kernel_v04(
 
 **As `BK_iter` and `NK_iter` advance, why does a thread continue computing the same `TM × TN` output tile instead of moving to a different part of the output matrix?**
 
-The thread's output tile is fixed because its row and column coordinates depend only on `cuda_block_linear_thread_idx`, `TM_iter`, and `TN_iter`. These expressions do **not** depend on `BK_iter` or `NK_iter`. Instead, the K loops determine **which K coordinate is currently contributing** to the dot products. As `BK_iter` advances, the thread moves across the current `BK` columns of A and the corresponding `BK` rows of B, adding the next scalar products to the **same** `TM × TN` register tile. When `NK_iter` advances, the next `BK`-wide K tile is loaded into shared memory, and accumulation continues into the same output tile until the full dot products are complete.
+The thread's output tile is fixed because its row and column coordinates depend only on `cuda_block_linear_thread_idx`, `TM_iter`, and `TN_iter`. These expressions do **not** depend on `BK_iter` or `NK_iter`. Instead, the K loops determine **which K coordinate is currently contributing** to the dot products. As `BK_iter` advances, the thread moves across the current `BK` columns of A and the corresponding `BK` rows of B, adding the next scalar products to the **same** `TM × TN` register tile. When `NK_iter` advances, the next `BK`-wide K tile is loaded into shared memory, and accumulation continues into the same output tile until the full dot products are complete. Thread `101`, for example, computes rows `48` to `55` and columns `40` to `47` of its block's tile, at every `BK_iter` and every `NK_iter`.
+
+```{image} fixed-output.svg
+:alt: Four K tiles of A, side by side, and four of B, one below the other. NK_iter moves across A and down B, and BK_iter takes 16 steps inside each K tile. Thread 101 always uses rows 48 to 55 of A and columns 40 to 47 of B, and always adds to the same 8 by 8 outputs of C.
+:width: 520px
+```
 :::
 
 :::{admonition} My question
@@ -603,7 +618,12 @@ The thread's output tile is fixed because its row and column coordinates depend 
 
 Mathematically, a single loop over the K dimension would produce exactly the same dot products. However, this means that every iteration must fetch the required values of `A[row][k]` and `B[k][col]` directly from global memory. Since each value of A is reused across many output columns, and each value of B is reused across many output rows, the same global memory locations would be loaded repeatedly by different threads.
 
-Instead, the K dimension is partitioned into `BK`-wide tiles. For each `NK_iter`, a `BM × BK` tile of A and a `BK × BN` tile of B are cooperatively loaded **once** from global memory into shared memory. The inner `BK_iter` loop then reuses those cached values to compute all partial dot products for the current K tile before loading the next one. This produces the same mathematical computation while dramatically reducing global memory traffic through shared-memory reuse.
+Instead, the K dimension is partitioned into `BK`-wide tiles. For each `NK_iter`, a `BM × BK` tile of A and a `BK × BN` tile of B are cooperatively loaded **once** from global memory into shared memory. The inner `BK_iter` loop then reuses those cached values to compute all partial dot products for the current K tile before loading the next one. This produces the same mathematical computation while dramatically reducing global memory traffic through shared-memory reuse. With `BK = 16` and `K = 4096`, `NK_iter` runs 256 times. Each time, a thread copies `8` values of A and `8` of B from global memory. It then reads `16 * (8 + 8) = 256` values from shared memory, which other threads mostly copied there.
+
+```{image} copied-and-used.svg
+:alt: One K tile. Thread 101 copies 8 single values of the A tile, 16 rows apart in column 5, and 8 single values of the B tile, 2 rows apart in column 101. It then uses rows 48 to 55 of A and columns 40 to 47 of B, which is 256 values, to compute its 8 by 8 outputs.
+:width: 520px
+```
 :::
 
 :::{admonition} My question
@@ -615,7 +635,12 @@ Each thread owns a `TM × TN` output tile, not a single output element. Therefor
 
 The thread tiles form a grid of `BM / TM` rows × `BN / TN` columns. Dividing by `BN / TN` removes the thread-tile column from the linear thread index, leaving the **thread-tile row** `cuda_block_linear_thread_idx / (BN / TN)`. Multiplying by `TM` converts this thread-tile row into the starting row within `BMBK_shared` (equivalently, the starting row of the thread's output tile), because each thread tile spans `TM` consecutive rows: `cuda_block_linear_thread_idx / (BN / TN) * TM`. Finally, `TM_iter` selects one of the `TM` rows within that thread tile: `BMBK_shared[cuda_block_linear_thread_idx / (BN / TN) * TM + TM_iter][BK_iter]`.
 
-The same reasoning applies horizontally. Taking the remainder gives the thread-tile column: `cuda_block_linear_thread_idx % (BN / TN)`. Multiplying by `TN` converts it to the starting column within `BKBN_shared`, and `TN_iter` selects one of the `TN` columns: `BKBN_shared[BK_iter][cuda_block_linear_thread_idx % (BN / TN) * TN + TN_iter]`. Thus, both indexing expressions follow directly from the fact that `cuda_block_linear_thread_idx` indexes **thread tiles**, while each thread tile spans `TM × TN` output elements.
+The same reasoning applies horizontally. Taking the remainder gives the thread-tile column: `cuda_block_linear_thread_idx % (BN / TN)`. Multiplying by `TN` converts it to the starting column within `BKBN_shared`, and `TN_iter` selects one of the `TN` columns: `BKBN_shared[BK_iter][cuda_block_linear_thread_idx % (BN / TN) * TN + TN_iter]`. Thus, both indexing expressions follow directly from the fact that `cuda_block_linear_thread_idx` indexes **thread tiles**, while each thread tile spans `TM × TN` output elements. For thread `101`, `BN / TN = 128 / 8 = 16`. Its thread tile is in row `101 / 16 = 6` and column `101 % 16 = 5`, so its rows start at `6 * 8 = 48` and its columns at `5 * 8 = 40`.
+
+```{image} thread-to-tile.svg
+:alt: C is a grid of 16 by 16 thread tiles, numbered row by row. Thread 101 is in row 6, which holds threads 96 to 111, and column 5. That gives rows 48 to 55 of A and columns 40 to 47 of B.
+:width: 520px
+```
 :::
 
 :::{admonition} My question
@@ -625,7 +650,12 @@ The same reasoning applies horizontally. Taking the remainder gives the thread-t
 
 The output matrix `C` is stored as a one-dimensional array in memory, so the two-dimensional indices `(MN_row_idx, MN_col_idx)` must be converted into a linear memory address. The expression: `C[MN_row_idx * ldc + MN_col_idx]` computes the address of element `(MN_row_idx, MN_col_idx)`, where `ldc` is the **leading dimension** (the stride between the start of consecutive rows in memory).
 
-Although `ldc` is often equal to `N`, it is not required to be. BLAS libraries allow matrices to have padding or to represent submatrices of larger arrays, in which case the physical row length in memory differs from the logical number of columns.
+Although `ldc` is often equal to `N`, it is not required to be. BLAS libraries allow matrices to have padding or to represent submatrices of larger arrays, in which case the physical row length in memory differs from the logical number of columns. For example, C can have `N = 4092` columns with each row padded to `4096` values. Then `ldc = 4096`, and row 1 starts at position `4096`, not `4092`.
+
+```{image} ldc-padding.svg
+:alt: C has 4092 columns, and each row is padded to 4096 values. In memory, row 1 starts at position 4096, which is 1 times ldc. Position 4092, which is 1 times N, is in the padding of row 0.
+:width: 520px
+```
 
 Therefore, `ldc` is used instead of `N` so the kernel correctly indexes the output matrix regardless of how it is laid out in memory. If `ldc == N`, then `C[MN_row_idx * ldc + MN_col_idx]` is equivalent to indexing `C[MN_row_idx][MN_col_idx]` in a row-major two-dimensional array.
 :::
@@ -908,9 +938,9 @@ The key is that input values are reused across many outputs. Register tiling red
 
 A natural design progression is:
 1. **Choose the output tile size** (e.g., a `64 × 64` tile of `C`).
-2. **Determine the corresponding input tile sizes**, which are fixed by matrix multiplication (e.g., `A: 64 × 8`, `B: 8 × 64`).
-3. **Choose the number of threads** so they can cooperatively load the input tiles efficiently into shared memory.
-4. **Choose the register tile size**, deciding how much of the output tile each thread computes (e.g., an `8 × 1` register tile per thread).
+2. **Determine the corresponding input tile sizes**, which are fixed by matrix multiplication once `BK` is chosen (e.g., with `BK = 8`, `A: 64 × 8`, `B: 8 × 64`).
+3. **Choose the number of threads** so they can cooperatively load the input tiles efficiently into shared memory (e.g., 512 threads, one for each of the `64 * 8 = 512` elements of a tile).
+4. **Choose the register tile size**, deciding how much of the output tile each thread computes (e.g., an `8 × 1` register tile per thread). The number of threads already fixes its area, `64 * 64 / 512 = 8` outputs, so only its shape is left to choose.
 
 The register tile size is therefore chosen **after** the output tile, input tile, and thread mapping have been established. It is an optimization that improves reuse of the shared-memory tiles, rather than something that determines the tile geometry itself. The exact per-thread output tile (e.g., `8 × 1`) is a design choice chosen to balance register usage, occupancy, and computation efficiency.
 :::
@@ -1170,7 +1200,12 @@ With `4096 × 4096` matrices and the `32 × 32 × 32` tiles here, `NB_PER_M` and
 
 No. The shared-memory loading phase and the output computation phase serve two distinct purposes, even though they are executed by the same CUDA threads. The helper function `load_data_to_shared_memory(...)` does **not** create new threads or modify the thread-to-output mapping. Instead, it temporarily assigns each thread the role of **cooperatively loading** one or more elements from global memory into the shared-memory tiles. When the number of elements in the A or B tiles exceeds the number of threads in the block, each thread simply performs multiple loads (typically by iterating over `load_idx`) until the entire tile has been populated.
 
-Once all threads have finished loading and synchronize using `__syncthreads()`, the loading phase ends. Each thread then resumes its original role as a **compute thread**, calculating the partial dot product for the single output element assigned by its `threadIdx` and `blockIdx`. Consequently, **the number of elements a thread loads into shared memory has no relationship to the number of output elements it computes**. A thread may cooperatively load many input values on behalf of the block while still computing exactly one output element. The shared-memory loading routine should therefore be viewed as a cooperative preprocessing stage that prepares data for computation, rather than as part of the thread-to-output mapping.
+Once all threads have finished loading and synchronize using `__syncthreads()`, the loading phase ends. Each thread then resumes its original role as a **compute thread**, calculating the partial dot product for the single output element assigned by its `threadIdx` and `blockIdx`. Consequently, **a thread loads elements for the whole block, not just for its own output element**. Thread `101`, for example, computes the output in row `3`, column `5` of its block. For that it needs 32 values of A and 32 of B in each K tile, but it copies only one of each itself. How many it copies depends only on the size of the tiles and the number of threads sharing the work. A thread may cooperatively load many input values on behalf of the block while still computing exactly one output element. The shared-memory loading routine should therefore be viewed as a cooperative preprocessing stage that prepares data for computation, rather than as part of the thread-to-output mapping.
+
+```{image} load-then-compute.svg
+:alt: First, thread 101 copies one value of the A tile and one of the B tile, both at row 3, column 5. The other 1,023 threads copy the rest. Then it reads all 32 values in row 3 of A and all 32 in column 5 of B from shared memory, and computes its one output, row 3, column 5 of C.
+:width: 520px
+```
 :::
 
 :::{admonition} My question
@@ -1178,9 +1213,14 @@ Once all threads have finished loading and synchronize using `__syncthreads()`, 
 
 **When the number of elements in an A tile exceeds the number of threads in a CUDA block, how are the additional loads distributed among the threads? Does the loader assign the "right-hand extension" of the tile to specific threads?**
 
-No. The loader does **not** assign loads based on the geometric layout of the tile. Instead, it first **flattens the A tile into a row-major 1D sequence** and partitions that sequence into consecutive chunks of `NUM_THREADS` elements. During loading round `load_idx`, thread `t` is assigned the flattened tile element `linear_tile_idx=t+load_idx*NUM_THREADS` which is then converted back into a `(row, column)` coordinate within the A tile. Consequently, if the tile contains an exact multiple of `NUM_THREADS` elements, every thread performs the same number of loads. If the final chunk is incomplete (in the general case with boundary checks), only the first `remaining_elements` threads perform an additional valid load, while the remaining threads are inactive during that loading round. Thus, extra loads are assigned according to **row-major linear order**, not according to the visual right-hand extension of the tile.
+No. The loader does **not** assign loads based on the geometric layout of the tile. Instead, it first **flattens the A tile into a row-major 1D sequence** and partitions that sequence into consecutive chunks of `NUM_THREADS` elements. During loading round `load_idx`, thread `t` is assigned the flattened tile element `linear_tile_idx=t+load_idx*NUM_THREADS` which is then converted back into a `(row, column)` coordinate within the A tile. Consequently, if the tile contains an exact multiple of `NUM_THREADS` elements, every thread performs the same number of loads. If the final chunk is incomplete (in the general case with boundary checks), only the first `remaining_elements` threads perform an additional valid load, while the remaining threads store nothing in that loading round. With the `32 × 32` tile here there is a single round, and thread `101` loads element `101` of the A tile, which is row `101 / 32 = 3`, column `101 % 32 = 5`. Thus, extra loads are assigned according to **row-major linear order**, not according to the visual right-hand extension of the tile.
 
 **The number of cooperative loads each thread performs increases linearly with the K-tile size.** If the tile had fewer values than the block has threads, the spare threads would get a row past the end of the tile. The check that would make them skip the store is commented out, because it slows the kernel down. The `static_assert` replaces it by refusing to compile those sizes.
+
+```{image} load-order.svg
+:alt: The A tile is filled row by row. With BK = 32, threads 0 to 31 load row 0, and thread 101 loads row 3, column 5. With BK = 64 there are two rounds. The first fills rows 0 to 15 and the second rows 16 to 31, and thread 101 loads row 1 and row 17, both at column 37. With BK = 16, threads 0 to 511 fill the tile, and threads 512 to 1023 would get rows 32 to 63, past its end.
+:width: 520px
+```
 :::
 
 :::{admonition} My question
@@ -1229,7 +1269,12 @@ __global__ void gemm_v01(
 
 </details>
 
-To fix the memory coalescing in [the non-coalesced version](#naive-implementation-with-non-coalesced-memory-access), simply swap which thread index is fastest.
+To fix the memory coalescing in [the non-coalesced version](#naive-implementation-with-non-coalesced-memory-access), simply swap what the fastest thread index, `threadIdx.x`, picks: the column instead of the row.
+
+```{image} warp-coalesced.svg
+:alt: One warp at the same k, in the coalesced kernel. Its 32 threads share one value of A, read 32 values in one row of B, and write 32 outputs in one row of C. In memory, the 32 values of B are side by side.
+:width: 520px
+```
 
 ## Naive Implementation with Non-Coalesced Memory Access
 
@@ -1304,4 +1349,9 @@ template void launch_gemm_kernel_v00<__half>(
 
 “The major problem with this implementation is that `threadIdx.x`, the fastest-changing thread index within a warp, is mapped to the matrix row rather than the column. Consequently, threads in the same warp access different rows of `A` and `C` while keeping the column fixed. Since the matrices use row-major storage, these addresses are separated by the leading dimension and are therefore non-consecutive and poorly coalesced. By contrast, every thread in the warp reads the same element of `B` during each iteration, producing a broadcast access that is not negatively affected by this mapping.” (ChatGPT)
 
-Accesses to A are not memory coalesced, nor after accesses to C. This is because thread.x is the fastest changing dimension, and this indexes rows. So threads in a warp access elements in the same column of memory, as opposed to row, hence the accesses aren’t contiguous. The accesses to B are constantly requesting the same memory address per column of output.
+Accesses to A are not memory coalesced, nor are accesses to C. This is because `threadIdx.x` is the fastest changing dimension, and this indexes rows. So threads in a warp access elements in the same column of memory, as opposed to row, hence the accesses aren’t contiguous. The accesses to B are constantly requesting the same memory address per column of output.
+
+```{image} warp-non-coalesced.svg
+:alt: One warp at the same k, in the non-coalesced kernel. Its 32 threads read 32 values in one column of A, share one value of B, and write 32 outputs in one column of C. In memory, the values of A are lda values apart.
+:width: 520px
+```
