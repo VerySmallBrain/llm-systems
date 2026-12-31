@@ -853,14 +853,23 @@ void launch_gemm_kernel_v03(
 :::{admonition} Question
 :class: question
 
-Why can one thread compute eight outputs after loading only one A and one B element from global memory?
+What does one thread do in 1D register tiling?
 :::
 
-Because GEMM uses **outer-product accumulation**. The thread's global-memory loads simply help cooperatively fill the shared-memory tiles. Once the block synchronizes, every thread reuses the entire shared-memory tile.
+Take thread `101`, with the sizes here: a `64 × 64` output tile, `BK = 8` and `TM = 8`, which makes 512 threads. For each K tile, it does three things:
 
-For each `k_i`, a thread loads one **B** value from shared memory, and eight different **A** values from shared memory, and updates its eight register accumulators: A\[row+0\]\[k\] × B\[k\]\[col\], A\[row+1\]\[k\] × B\[k\]\[col\],… , A\[row+7\]\[k\] × B\[k\]\[col\].
+1. **It helps to load the tiles.** Each tile has `64 * 8 = 512` values, so each of the 512 threads copies one value of A and one of B from global memory into shared memory.
+2. **It waits for the others.** After that it can read both tiles in full, not just the two values it copied.
+3. **It computes its register tile**, which is `8 × 1` outputs: rows `8` to `15` of column `37`. For that it needs `8 × BK` values of A and `BK × 1` values of B.
 
-This is possible because each `k_i` contributes **one term of the dot product** (equivalently, a rank-1 outer-product update to the output tile). The same `B` value is therefore reused across eight partial sums before moving to the next `k_i`.
+```{image} register-tile.svg
+:alt: Thread 101 in one block tile. Its register tile is rows 8 to 15 of column 37 of C. It uses rows 8 to 15 of the A tile, which is 8 by BK values, and column 37 of the B tile, which is BK by 1 values. Zoomed in, BK_iter goes across the piece of A and down the piece of B. At BK_iter 3, each of the 8 outputs adds A[row][3] times B[3][37].
+:width: 520px
+```
+
+Each `BK_iter` moves one step **across** that piece of A and one step **down** that column of B. At `BK_iter = 3`, for example, the thread loads `A[8][3]` to `A[15][3]` and `B[3][37]` from shared memory into registers, and adds one product to each of its eight running sums: `C[8][37] += A[8][3] * B[3][37]`, and so on down to `C[15][37] += A[15][3] * B[3][37]`.
+
+`B[3][37]` is loaded **once and used eight times**. With one output per thread, eight different threads would each have to load it. That saving is what register tiling gains. (This is the outer-product view of GEMM: each `BK_iter` multiplies a column piece of A by one value of B, and adds one term of the dot product to every output.)
 
 **The key insight:** register tiling increases **data reuse from shared memory and registers**, not **global-memory traffic**. One cooperative load of the input tiles is reused to compute many output elements.
 
@@ -1131,6 +1140,23 @@ When considering the first cooperative loading phase (`thread_block_tile_idx = 0
 :::
 
 During the first tile iteration (`thread_block_tile_idx = 0`), each CUDA thread block $(by,bx)$ loads the tiles $A_{by,0}$ and $B_{0,b_x}$ required to compute its assigned output tile. Consequently, the distinct $A$ tiles loaded by the entire grid are $A_{0,0},A_{1,0}, \ldots, A_{T_A-1,0}$ which collectively cover **every row tile of** $A$ but only the **first tile column along the shared $K$-dimension**. Similarly, the distinct B tiles loaded are $B_{0,0}, B_{0,1}, \ldots, B_{0,T_B-1}$ which cover **every column tile of** $B$ but only the **first tile row along the shared $K$-dimension**. Ignoring the final partial-tile boundary case, the first cooperative loading phase therefore accesses exactly the **leftmost $1/T_K$ of** $A$ and the **topmost $1/T_K$ of** $B$, where $T_K$ is the number of tiles along the reduction dimension.
+
+**Following one output shows why.** Take the output in the bottom-right corner of C. Over the whole run, it is the dot product of the **bottom row** of A and the **rightmost column** of B. The K tiles cut that long dot product into `NK` pieces, and the first phase computes only the first piece, `k = 0` to `BK - 1`. With `4096 × 4096` matrices and the `BK = 32` here, that is `C[4095][4095]`, and its first piece is `k = 0` to `31`.
+
+- In A, `k` counts the **columns**, so the first piece is the **left end** of the bottom row: `A[4095][0]` to `A[4095][31]`.
+- In B, `k` counts the **rows**, so the first piece is the **top end** of the rightmost column: `B[0][4095]` to `B[31][4095]`.
+
+```{image} first-k-tile.svg
+:alt: A at the bottom left, B at the top right and C at the bottom right, each cut into four by four tiles. The output in the bottom-right corner of C uses the left end of the bottom row of A and the top end of the rightmost column of B. The leftmost tile column of A and the topmost tile row of B are shaded as the regions loaded in the first phase.
+:width: 504px
+```
+
+So two separate things decide which elements an output uses in each phase:
+
+- **Where the output sits in C** picks the row of A and the column of B.
+- **The K tile** picks how far along that row and how far down that column. It is the same for every output.
+
+That is why even the bottom-right output starts at the left edge of A and the top edge of B, like every other output. It only reaches the bottom-right corners of A and B with the last K tile, `k = 4064` to `4095`.
 
 :::{admonition} Question
 :class: question
