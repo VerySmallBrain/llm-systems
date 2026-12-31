@@ -2,16 +2,16 @@
 
 Source: Lei Mao, [CUDA Matrix Multiplication Optimization](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/). The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit [`747e49b`](https://github.com/leimao/CUDA-GEMM-Optimization/tree/747e49b418bca18557581969c78333443055fd43), copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
 
-**Sizes used in the examples.** The examples on this page use the tile sizes from each kernel's own launch code. {doc}`Simon Boehm's kernels <../boehm>` go through the same steps, mostly with the same sizes. The differences are in bold.
+**Sizes used in the examples.** The examples on this page use the tile sizes from each kernel's own launch code. {doc}`Simon Boehm's kernels <../boehm>` go through the same steps, mostly with the same sizes. The differences are in bold. The last column says whose sizes the examples use.
 
-| Kernel | Lei Mao | Simon Boehm |
-|---|---|---|
-| 2D block tiling | `BM = BN = 32`, `BK = 32`, 1 output per thread, 1,024 threads | the same |
-| 1D thread tiling | `BM = BN = 64`, `BK = 8`, `8 × 1` outputs per thread, 512 threads | the same |
-| 2D thread tiling, and vectorized | `BM = BN = 128`, **`BK = 16`**, `8 × 8` outputs per thread, 256 threads | the same, but **`BK = 8`** |
-| Warp tiling, which is {doc}`the final version <rung-5>` | `BM = BN = 128`, `BK = 16`, warp tile **`64 × 32`**, thread tile **`8 × 8`** in **1 layer**, **256 threads** | the same block tile, warp tile **`64 × 64`**, thread tile **`8 × 4`** in **4 layers**, **128 threads** |
+| Kernel | Lei Mao | Simon Boehm | Used in the examples |
+|---|---|---|---|
+| 2D block tiling | `BM = BN = 32`, `BK = 32`, 1 output per thread, 1,024 threads | the same | both, the same sizes |
+| 1D thread tiling | `BM = BN = 64`, `BK = 8`, `8 × 1` outputs per thread, 512 threads | the same | both, the same sizes |
+| 2D thread tiling, and vectorized | `BM = BN = 128`, **`BK = 16`**, `8 × 8` outputs per thread, 256 threads | the same, but **`BK = 8`** | **Lei Mao's**, for the two load rounds |
+| Warp tiling, which is {doc}`the final version <rung-5>` | `BM = BN = 128`, `BK = 16`, warp tile **`64 × 32`**, thread tile **`8 × 8`** in **1 layer**, **256 threads** | the same block tile, warp tile **`64 × 64`**, thread tile **`8 × 4`** in **4 layers**, **128 threads** | **Boehm's**, for the 4 layers |
 
-Only the examples on the final version's page use Boehm's sizes. With Lei Mao's there is just one layer, so they couldn't show how the layers are indexed.
+Only the examples on the final version's page use Boehm's sizes. With Lei Mao's there is just one layer, so they couldn't show how the layers are indexed. The vectorized version keeps Lei Mao's `BK = 16`: with Boehm's `BK = 8`, its A tile would be 256 vectors, one per thread, so the examples couldn't show each thread doing two load rounds. The 2D thread tiling kernel uses the same sizes.
 
 `M`, `N` and `K` don't change what a thread loads or computes within its block, unless the block sticks out past the edge of the matrix. They set how many blocks there are (`NB_PER_M * NB_PER_N`) and how many K tiles (`NK`). An example that counts those says which size it uses, for instance `4096`.
 
