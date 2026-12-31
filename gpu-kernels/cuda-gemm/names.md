@@ -43,14 +43,17 @@ The names on the left are from [CUDA-GEMM-Optimization](https://github.com/leima
 | `A_col_idx` | `MK_col_idx` |
 | `A_thread_block_tile_row_idx` | `BMBK_row_vec_idx` |
 | `A_thread_block_tile_col_idx` | `BMBK_col_vec_idx` |
+| `A_thread_block_tile_row_idx`, in the plain loader | `BMBK_row_idx` |
+| `A_thread_block_tile_col_idx`, in the plain loader | `BMBK_col_idx` |
 | `A_row_vector_vals` | `MK_vector_cache` |
 
 | Lei Mao | Notes |
 |---|---|
 | `B_row_idx` | `KN_row_idx` |
 | `B_col_idx` | `KN_col_idx` |
-| `B_thread_block_tile_row_idx` | `BKBN_row_vec_idx` |
+| `B_thread_block_tile_row_idx` | `BKBN_row_idx` |
 | `B_thread_block_tile_col_idx` | `BKBN_col_vec_idx` |
+| `B_thread_block_tile_col_idx`, in the plain loader | `BKBN_col_idx` |
 | `B_row_vector_vals` | `KN_vector_cache` |
 
 | Lei Mao | Notes |
