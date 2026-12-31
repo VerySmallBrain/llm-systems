@@ -296,11 +296,10 @@ Found by Claude.
 :target: ../../_images/index-chain.svg
 ```
 
-:::{admonition} Question
-:class: question
+:::{admonition} My question
+:class: my-q plain
 
-If CUDA launches threads rather than warps, why does the warp-tiled GEMM kernel still use `cuda_block_linear_thread_idx`?
-:::
+**If CUDA launches threads rather than warps, why does the warp-tiled GEMM kernel still use `cuda_block_linear_thread_idx`?**
 
 CUDA launches individual threads. Each thread is told which block it is in and where it sits in that block, but there is **no built-in variable for its warp**. So the kernel has to work the warp out from the thread's index within the block.
 
@@ -310,12 +309,12 @@ Every warp is 32 threads with consecutive indices, so one division gives both nu
 - `warp_linear_thread_idx = cuda_block_linear_thread_idx % 32` is **where it sits in that warp**.
 
 In the diagram, thread `101` is thread `5` of warp `3`. Only after this step can the thread be mapped to its `TM × TN` output tiles.
-
-:::{admonition} Question
-:class: question
-
-Why is the row index computed as `cuda_block_row_warp_idx * WM + NLM_iter * LM + layer_row_thread_idx * TM` instead of simply `cuda_block_row_warp_idx * WM + layer_row_thread_idx * TM`?
 :::
+
+:::{admonition} My question
+:class: my-q plain
+
+**Why is the row index computed as `cuda_block_row_warp_idx * WM + NLM_iter * LM + layer_row_thread_idx * TM` instead of simply `cuda_block_row_warp_idx * WM + layer_row_thread_idx * TM`?**
 
 Because the two `_idx` terms only say **which thread this is**. They don't say **which layer it is working on**.
 
@@ -332,12 +331,12 @@ The row index is then three jumps:
 The diagram has four layers along N, so the column index shows it best. For thread `101`, `cuda_block_col_idx = 64 + NLN_iter * 16 + 4`, which gives `68`, `84`, `100` and `116`. Without the middle term it would be `68` every time: the thread would read the same four columns of B for every layer, and layers 1 to 3 would end up with layer 0's sums.
 
 The shorter version only works when there is one layer along that axis, because the `_iter` is then always `0`. That is the case along M in the diagram, and along both axes with Lei Mao's own sizes.
-
-:::{admonition} Question
-:class: question
-
-When a warp tile contains multiple layers, what is the geometric layout of the `TM × TN` output elements updated by one thread during each `BK_iter`?
 :::
+
+:::{admonition} My question
+:class: my-q plain
+
+**When a warp tile contains multiple layers, what is the geometric layout of the `TM × TN` output elements updated by one thread during each `BK_iter`?**
 
 The thread owns `NLM_PER_WM × NLN_PER_WN` separate `TM × TN` tiles: **one in every layer, always at the same place in the layer**.
 
@@ -348,12 +347,12 @@ That is the distance between the corners, **not** the gap between the tiles. The
 In the diagram, thread `101` owns four `8 × 4` tiles. All four start on row `72` of the block tile, at columns `68`, `84`, `100` and `116`. The corners are `16` columns apart, and the gaps are `12` columns wide. The other three threads in its row of the layer fill each gap.
 
 During each `BK_iter`, the thread adds one outer-product contribution to **every element** of all its tiles. The layout never changes during the K loop. The tiles stay where they are, and only the A and B values change. So every accumulator in `TMTN_acc[NLM_iter][NLN_iter][TM_iter][TN_iter]` belongs to exactly one output: the first two indices pick the layer, and the last two pick the row and column inside the tile. The inner loops go over every output the thread owns, and the K loop keeps adding to those same accumulators.
-
-:::{admonition} Question
-:class: question
-
-How does thread-tile repetition change the computation performed during each `BK_iter`?
 :::
+
+:::{admonition} My question
+:class: my-q plain
+
+**How does thread-tile repetition change the computation performed during each `BK_iter`?**
 
 "Thread-tile repetition" means giving each thread more than one `TM × TN` tile. The repeated tiles are its tiles in the different **layers**. Each `BK_iter` then does more work, but the number of `BK_iter` iterations stays the same.
 
@@ -361,12 +360,12 @@ How does thread-tile repetition change the computation performed during each `BK
 - **With layers**, each `BK_iter` loads `NLM_PER_WM` `TM` register caches and `NLN_PER_WN` `TN` register caches. It then computes **every combination** of them, which is `NLM_PER_WM × NLN_PER_WN` independent `TM × TN` outer products.
 
 The gain is that each loaded value is used more often. With the diagram's sizes, the thread loads `8` values of A and `4 * 4 = 16` of B, and does `4 * 32 = 128` multiply-adds with them, about `5.3` per value. With a single `8 × 4` tile it would load `12` values for `32` multiply-adds, about `2.7` per value.
-
-:::{admonition} Question
-:class: question
-
-Why must both `TM` and `TN` be divisible by `NE_PER_VEC`?
 :::
+
+:::{admonition} My question
+:class: my-q plain
+
+**Why must both `TM` and `TN` be divisible by `NE_PER_VEC`?**
 
 Because both are loaded into the thread's register caches as whole vectors, `NE_PER_VEC` values at a time: `TM` values of **A** go into `TM_reg_cache`, and `TN` values of **B** go into `TN_reg_cache`. If either weren't a whole number of vectors, the values left over would never be loaded. With `TM = 6` and `NE_PER_VEC = 4`, `NV_PER_TM` rounds down to `1`, so the thread would load A for only the first 4 of its 6 output rows. The `static_assert`s stop that from compiling.
 
@@ -375,3 +374,4 @@ Because both are loaded into the thread's register caches as whole vectors, `NE_
 Thus, `TM` supports vectorized register-cache loads, while `TN` supports both vectorized register-cache loads and vectorized global-memory writes.
 
 `TM` only has this rule because A is loaded in vectors too, and the transpose is what makes that possible. Without it, a thread's `TM` values would sit in a column of shared memory and be loaded one at a time, so only `TN` would have to be divisible.
+:::
