@@ -63,7 +63,7 @@ Seven walkthroughs of matrix multiplication kernels, from plain CUDA to 4-bit nu
 
 Two sets of notes sit beside them:
 
-- **Lei Mao: CUDA GEMM Optimization**, on the same kernels as walkthrough 1: a {doc}`preface on the variable names <cuda-gemm/names>`, then one page per rung, from {doc}`rung 0 <cuda-gemm/rung-0>` to {doc}`rung 5 <cuda-gemm/rung-5>`.
+- **Lei Mao's CUDA GEMM Optimization**, on the same kernels as walkthrough 1: a {doc}`preface on the variable names <cuda-gemm/names>`, then one page per rung, from {doc}`rung 0 <cuda-gemm/rung-0>` to {doc}`rung 5 <cuda-gemm/rung-5>`.
 - **`dense_blockscaled_gemm_persistent.py`**, the full kernel behind Blackwell 4: its {doc}`complete source <block-scaled/source>`, then four pages: {doc}`sizes <block-scaled/sizes>`, {doc}`tensor trace <block-scaled/tensor_trace>`, {doc}`scheduler <block-scaled/scheduler>` and {doc}`pipelines <block-scaled/pipelines>`.
 
 Walkthrough 5 can't quote its own code, because its repository has no licence. Its pages trace NVIDIA's {doc}`dense_gemm_persistent.py <gau-nernst/source>` instead, which has the same design. That file is the plain version of the block-scaled kernel in walkthrough 6, so it comes first.
@@ -89,7 +89,7 @@ Course plan <self>
 ```
 ```{toctree}
 :hidden:
-:caption: Lei Mao: CUDA GEMM Optimization
+:caption: Lei Mao's CUDA GEMM Optimization
 
 Variable name changes <cuda-gemm/names>
 Naive Implementation with Non-Coalesced Memory Access <cuda-gemm/rung-0>
