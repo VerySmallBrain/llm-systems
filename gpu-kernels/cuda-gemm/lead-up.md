@@ -43,13 +43,13 @@ __device__ void load_data_to_shared_memory_transposed_vectorized(
     for (size_t A_load_idx{0U};
          A_load_idx < (BM * NV_PER_BK + cuda_block_size - 1U) / cuda_block_size;
          ++A_load_idx) {
-        size_t const BMBK_row_vec_idx{
+        size_t const BMBK_row_idx{
             (cuda_block_linear_thread_idx + A_load_idx * cuda_block_size) /
             NV_PER_BK};
         size_t const BMBK_col_vec_idx{
             (cuda_block_linear_thread_idx + A_load_idx * cuda_block_size) %
             NV_PER_BK};
-        size_t const MK_row_idx{blockIdx.y * BM + BMBK_row_vec_idx};
+        size_t const MK_row_idx{blockIdx.y * BM + BMBK_row_idx};
         size_t const MK_col_idx{NK_iter * BK + BMBK_col_vec_idx * NE_PER_VEC};
 
         VECTOR_TYPE MK_vector_cache{};
@@ -66,11 +66,11 @@ __device__ void load_data_to_shared_memory_transposed_vectorized(
                 MK_vector_cache_ptr[NE_PER_VEC - 1U - i] = static_cast<T>(0);
             }
         }
-        if (BMBK_row_vec_idx < BM && BMBK_col_vec_idx < NV_PER_BK) {
+        if (BMBK_row_idx < BM && BMBK_col_vec_idx < NV_PER_BK) {
 #pragma unroll
             for (size_t i{0U}; i < NE_PER_VEC; ++i) {
                 BKBM_shared[BMBK_col_vec_idx * NE_PER_VEC + i]
-                           [BMBK_row_vec_idx] =
+                           [BMBK_row_idx] =
                     reinterpret_cast<T const*>(&MK_vector_cache)[i];
             }
         }
