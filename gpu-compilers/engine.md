@@ -126,7 +126,8 @@ self.pdict: dict[Ops, list[list]] = {}
 # uop is required, arg is optional
 for p,fxn in self.patterns:
   assert p.op is not None
-  # [the pattern, no matcher yet, {RESHAPE}]
+  # [the pattern, no matcher yet,
+  # {RESHAPE}]
   entry: list = [p, None, p.early_reject]
   # The matcher is written the
   # first time it is needed.
