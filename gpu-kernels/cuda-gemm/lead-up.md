@@ -773,29 +773,31 @@ __global__ void gemm_v03(
     size_t M, size_t N, size_t K, T alpha, T const* A, size_t lda,
     T const* B, size_t ldb, T beta, T* C, size_t ldc)
 {
-    size_t const linear_thread_id{threadIdx.y * blockDim.x + threadIdx.x};
-    __shared__ T A_shared_tile[BM][BK];
-    __shared__ T B_shared_tile[BK][BN];
-    size_t const num_k_tiles{(K + BK - 1) / BK};
-    // Each thread computes a vertical TM × 1 tile of C.
-    T C_reg[TM] = {static_cast<T>(0)};
+    size_t const cuda_block_linear_thread_idx{
+        threadIdx.y * blockDim.x + threadIdx.x};
 
-    for (size_t k_tile_idx{0U}; k_tile_idx < num_k_tiles; ++k_tile_idx) {
+    __shared__ T BMBK_shared[BM][BK];
+    __shared__ T BKBN_shared[BK][BN];
+    size_t const NK{(K + BK - 1) / BK};
+    // Each thread computes a vertical TM × 1 tile of C.
+    T TMTN_acc[TM] = {static_cast<T>(0)};
+
+    for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
         load_data_to_shared_memory<T, BN, BM, BK, BN * BM / TM>(
-            A, lda, B, ldb, A_shared_tile, B_shared_tile, k_tile_idx,
-            linear_thread_id, M, N, K);
+            A, lda, B, ldb, BMBK_shared, BKBN_shared, NK_iter,
+            cuda_block_linear_thread_idx, M, N, K);
         __syncthreads();
 #pragma unroll
-        for (size_t k_i{0U}; k_i < BK; ++k_i) {
+        for (size_t BK_iter{0U}; BK_iter < BK; ++BK_iter) {
             // Cache one B value in a register and reuse it across TM outputs.
-            T const b_reg{B_shared_tile[k_i][linear_thread_id % BN]};
+            T const b_reg{
+                BKBN_shared[BK_iter][cuda_block_linear_thread_idx % BN]};
 #pragma unroll
             for (size_t TM_iter{0U}; TM_iter < TM; ++TM_iter) {
-                size_t const A_shared_tile_row{
-                    linear_thread_id / BN * TM +
-                    TM_iter};
-                T const a_reg{A_shared_tile[A_shared_tile_row][k_i]};
-                C_reg[TM_iter] += a_reg * b_reg;
+                T const a_reg{BMBK_shared
+                    [cuda_block_linear_thread_idx / BN * TM + TM_iter]
+                    [BK_iter]};
+                TMTN_acc[TM_iter] += a_reg * b_reg;
             }
         }
         __syncthreads();
@@ -804,17 +806,18 @@ __global__ void gemm_v03(
     // Write results to global memory.
 #pragma unroll
     for (size_t TM_iter{0U}; TM_iter < TM; ++TM_iter) {
-        size_t const C_row_idx{
+        size_t const MN_row_idx{
             blockIdx.y * BM +
-            linear_thread_id / BN * TM +
+            cuda_block_linear_thread_idx / BN * TM +
             TM_iter};
-        size_t const C_col_idx{
+        size_t const MN_col_idx{
             blockIdx.x * BN +
-            linear_thread_id % BN};
+            cuda_block_linear_thread_idx % BN};
 
-        if (C_row_idx < M && C_col_idx < N) {
-            C[C_row_idx * ldc + C_col_idx] =
-                alpha * C_reg[TM_iter] + beta * C[C_row_idx * ldc + C_col_idx];
+        if (MN_row_idx < M && MN_col_idx < N) {
+            C[MN_row_idx * ldc + MN_col_idx] =
+                alpha * TMTN_acc[TM_iter] +
+                beta * C[MN_row_idx * ldc + MN_col_idx];
         }
     }
 }
@@ -905,7 +908,7 @@ The register tile size is therefore chosen **after** the output tile, input tile
 At first glance, 1D register tiling seems confusing because the code fixes one `b_reg` and updates several outputs. Is it actually performing a different computation from ordinary tiled matrix multiplication?
 :::
 
-No. It is performing exactly the same computation. Each output element is still computed as a row-column dot product: `C[row][col] += A[row][k]*B[k][col]`. The outer `k_tile_idx` loop advances through successive `BK`-wide tiles of the K dimension, while the inner `k_i` loop computes the scalar products for that tile.
+No. It is performing exactly the same computation. Each output element is still computed as a row-column dot product: `C[row][col] += A[row][k]*B[k][col]`. The outer `NK_iter` loop advances through successive `BK`-wide tiles of the K dimension, while the inner `BK_iter` loop computes the scalar products for that tile.
 
 Conceptually, the computation is identical to ordinary tiled GEMM without register tiling:
 1. Load the next `BM × BK` and `BK × BN` shared tiles.
@@ -913,7 +916,7 @@ Conceptually, the computation is identical to ordinary tiled GEMM without regist
 3. Advance to the next K tile.
 4. Continue accumulating into the same output registers until the dot products are complete.
 
-The only difference introduced by **1D register tiling** is that each thread owns **eight vertically adjacent output elements** instead of one. Consequently, each thread maintains **eight accumulators (`C_reg`),** the row index is adjusted using `TM_iter`,  and the same scalar multiplication is simply performed for **eight rows at a time**.
+The only difference introduced by **1D register tiling** is that each thread owns **eight vertically adjacent output elements** instead of one. Consequently, each thread maintains **eight accumulators (`TMTN_acc`),** the row index is adjusted using `TM_iter`,  and the same scalar multiplication is simply performed for **eight rows at a time**.
 
 The mathematical algorithm is unchanged—the register tiling only changes **how the work is assigned to threads and how the row indices are generated**, not the dot-product computation itself.
 
@@ -925,26 +928,21 @@ The mathematical algorithm is unchanged—the register tiling only changes **how
 Lei Mao's original: [`cuda_gemm_utils.cuh`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/include/cuda_gemm_utils.cuh#L8-L97)
 
 ```cuda
-template <typename T, size_t BLOCK_TILE_SIZE_X, size_t BLOCK_TILE_SIZE_Y,
-          size_t BLOCK_TILE_SIZE_K, size_t NUM_THREADS,
+template <typename T, size_t BN, size_t BM, size_t BK, size_t NUM_THREADS,
           size_t BLOCK_TILE_SKEW_SIZE_X = 0U,
           size_t BLOCK_TILE_SKEW_SIZE_K = 0U>
 __device__ void load_data_to_shared_memory(
     T const* A, size_t lda, T const* B, size_t ldb,
-    T A_thread_block_tile[BLOCK_TILE_SIZE_Y]
-                         [BLOCK_TILE_SIZE_K + BLOCK_TILE_SKEW_SIZE_K],
-    T B_thread_block_tile[BLOCK_TILE_SIZE_K]
-                         [BLOCK_TILE_SIZE_X + BLOCK_TILE_SKEW_SIZE_X],
-    size_t thread_block_tile_idx, size_t thread_linear_idx,
-    size_t m, size_t n, size_t k)
+    T BMBK_shared[BM][BK + BLOCK_TILE_SKEW_SIZE_K],
+    T BKBN_shared[BK][BN + BLOCK_TILE_SKEW_SIZE_X],
+    size_t NK_iter, size_t cuda_block_linear_thread_idx,
+    size_t M, size_t N, size_t K)
 {
-    // Load data from A on DRAM to A_thread_block_tile on shared memory.
+    // Load data from A on DRAM to BMBK_shared on shared memory.
 #pragma unroll
   // unroll is useful when there is register tiling, not too many lines
     for (size_t load_idx{0U};
-         load_idx < (BLOCK_TILE_SIZE_Y * BLOCK_TILE_SIZE_K + NUM_THREADS - 1U) /
-             NUM_THREADS;
-         ++load_idx) {
+         load_idx < (BM * BK + NUM_THREADS - 1U) / NUM_THREADS; ++load_idx) {
         // Counts how many loads (of an input elem) a thread performs before
         //   the tile is loaded
         // When the number of input elements in a tile exceeds the number of
@@ -953,73 +951,61 @@ __device__ void load_data_to_shared_memory(
         //   The threads are spawned in parallel, that's automated. But it is
         //   wrong to assume that threads keep running its function body until
         //   all elems in the tile are loaded.
-        size_t const A_thread_block_tile_row_idx{
-            (thread_linear_idx + load_idx * NUM_THREADS) / BLOCK_TILE_SIZE_K};
-        size_t const A_thread_block_tile_col_idx{
-            (thread_linear_idx + load_idx * NUM_THREADS) % BLOCK_TILE_SIZE_K};
-        size_t const A_row_idx{
-            blockIdx.y * BLOCK_TILE_SIZE_Y + A_thread_block_tile_row_idx};
-        size_t const A_col_idx{
-            thread_block_tile_idx * BLOCK_TILE_SIZE_K +
-            A_thread_block_tile_col_idx};
+        size_t const BMBK_row_idx{
+            (cuda_block_linear_thread_idx + load_idx * NUM_THREADS) / BK};
+        size_t const BMBK_col_idx{
+            (cuda_block_linear_thread_idx + load_idx * NUM_THREADS) % BK};
+        size_t const MK_row_idx{blockIdx.y * BM + BMBK_row_idx};
+        size_t const MK_col_idx{NK_iter * BK + BMBK_col_idx};
 
         // These boundary checks might slow down the kernel to some extent.
         // But they guarantee the correctness of the kernel for all
         // different GEMM configurations.
         T val{static_cast<T>(0)};
-        if (A_row_idx < m && A_col_idx < k) {
-            val = A[A_row_idx * lda + A_col_idx];
+        if (MK_row_idx < M && MK_col_idx < K) {
+            val = A[MK_row_idx * lda + MK_col_idx];
         }
         // This if will slow down the kernel.
         // Add static asserts from the host code to guarantee this if is
         // always true.
-        static_assert(
-            BLOCK_TILE_SIZE_K * BLOCK_TILE_SIZE_Y % NUM_THREADS == 0U);
-        // if (A_thread_block_tile_row_idx < BLOCK_TILE_SIZE_Y &&
-        //     A_thread_block_tile_col_idx < BLOCK_TILE_SIZE_K)
+        static_assert(BK * BM % NUM_THREADS == 0U);
+        // if (BMBK_row_idx < BM &&
+        //     BMBK_col_idx < BK)
         // {
-        //     A_thread_block_tile[A_thread_block_tile_row_idx]
-        //                        [A_thread_block_tile_col_idx] = val;
+        //     BMBK_shared[BMBK_row_idx]
+        //                [BMBK_col_idx] = val;
         // }
-        A_thread_block_tile[A_thread_block_tile_row_idx]
-                           [A_thread_block_tile_col_idx] = val;
+        BMBK_shared[BMBK_row_idx][BMBK_col_idx] = val;
     }
-    // Load data from B on DRAM to B_thread_block_tile on shared memory.
+    // Load data from B on DRAM to BKBN_shared on shared memory.
 #pragma unroll
     for (size_t load_idx{0U};
-         load_idx < (BLOCK_TILE_SIZE_K * BLOCK_TILE_SIZE_X + NUM_THREADS - 1U) /
-             NUM_THREADS;
-         ++load_idx) {
-        size_t const B_thread_block_tile_row_idx{
-            (thread_linear_idx + load_idx * NUM_THREADS) / BLOCK_TILE_SIZE_X};
-        size_t const B_thread_block_tile_col_idx{
-            (thread_linear_idx + load_idx * NUM_THREADS) % BLOCK_TILE_SIZE_X};
-        size_t const B_row_idx{
-            thread_block_tile_idx * BLOCK_TILE_SIZE_K +
-            B_thread_block_tile_row_idx};
-        size_t const B_col_idx{
-            blockIdx.x * BLOCK_TILE_SIZE_X + B_thread_block_tile_col_idx};
+         load_idx < (BK * BN + NUM_THREADS - 1U) / NUM_THREADS; ++load_idx) {
+        size_t const BKBN_row_idx{
+            (cuda_block_linear_thread_idx + load_idx * NUM_THREADS) / BN};
+        size_t const BKBN_col_idx{
+            (cuda_block_linear_thread_idx + load_idx * NUM_THREADS) % BN};
+        size_t const KN_row_idx{NK_iter * BK + BKBN_row_idx};
+        size_t const KN_col_idx{blockIdx.x * BN + BKBN_col_idx};
 
         // These boundary checks might slow down the kernel to some extent.
         // But they guarantee the correctness of the kernel for all
         // different GEMM configurations.
         T val{static_cast<T>(0)};
-        if (B_row_idx < k && B_col_idx < n) {
-            val = B[B_row_idx * ldb + B_col_idx];
+        if (KN_row_idx < K && KN_col_idx < N) {
+            val = B[KN_row_idx * ldb + KN_col_idx];
         }
         // This if will slow down the kernel.
         // Add static asserts from the host code to guarantee this if is
         // always true.
-        static_assert(
-            BLOCK_TILE_SIZE_X * BLOCK_TILE_SIZE_K % NUM_THREADS == 0U);
-        // if (B_thread_block_tile_row_idx < BLOCK_TILE_SIZE_K &&
-        //     B_thread_block_tile_col_idx < BLOCK_TILE_SIZE_X)
+        static_assert(BN * BK % NUM_THREADS == 0U);
+        // if (BKBN_row_idx < BK &&
+        //     BKBN_col_idx < BN)
         // {
-        //     B_thread_block_tile[B_thread_block_tile_row_idx]
-        //                        [B_thread_block_tile_col_idx] = val;
+        //     BKBN_shared[BKBN_row_idx]
+        //                [BKBN_col_idx] = val;
         // }
-        B_thread_block_tile[B_thread_block_tile_row_idx]
-                           [B_thread_block_tile_col_idx] = val;
+        BKBN_shared[BKBN_row_idx][BKBN_col_idx] = val;
     }
 }
 ```
@@ -1032,50 +1018,46 @@ __device__ void load_data_to_shared_memory(
 Lei Mao's original: [`02_2d_block_tiling.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/02_2d_block_tiling.cu#L9-L91)
 
 ```cuda
-template <typename T, size_t BLOCK_TILE_SIZE_X, size_t BLOCK_TILE_SIZE_Y,
-          size_t BLOCK_TILE_SIZE_K>
+template <typename T, size_t BN, size_t BM, size_t BK>
 __global__ void gemm_v02(
-    size_t m, size_t n, size_t k, T alpha, T const* A, size_t lda,
+    size_t M, size_t N, size_t K, T alpha, T const* A, size_t lda,
     T const* B, size_t ldb, T beta, T* C, size_t ldc)
 {
     // Avoid using blockDim.x * blockDim.y as the number of threads per block.
     // Because it is a runtime constant and the compiler cannot optimize the
     // loop unrolling based on that.
     // Use a compile time constant instead.
-    constexpr size_t NUM_THREADS{BLOCK_TILE_SIZE_X * BLOCK_TILE_SIZE_Y};
-    size_t const thread_linear_idx{threadIdx.y * blockDim.x + threadIdx.x};
+    constexpr size_t NUM_THREADS{BN * BM};
+    size_t const cuda_block_linear_thread_idx{
+        threadIdx.y * blockDim.x + threadIdx.x};
     // Linear position of the thread in its own block,
     // not the whole output matrix
 
     // Compute the row and column of C that this thread is responsible for.
-    size_t const C_col_idx{blockIdx.x * blockDim.x + threadIdx.x};
-    size_t const C_row_idx{blockIdx.y * blockDim.y + threadIdx.y};
+    size_t const MN_col_idx{blockIdx.x * blockDim.x + threadIdx.x};
+    size_t const MN_row_idx{blockIdx.y * blockDim.y + threadIdx.y};
 
     // Cache a tile of A and B in shared memory for data reuse.
-    __shared__ T A_thread_block_tile[BLOCK_TILE_SIZE_Y][BLOCK_TILE_SIZE_K];
-    __shared__ T B_thread_block_tile[BLOCK_TILE_SIZE_K][BLOCK_TILE_SIZE_X];
+    __shared__ T BMBK_shared[BM][BK];
+    __shared__ T BKBN_shared[BK][BN];
     // Ceiling count of number of tiles along the shared dimensions
-    size_t const num_thread_block_tiles{
-        (k + BLOCK_TILE_SIZE_K - 1) / BLOCK_TILE_SIZE_K};
+    size_t const NK{(K + BK - 1) / BK};
 
     T sum{static_cast<T>(0)};
-    for (size_t thread_block_tile_idx{0U};
-         thread_block_tile_idx < num_thread_block_tiles;
-         ++thread_block_tile_idx) {
+    for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
         // Loads cooperatively
-        load_data_to_shared_memory<T, BLOCK_TILE_SIZE_X, BLOCK_TILE_SIZE_Y,
-                                   BLOCK_TILE_SIZE_K, NUM_THREADS>(
-            A, lda, B, ldb, A_thread_block_tile, B_thread_block_tile,
-            thread_block_tile_idx, thread_linear_idx, m, n, k);
+        load_data_to_shared_memory<T, BN, BM, BK, NUM_THREADS>(
+            A, lda, B, ldb, BMBK_shared, BKBN_shared,
+            NK_iter, cuda_block_linear_thread_idx, M, N, K);
         __syncthreads();
 #pragma unroll
-        for (size_t k_i{0U}; k_i < BLOCK_TILE_SIZE_K; ++k_i) {
+        for (size_t BK_iter{0U}; BK_iter < BK; ++BK_iter) {
             // Doing this results in 2 TOPS.
             // Suppose blockDim.x = blockDim.y = 32.
             // Effectively, for a warp, in one iteration, we read the value from
-            // A_thread_block_tile at the same location on the shared memory
+            // BMBK_shared at the same location on the shared memory
             // resulting in a broadcast, we also read 32 values that have no
-            // bank conflicts from B_thread_block_tile. Even with that, all the
+            // bank conflicts from BKBN_shared. Even with that, all the
             // values have to be read from the shared memory and consequence is
             // the shared memory instruction runs very intensively just to
             // compute a small number of values using simple arithmetic
@@ -1083,38 +1065,36 @@ __global__ void gemm_v02(
 
             // Computes a partial dot product for the output element
             // indexed by the thread
-            sum += A_thread_block_tile[threadIdx.y][k_i] *
-                   B_thread_block_tile[k_i][threadIdx.x];
+            sum += BMBK_shared[threadIdx.y][BK_iter] *
+                   BKBN_shared[BK_iter][threadIdx.x];
         }
         __syncthreads();
     }
-    if (C_row_idx < m && C_col_idx < n) {
-        C[C_row_idx * ldc + C_col_idx] =
-            alpha * sum + beta * C[C_row_idx * ldc + C_col_idx];
+    if (MN_row_idx < M && MN_col_idx < N) {
+        C[MN_row_idx * ldc + MN_col_idx] =
+            alpha * sum + beta * C[MN_row_idx * ldc + MN_col_idx];
     }
 }
 
 template <typename T>
 void launch_gemm_kernel_v02(
-    size_t m, size_t n, size_t k, T const* alpha, T const* A, size_t lda,
+    size_t M, size_t N, size_t K, T const* alpha, T const* A, size_t lda,
     T const* B, size_t ldb, T const* beta, T* C, size_t ldc,
     cudaStream_t stream)
 {
     // Feel free to play with the block tile sizes.
     // The algorithm correctness should always be guaranteed.
-    constexpr unsigned int BLOCK_TILE_SIZE_X{32U};
-    constexpr unsigned int BLOCK_TILE_SIZE_Y{32U};
-    constexpr unsigned int BLOCK_TILE_SIZE_K{32U};
-    constexpr unsigned int NUM_THREADS{BLOCK_TILE_SIZE_X * BLOCK_TILE_SIZE_Y};
-    static_assert(BLOCK_TILE_SIZE_K * BLOCK_TILE_SIZE_Y % NUM_THREADS == 0U);
-    static_assert(BLOCK_TILE_SIZE_X * BLOCK_TILE_SIZE_K % NUM_THREADS == 0U);
-    dim3 const block_dim{BLOCK_TILE_SIZE_X, BLOCK_TILE_SIZE_Y, 1U};
+    constexpr unsigned int BN{32U}; constexpr unsigned int BM{32U};
+    constexpr unsigned int BK{32U};
+    constexpr unsigned int NUM_THREADS{BN * BM};
+    static_assert(BK * BM % NUM_THREADS == 0U);
+    static_assert(BN * BK % NUM_THREADS == 0U);
+    dim3 const block_dim{BN, BM, 1U};
     dim3 const grid_dim{
-        (static_cast<unsigned int>(n) + block_dim.x - 1U) / block_dim.x,
-        (static_cast<unsigned int>(m) + block_dim.y - 1U) / block_dim.y, 1U};
-    gemm_v02<T, BLOCK_TILE_SIZE_X, BLOCK_TILE_SIZE_Y, BLOCK_TILE_SIZE_K>
-        <<<grid_dim, block_dim, 0U, stream>>>(
-            m, n, k, *alpha, A, lda, B, ldb, *beta, C, ldc);
+        (static_cast<unsigned int>(N) + block_dim.x - 1U) / block_dim.x,
+        (static_cast<unsigned int>(M) + block_dim.y - 1U) / block_dim.y, 1U};
+    gemm_v02<T, BN, BM, BK><<<grid_dim, block_dim, 0U, stream>>>(
+        M, N, K, *alpha, A, lda, B, ldb, *beta, C, ldc);
     CHECK_LAST_CUDA_ERROR();
 }
 ```
@@ -1217,14 +1197,14 @@ No. The loader does **not** assign loads based on the geometric layout of the ti
 :::{admonition} Question
 :class: question
 
-Suppose the tile dimensions along the non-shared matrix dimensions do not match the output tile dimensions (for example, the $A$ tile has fewer or more than $B_Y$ rows, or the $B$ tile has fewer or more than $B_X$ columns). How would you modify the thread-to-tile index mapping to correctly load the shared-memory tiles?
+Suppose the tile dimensions along the non-shared matrix dimensions do not match the output tile dimensions (for example, the A tile has fewer or more than `BM` rows, or the B tile has fewer or more than `BN` columns). How would you modify the thread-to-tile index mapping to correctly load the shared-memory tiles?
 :::
 
 The question is based on a false premise. There is **no alternative thread-to-tile mapping** that can correct such a mismatch, because the input tile dimensions along the non-shared matrix dimensions are determined by the mathematics of matrix multiplication, not by the indexing scheme.
 
-For an output tile of dimensions $B_Y \times B_X$, the corresponding input tiles must have dimensions $A_{\text{tile}} : B_Y \times B_K$ and $B_{\text{tile}} : B_K \times B_X$. The A tile must span exactly the same rows as the output tile, while the B tile must span exactly the same columns as the output tile. Otherwise, the input tiles would either omit values required to compute the output tile or include values belonging to neighbouring output tiles. Consequently, **no modification of the thread indices can compensate for an incorrectly sized matrix tile**.
+For an output tile of dimensions `BM × BN`, the corresponding input tiles must have dimensions `BM × BK` for A and `BK × BN` for B. The A tile must span exactly the same rows as the output tile, while the B tile must span exactly the same columns as the output tile. Otherwise, the input tiles would either omit values required to compute the output tile or include values belonging to neighbouring output tiles. Consequently, **no modification of the thread indices can compensate for an incorrectly sized matrix tile**.
 
-The only flexibility lies in **how the output tile is partitioned among the CUDA threads**. For example, the per-thread tile size need not evenly divide $B_Y$ or $B_X$; a partially filled thread tile can be handled using boundary checks. However, **the matrix tiles themselves must always align with the output tile along the non-shared dimensions**, since this alignment is a mathematical property of tiled matrix multiplication rather than an implementation choice.
+The only flexibility lies in **how the output tile is partitioned among the CUDA threads**. For example, the per-thread tile size need not evenly divide `BM` or `BN`; a partially filled thread tile can be handled using boundary checks. However, **the matrix tiles themselves must always align with the output tile along the non-shared dimensions**, since this alignment is a mathematical property of tiled matrix multiplication rather than an implementation choice.
 
 ## Naive Implementation with Coalesced Memory Access
 
@@ -1236,23 +1216,24 @@ Lei Mao's original: [`01_coalesced_global_memory_access.cu`](https://github.com/
 ```cuda
 template <typename T>
 __global__ void gemm_v01(
-    size_t m, size_t n, size_t k, T alpha, T const* A, size_t lda,
+    size_t M, size_t N, size_t K, T alpha, T const* A, size_t lda,
     T const* B, size_t ldb, T beta, T* C, size_t ldc)
 {
     // Compute the row and column of C that this thread is responsible for.
-    size_t const C_col_idx{blockIdx.x * blockDim.x + threadIdx.x};
-    size_t const C_row_idx{blockIdx.y * blockDim.y + threadIdx.y};
+    size_t const MN_col_idx{blockIdx.x * blockDim.x + threadIdx.x};
+    size_t const MN_row_idx{blockIdx.y * blockDim.y + threadIdx.y};
 
     // Each thread compute
-    // C[C_row_idx, C_col_idx] = alpha * A[C_row_idx, :] * B[:, C_col_idx] +
-    // beta * C[C_row_idx, C_col_idx].
-    if (C_row_idx < m && C_col_idx < n) {
+    // C[MN_row_idx, MN_col_idx] =
+    // alpha * A[MN_row_idx, :] * B[:, MN_col_idx] +
+    // beta * C[MN_row_idx, MN_col_idx].
+    if (MN_row_idx < M && MN_col_idx < N) {
         T sum{static_cast<T>(0)};
-        for (size_t k_idx{0U}; k_idx < k; ++k_idx) {
-            sum += A[C_row_idx * lda + k_idx] * B[k_idx * ldb + C_col_idx];
+        for (size_t k_idx{0U}; k_idx < K; ++k_idx) {
+            sum += A[MN_row_idx * lda + k_idx] * B[k_idx * ldb + MN_col_idx];
         }
-        C[C_row_idx * ldc + C_col_idx] =
-            alpha * sum + beta * C[C_row_idx * ldc + C_col_idx];
+        C[MN_row_idx * ldc + MN_col_idx] =
+            alpha * sum + beta * C[MN_row_idx * ldc + MN_col_idx];
     }
 }
 ```
@@ -1278,54 +1259,54 @@ Lei Mao's original: [`00_non_coalesced_global_memory_access.cu`](https://github.
 // Non-coalesced read and write from global memory.
 template <typename T>
 __global__ void gemm_v00(
-    size_t m, size_t n, size_t k, T alpha, T const* A, size_t lda,
+    size_t M, size_t N, size_t K, T alpha, T const* A, size_t lda,
     T const* B, size_t ldb, T beta, T* C, size_t ldc)
 {
     // Index of the output element
-    size_t const C_row_idx{blockIdx.x * blockDim.x + threadIdx.x};
-    size_t const C_col_idx{blockIdx.y * blockDim.y + threadIdx.y};
+    size_t const MN_row_idx{blockIdx.x * blockDim.x + threadIdx.x};
+    size_t const MN_col_idx{blockIdx.y * blockDim.y + threadIdx.y};
 
     // Check if the current thread updates an output element
     // that is within range
     // Grid dims are ceilings, so there are threads that aren't active
-    if (C_row_idx < m && C_col_idx < n) {
+    if (MN_row_idx < M && MN_col_idx < N) {
         T sum{static_cast<T>(0)}; // static_cast<T> avoids any ambiguity
         // lda, ldb  are the strides of matrix A, B respectively
         // ldc is the output stride of matrix C
-        for (size_t k_idx{0U}; k_idx < k; ++k_idx) {
-            sum += A[C_row_idx * lda + k_idx] * B[k_idx * ldb + C_col_idx];
+        for (size_t k_idx{0U}; k_idx < K; ++k_idx) {
+            sum += A[MN_row_idx * lda + k_idx] * B[k_idx * ldb + MN_col_idx];
         }
-        C[C_row_idx * ldc + C_col_idx] =
-            alpha * sum + beta * C[C_row_idx * ldc + C_col_idx];
+        C[MN_row_idx * ldc + MN_col_idx] =
+            alpha * sum + beta * C[MN_row_idx * ldc + MN_col_idx];
     }
 }
 
 template <typename T>
 void launch_gemm_kernel_v00(
-    size_t m, size_t n, size_t k, T const* alpha, T const* A, size_t lda,
+    size_t M, size_t N, size_t K, T const* alpha, T const* A, size_t lda,
     T const* B, size_t ldb, T const* beta, T* C, size_t ldc,
     cudaStream_t stream)
 {
     dim3 const block_dim{32U, 32U, 1U};
     dim3 const grid_dim{
-        (static_cast<unsigned int>(m) + block_dim.x - 1U) / block_dim.x,
-        (static_cast<unsigned int>(n) + block_dim.y - 1U) / block_dim.y, 1U};
+        (static_cast<unsigned int>(M) + block_dim.x - 1U) / block_dim.x,
+        (static_cast<unsigned int>(N) + block_dim.y - 1U) / block_dim.y, 1U};
     gemm_v00<T><<<grid_dim, block_dim, 0U, stream>>>(
-        m, n, k, *alpha, A, lda, B, ldb, *beta, C, ldc);
+        M, N, K, *alpha, A, lda, B, ldb, *beta, C, ldc);
     CHECK_LAST_CUDA_ERROR();
 }
 
 // Explicit instantiation.
 template void launch_gemm_kernel_v00<float>(
-    size_t m, size_t n, size_t k, float const* alpha, float const* A,
+    size_t M, size_t N, size_t K, float const* alpha, float const* A,
     size_t lda, float const* B, size_t ldb, float const* beta, float* C,
     size_t ldc, cudaStream_t stream);
 template void launch_gemm_kernel_v00<double>(
-    size_t m, size_t n, size_t k, double const* alpha, double const* A,
+    size_t M, size_t N, size_t K, double const* alpha, double const* A,
     size_t lda, double const* B, size_t ldb, double const* beta, double* C,
     size_t ldc, cudaStream_t stream);
 template void launch_gemm_kernel_v00<__half>(
-    size_t m, size_t n, size_t k, __half const* alpha, __half const* A,
+    size_t M, size_t N, size_t K, __half const* alpha, __half const* A,
     size_t lda, __half const* B, size_t ldb, __half const* beta, __half* C,
     size_t ldc, cudaStream_t stream);
 ```
