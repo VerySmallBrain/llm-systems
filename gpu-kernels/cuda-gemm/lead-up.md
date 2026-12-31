@@ -684,14 +684,6 @@ After all `BK` iterations, these `BK` contributions add up to the same `BK`-leng
 :::{admonition} My question
 :class: my-q plain
 
-**Does a thread always compute the same output tile across every `NK_iter`?**
-
-Yes. The thread's output tile is determined solely by `cuda_block_linear_thread_idx`, `TM_iter`, and `TN_iter`. Advancing `NK_iter` changes only the K range being reduced, so every iteration contributes additional dot-product terms to the same output tile.
-:::
-
-:::{admonition} My question
-:class: my-q plain
-
 **Can an output element receive contributions from more than one thread?**
 
 No. Each output element belongs to exactly one thread. That thread accumulates every contribution across all `NK_iter` and `BK_iter` iterations before writing the final result to global memory.
@@ -917,6 +909,13 @@ Each `BK_iter` moves one step **across** that piece of A and one step **down** t
 `B[3][37]` is loaded **once and used eight times**. With one output per thread, eight different threads would each have to load it. That saving is what register tiling gains. (This is the outer-product view of GEMM: each `BK_iter` multiplies a column piece of A by one value of B, and adds one term of the dot product to every output.)
 
 **The key insight:** register tiling increases **data reuse from shared memory and registers**, not **global-memory traffic**. One cooperative load of the input tiles is reused to compute many output elements.
+
+It does cut global-memory loads indirectly, by making room for a **bigger block tile**. With one output per thread, a `64 × 64` tile would need `4,096` threads, but a block can have at most `1,024`. With `8` outputs per thread, it needs only `512`. A tile twice as wide and twice as tall means half as many blocks in each direction, so each value of A and B is loaded half as many times as with the `32 × 32` tiles of 2D block tiling.
+
+```{image} loads-bigger-tile.svg
+:alt: With N = 128, C is 4 blocks across with 32 by 32 block tiles, so each value of A is loaded 4 times. With 64 by 64 block tiles it is 2 blocks across, so each value of A is loaded twice. The bigger tile needs only 512 threads, because each one computes 8 outputs.
+:width: 520px
+```
 :::
 
 :::{admonition} My question
@@ -1191,6 +1190,13 @@ Therefore, the total number of global-memory loads performed during the first co
 This expression counts the **actual** global-memory loads performed by all CUDA thread blocks during a single K-tile iteration, including the unavoidable duplication arising from CUDA's block-local shared-memory model. It should be distinguished from the **distinct** elements accessed, which comprise only the leftmost `1 / NK` of A and the topmost `1 / NK` of B. Although hardware caches may reduce the resulting DRAM traffic, each block logically performs its own independent global-memory loads.
 
 With `4096 × 4096` matrices and the `32 × 32 × 32` tiles here, `NB_PER_M` and `NB_PER_N` (`grid_dim.y` and `grid_dim.x` in the launcher) are both `128`. That makes about 33.6 million actual loads for only 262,144 distinct elements.
+
+That is one phase. Over all `NK` phases, the total is `M * N * K * (1/BN + 1/BM)` loads. The naive kernels load one value of A and one of B for every `k` of every output, which makes `2 * M * N * K`. With `32 × 32` tiles, `1/32 + 1/32 = 1/16`, so **block tiling makes 32 times fewer global-memory loads**: about 4.3 billion instead of 137 billion. `BK` has cancelled out, so what counts is the size of the output tile.
+
+```{image} loads-block-tiling.svg
+:alt: With N = 128, the naive kernel has one thread for each output in a row of C, so 128 threads each load the same value of A. With 32 by 32 block tiles there are 4 blocks across, so the value is loaded 4 times, which is 32 times fewer.
+:width: 520px
+```
 :::
 
 :::{admonition} My question
