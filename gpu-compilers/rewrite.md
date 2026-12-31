@@ -170,6 +170,8 @@ while stack:
 
 **A node with two users is rewritten once.** In $(r\times1)+(r\times1)$, both sources are the same node. It goes on the stack once, one rule runs once, and both users look up the same result. The answer is $r+r$, and sharing survives the rewrite.
 
+{doc}`The next chapter <engine>` follows one real rule through all of this code, with the values above the lines.
+
 ### Rules that never finish
 
 The engine stops when no rule fits any more. That is a promise made by the rules, not by the engine. A rule that turns $a+b$ into $b+a$ always fits its own result. Running it raises

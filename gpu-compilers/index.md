@@ -19,7 +19,7 @@ More than half of those lines are drivers, renderers for particular devices, lay
 
 | File | Lines | What it does | Chapter |
 |---|---|---|---|
-| `uop/ops.py` | 1,934 | The graph, and the engine that rewrites it | {doc}`The graph <uop>`, {doc}`Rewriting <rewrite>` |
+| `uop/ops.py` | 1,934 | The graph, and the engine that rewrites it | {doc}`The graph <uop>`, {doc}`Rewriting <rewrite>`, {doc}`The engine <engine>` |
 | `uop/symbolic.py`, `uop/divandmod.py` | 597 | Simplifies arithmetic | {doc}`Simplifying <symbolic>` |
 | `codegen/indexing.py` | 44 | Turns shapes into memory positions | {doc}`Movement operations <indexing>` |
 | `codegen/rangeify.py` | 206 | Creates loops and splits the program into kernels | {doc}`Graph to kernels <rangeify>` |
@@ -78,6 +78,7 @@ This book is a first draft that Claude, an AI model, wrote in one pass from the 
 From a tensor product to C <start>
 ops.py: the UOp graph <uop>
 ops.py: rewriting the graph <rewrite>
+ops.py: the engine, line by line <engine>
 symbolic.py: simplifying <symbolic>
 ```
 

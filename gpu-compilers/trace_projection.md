@@ -168,6 +168,8 @@ Two reshapes in a row are one reshape. $X$ goes straight from 6 numbers to $2\ti
 
 The values are the same as before. Nothing was calculated differently, there are only fewer lines.
 
+**The code behind this step.** {doc}`The engine, line by line <engine>` follows the two reshapes of $X$ through tinygrad's code while they are joined.
+
 ## 3. Add ranges
 
 {doc}`rangeify.py <rangeify>` creates one range for each axis that is written, and one for the sum. From here on, $i$, $j$ and $k$ exist.
