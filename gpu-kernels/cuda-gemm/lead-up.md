@@ -370,11 +370,13 @@ So `BK % NE_PER_VEC == 0` is purely a requirement of the **loading** stage. The 
 Why is the A register-cache load vectorized using `NV_PER_TM` instead of `NV_PER_BK`?
 :::
 
-Because the A tile has already been transposed into `BKBM_shared`, we refer to each fixed `BK_iter` as selecting one **row** of the transposed shared-memory tile. However, each thread does **not** load the entire `BK` row. Instead, it loads only the `TM` values that belong to its own output tile.
+Because the A tile has already been transposed into `BKBM_shared`, we refer to each fixed `BK_iter` as selecting one **row** of the transposed shared-memory tile. However, each thread does **not** load the entire row, which holds `BM` values. Instead, it loads only the `TM` values that belong to its own output tile.
 
 For each `BK_iter`, the thread loads: `BKBM_shared[BK_iter][cuda_block_row_idx + 0]`  through `BKBM_shared[BK_iter][cuda_block_row_idx + TM - 1]`  into `TM_reg_cache`. Since the thread loads exactly `TM` contiguous elements, the number of vector loads required is: `NV_PER_TM = TM / NE_PER_VEC`.
 
-Using `NV_PER_BK` would incorrectly assume that each thread loads the entire `BK` row of the transposed shared-memory tile, whereas that row is cooperatively partitioned across all threads in the block. Each thread is responsible only for its own `TM`-element slice.
+The rest of the row belongs to other threads. It splits into `BM / TM` slices, and each slice is loaded by the `BN / TN` threads whose output tiles sit on those rows of C.
+
+`NV_PER_BK` counts something different: the vectors along **K**, in one row of the original A tile. That is what the loader steps through, because K is the contiguous direction in global memory. After the transpose, the contiguous direction is M, and K is what `BK_iter` steps through, one position at a time.
 
 ## Implementation with 2D Block Tiling and 2D Thread Tiling
 
