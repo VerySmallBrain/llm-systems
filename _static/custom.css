@@ -67,11 +67,12 @@ html[data-theme="dark"] {
 .bd-article div.admonition > .admonition-title + * { margin-top: 0; padding-top: 0; }
 .bd-article div.admonition > :last-child { margin-bottom: 0; }
 .bd-article div.admonition ul { padding-left: 22px; }
-/* Question boxes run the title into the question, after a question mark */
-.bd-article div.admonition.question { position: relative; padding-left: 45px; }
+/* Question boxes run the title into the question, after a question mark. Bug boxes do the same, after an exclamation mark */
+.bd-article div.admonition.question, .bd-article div.admonition.bug { position: relative; padding-left: 45px; }
 .bd-article div.admonition.question::before { content: "\2753"; position: absolute; left: 17px; top: 20px; font-size: 16px; line-height: 24px; }
-.bd-article div.admonition.question > .admonition-title { float: left; margin: 0 5px 0 0; }
-.bd-article div.admonition.question > .admonition-title::after { content: ":"; display: inline; position: static; font: inherit; color: inherit; background: none; opacity: 1; margin: 0; width: auto; }
+.bd-article div.admonition.bug::before { content: "\2757"; position: absolute; left: 17px; top: 20px; font-size: 16px; line-height: 24px; }
+.bd-article div.admonition.question > .admonition-title, .bd-article div.admonition.bug > .admonition-title { float: left; margin: 0 5px 0 0; }
+.bd-article div.admonition.question > .admonition-title::after, .bd-article div.admonition.bug > .admonition-title::after { content: ":"; display: inline; position: static; font: inherit; color: inherit; background: none; opacity: 1; margin: 0; width: auto; }
 
 /* Notes woven into an article: blue for my questions, yellow for the article's wording, grey for going further */
 .bd-article div.admonition.my-q { background: #e8f2fc; }

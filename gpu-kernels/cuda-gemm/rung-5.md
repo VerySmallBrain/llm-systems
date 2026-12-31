@@ -2,8 +2,6 @@
 
 Source: Lei Mao, [CUDA Matrix Multiplication Optimization](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/). The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit [`747e49b`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/06_2d_block_tiling_2d_warp_tiling_2d_thread_tiling_matrix_transpose_vectorized_memory_access.cu#L7-L297), copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
 
-## 1 of 2 Load helper function
-
 <details class="toggle">
 <summary>Loader: <code>load_data_to_shared_memory_transposed_vectorized</code></summary>
 
@@ -115,7 +113,8 @@ __device__ void load_data_to_shared_memory_transposed_vectorized(
 
 </details>
 
-## 2 of 2 Main function
+<details class="toggle">
+<summary>Main code: <code>gemm_v06_vectorized</code></summary>
 
 ```cuda
 // GEMM kernel v06.
@@ -278,6 +277,18 @@ __global__ void gemm_v06_vectorized(
 }
 ```
 
+</details>
+
+:::{admonition} Bug
+:class: bug
+
+Lei Mao's loader can write outside its own buffer. When a matrix ends more than 4 floats before the edge of its block tile, some of the vectors start past the end of the matrix. `num_invalid_elements` is then bigger than `NE_PER_VEC`, so the masking loop keeps going and writes zeroes in front of `MK_vector_cache` or `KN_vector_cache`.
+
+For example, with `N = 120` and `BN = 128`, the last vector of B starts at column `124`. That gives `124 + 4 - 120 = 8` invalid elements, but the buffer only holds 4. What is missing is a check that the vector starts inside the matrix: `MK_col_idx < K` for A, and `KN_col_idx < N` for B.
+
+The code on this page still has the bug. It never shows when the matrix sizes are multiples of the block tile.
+:::
+
 ```{image} index-chain.svg
 :alt: The whole chain of indices, from the matrix C to the outputs one thread writes. The block tile, the warp, the layer, the thread and the register tile each add one jump to the row and one to the column. In the example they add up to row 202, column 228. The layers are drawn flat by outputs and stacked by threads.
 :target: ../../_images/index-chain.svg
@@ -344,7 +355,7 @@ How does thread-tile repetition change the computation performed during each `BK
 
 "Thread-tile repetition" means giving each thread more than one `TM × TN` tile. The repeated tiles are its tiles in the different **layers**. Each `BK_iter` then does more work, but the number of `BK_iter` iterations stays the same.
 
-- **Without layers**, as in {doc}`the kernel before this one <rung-4-transposed>`, each `BK_iter` loads **one** `TM` register cache and **one** `TN` register cache, and computes a single `TM × TN` outer product.
+- **Without layers**, as in [the kernel before this one](lead-up.md#implementation-with-2d-block-tiling-and-2d-thread-tiling-and-vectorized-memory-access), each `BK_iter` loads **one** `TM` register cache and **one** `TN` register cache, and computes a single `TM × TN` outer product.
 - **With layers**, each `BK_iter` loads `NLM_PER_WM` `TM` register caches and `NLN_PER_WN` `TN` register caches. It then computes **every combination** of them, which is `NLM_PER_WM × NLN_PER_WN` independent `TM × TN` outer products.
 
 The gain is that each loaded value is used more often. With the diagram's sizes, the thread loads `8` values of A and `4 * 4 = 16` of B, and does `4 * 32 = 128` multiply-adds with them, about `5.3` per value. With a single `8 × 4` tile it would load `12` values for `32` multiply-adds, about `2.7` per value.
