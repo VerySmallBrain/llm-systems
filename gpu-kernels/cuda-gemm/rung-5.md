@@ -287,6 +287,8 @@ Lei Mao's loader can write outside its own buffer. When a matrix ends more than 
 For example, with `N = 120` and `BN = 128`, the last vector of B starts at column `124`. That gives `124 + 4 - 120 = 8` invalid elements, but the buffer only holds 4. What is missing is a check that the vector starts inside the matrix: `MK_col_idx < K` for A, and `KN_col_idx < N` for B.
 
 The code on this page still has the bug. It never shows when the matrix sizes are multiples of the block tile.
+
+Found by Claude.
 :::
 
 ```{image} index-chain.svg
