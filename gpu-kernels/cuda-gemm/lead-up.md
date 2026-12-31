@@ -623,17 +623,18 @@ Therefore, `ldc` is used instead of `N` so the kernel correctly indexes the outp
 Advanced Q. Suppose two tiled GEMM kernels compute identical results. One updates each accumulator once per K tile, while the other updates each accumulator once per `BK_iter` within the K tile. Explain why both kernels still compute the same `BK`-length partial dot product. What aspect of the loop structure causes the difference in how the computation is exposed?
 :::
 
-Although the two kernels appear to perform different computations, they are mathematically identical. The difference lies only in **the granularity at which the reduction over the K dimension is exposed**.
+The two kernels are mathematically identical. The difference lies only in **the granularity at which the reduction over the K dimension is exposed**.
 
-In every tiled GEMM algorithm, one complete `BK` tile **ultimately** contributes the same `BK`-length partial dot product to each output element. Therefore, after a K tile has been completely processed, every implementation has accumulated exactly the same value into each output element or register accumulator.
+In every tiled GEMM algorithm, one complete `BK` tile **ultimately** contributes the same `BK`-length partial dot product to each output element. So after a K tile has been completely processed, every implementation has added the same sum to each accumulator. (In floating point the last bits can differ, because the additions happen in a different order.)
 
-The difference lies only in **how that partial dot product is exposed by the implementation**. A 2D register-tiled kernel exposes the computation at a finer granularity. Instead of treating the `BK` tile as a single reduction, it first iterates over the K tiles (`NK_iter`) and then iterates over each individual value within the tile (`BK_iter = 0 ... BK - 1`).
+Both kernels loop over the K tiles in the same way. That is the outer loop, `NK_iter`. What differs is what happens **inside** one K tile:
 
-Consequently, at each `BK_iter`, every accumulator receives exactly one scalar contribution:
+- **The first kernel** treats the `BK` tile as a single reduction. It works out the whole `BK`-length sum and adds it to the accumulator once.
+- **A 2D register-tiled kernel** works at a finer granularity. It loops over each position in the tile (`BK_iter = 0 ... BK - 1`), and at each one, every accumulator receives exactly one scalar contribution:
 
 `TMTN_acc[TM_iter][TN_iter] += TM_reg_cache[TM_iter] * TN_reg_cache[TN_iter]`
 
-After all `BK` iterations have completed, these `BK` scalar contributions together form the same `BK`-length partial dot product computed by the other GEMM implementations. Therefore, **all tiled GEMM kernels compute identical `BK`-length partial dot products**. The difference is that 2D register tiling makes the individual scalar contributions explicit because it is structured as a sequence of `TM × TN` outer-product updates, one for each `BK_iter` within the current K tile.
+After all `BK` iterations, these `BK` contributions add up to the same `BK`-length partial dot product. 2D register tiling only makes them visible one by one, because it is structured as a sequence of `TM × TN` outer-product updates, one for each `BK_iter`.
 
 ### Kernel Invariants
 
