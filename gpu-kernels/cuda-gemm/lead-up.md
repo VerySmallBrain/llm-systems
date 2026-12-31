@@ -1104,22 +1104,10 @@ void launch_gemm_kernel_v02(
 :::{admonition} Question
 :class: question
 
-How does global-memory traffic differ within a single CUDA thread block compared with across multiple CUDA thread blocks during cooperative loading?
+When considering the first cooperative loading phase (`NK_iter = 0`) across all CUDA thread blocks executing in parallel, which regions of matrices $A$ and $B$ are loaded? Describe the answer geometrically.
 :::
 
-The key distinction is that **cooperation eliminates redundancy within a CUDA thread block, whereas CUDA's execution model necessarily introduces redundancy across thread blocks**.
-
-Within a single CUDA thread block, cooperative loading is non-overlapping: each thread is assigned a unique element of the current A and B tiles, so every tile element is loaded exactly once from global memory into shared memory. Consequently, there is no redundant loading within the block, and the threads cooperate to populate a single shared-memory copy of each input tile.
-
-Across neighbouring CUDA thread blocks, however, the situation differs because shared memory is private to each block. Blocks computing adjacent output tiles cannot reuse one another's shared-memory tiles, so they independently reload many of the same input elements. Horizontally adjacent blocks reload the same A tile but different B tiles, while vertically adjacent blocks reload the same B tile but different A tiles. Therefore, **cooperation removes redundant loading only within a thread block; redundancy across thread blocks is an unavoidable consequence of CUDA's block-local shared-memory model**. Although hardware caches may reduce the resulting DRAM traffic, each block logically performs its own independent global-memory loads.
-
-:::{admonition} Question
-:class: question
-
-When considering the first cooperative loading phase (`thread_block_tile_idx = 0`) across all CUDA thread blocks executing in parallel, which regions of matrices $A$ and $B$ are loaded? Describe the answer geometrically.
-:::
-
-During the first tile iteration (`thread_block_tile_idx = 0`), each CUDA thread block $(by,bx)$ loads the tiles $A_{by,0}$ and $B_{0,b_x}$ required to compute its assigned output tile. Consequently, the distinct $A$ tiles loaded by the entire grid are $A_{0,0},A_{1,0}, \ldots, A_{T_A-1,0}$ which collectively cover **every row tile of** $A$ but only the **first tile column along the shared $K$-dimension**. Similarly, the distinct B tiles loaded are $B_{0,0}, B_{0,1}, \ldots, B_{0,T_B-1}$ which cover **every column tile of** $B$ but only the **first tile row along the shared $K$-dimension**. Ignoring the final partial-tile boundary case, the first cooperative loading phase therefore accesses exactly the **leftmost $1/T_K$ of** $A$ and the **topmost $1/T_K$ of** $B$, where $T_K$ is the number of tiles along the reduction dimension.
+During the first tile iteration (`NK_iter = 0`), each CUDA thread block loads the A and B tiles required to compute its assigned output tile. Consequently, the distinct A tiles loaded by the entire grid collectively cover **every row tile of A** but only the **first tile column along the shared K dimension**. Similarly, the distinct B tiles loaded cover **every column tile of B** but only the **first tile row along the shared K dimension**. Ignoring the final partial-tile boundary case, the first cooperative loading phase therefore accesses exactly the **leftmost `1 / NK` of A** and the **topmost `1 / NK` of B**, where `NK` is the number of tiles along the reduction dimension.
 
 **Following one output shows why.** Take the output in the bottom-right corner of C. Over the whole run, it is the dot product of the **bottom row** of A and the **rightmost column** of B. The K tiles cut that long dot product into `NK` pieces, and the first phase computes only the first piece, `k = 0` to `BK - 1`. With `4096 × 4096` matrices and the `BK = 32` here, that is `C[4095][4095]`, and its first piece is `k = 0` to `31`.
 
@@ -1141,28 +1129,26 @@ That is why even the bottom-right output starts at the left edge of A and the to
 :::{admonition} Question
 :class: question
 
-How many times is each accessed input element loaded from global memory during a single cooperative loading phase?
+How many times is each accessed input element loaded from global memory during a single cooperative loading phase, and how many loads are performed in total?
 :::
 
-Although the first cooperative loading phase accesses only the **leftmost $1/T_K$ of** $A$ and the **topmost $1/T_K$ of** $B$, these elements are **not** loaded only once. Because shared memory is private to each CUDA thread block, neighbouring blocks cannot reuse one another's shared-memory tiles.
+The key distinction is that **cooperation eliminates redundancy within a CUDA thread block, whereas CUDA's execution model necessarily introduces redundancy across thread blocks**.
 
-For a fixed tile $A_{b_y,0}$, every block with the same `blockIdx.y` but a different `blockIdx.x` independently loads that tile. Since there are $T_B$ output tiles in the horizontal direction, **every accessed element of $A$ is loaded $T_B$ times**.
+Within a single CUDA thread block, cooperative loading is non-overlapping: each thread is assigned a unique element of the current A and B tiles, so every tile element is loaded exactly once from global memory into shared memory.
 
-Similarly, for a fixed tile $B_{0,b_x}$, every block with the same `blockIdx.x` but a different `blockIdx.y` independently loads that tile. Since there are $T_A$ output tiles in the vertical direction, **every accessed element of $B$ is loaded $T_A$ times**.
+Across neighbouring CUDA thread blocks, however, the situation differs because shared memory is private to each block. Blocks computing adjacent output tiles cannot reuse one another's shared-memory tiles, so they independently reload many of the same input elements.
 
-The duplication factor is determined by the number of output tiles in the **perpendicular** direction, not by the number of tiles along the shared $K$-dimension.
+For a fixed tile of A, every block with the same `blockIdx.y` but a different `blockIdx.x` independently loads that tile. Since there are `NB_PER_N` output tiles in the horizontal direction, **every accessed element of A is loaded `NB_PER_N` times**.
 
-:::{admonition} Question
-:class: question
+Similarly, for a fixed tile of B, every block with the same `blockIdx.x` but a different `blockIdx.y` independently loads that tile. Since there are `NB_PER_M` output tiles in the vertical direction, **every accessed element of B is loaded `NB_PER_M` times**.
 
-How many global-memory loads are performed in total during the first cooperative loading phase?
-:::
+The duplication factor is determined by the number of output tiles in the **perpendicular** direction, not by the number of tiles along the shared K dimension.
 
-During the first cooperative loading phase, the grid accesses the distinct regions consisting of $M \times B_K$ elements of $A$ and $N \times B_K$ elements of $B$, corresponding to the leftmost $1/T_K$ of $A$ and the topmost $1/T_K$ of $B$. However, each accessed element is independently loaded by multiple CUDA thread blocks because shared memory is private to each block.
+Therefore, the total number of global-memory loads performed during the first cooperative loading phase is `M * BK * NB_PER_N + N * BK * NB_PER_M`.
 
-Consequently, every accessed element of $A$ is loaded $T_B$ times, while every accessed element of $B$ is loaded $T_A$ times. Therefore, the total number of global-memory loads performed during the first cooperative loading phase is $M B_K T_B + N B_K T_A$.
+This expression counts the **actual** global-memory loads performed by all CUDA thread blocks during a single K-tile iteration, including the unavoidable duplication arising from CUDA's block-local shared-memory model. It should be distinguished from the **distinct** elements accessed, which comprise only the leftmost `1 / NK` of A and the topmost `1 / NK` of B. Although hardware caches may reduce the resulting DRAM traffic, each block logically performs its own independent global-memory loads.
 
-This expression counts the **actual** global-memory loads performed by all CUDA thread blocks during a single $K$-tile iteration, including the unavoidable duplication arising from CUDA's block-local shared-memory model. It should be distinguished from the **distinct** elements accessed, which comprise only the leftmost $1/T_K$ of $A$ and the topmost $1/T_K$ of $B$.
+With `4096 × 4096` matrices and the `32 × 32 × 32` tiles here, `NB_PER_M` and `NB_PER_N` (`grid_dim.y` and `grid_dim.x` in the launcher) are both `128`. That makes about 33.6 million actual loads for only 262,144 distinct elements.
 
 :::{admonition} Question
 :class: question
