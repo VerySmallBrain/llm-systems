@@ -21,14 +21,14 @@ __global__ void gemm_v04_vectorized(size_t M, size_t N, size_t K, T alpha,
     size_t const cuda_block_linear_thread_idx{
         threadIdx.y * blockDim.x + threadIdx.x};
 
-    size_t const cuda_block_row_elem_idx{
+    size_t const cuda_block_row_idx{
         cuda_block_linear_thread_idx / (BN / TN) * TM};
 
-    size_t const cuda_block_col_elem_idx{
+    size_t const cuda_block_col_idx{
         cuda_block_linear_thread_idx % (BN / TN) * TN};
 
-    __shared__ T BMBK_shared_tile[BM][BK];
-    __shared__ T BKBN_shared_tile[BK][BN];
+    __shared__ T BMBK_shared[BM][BK];
+    __shared__ T BKBN_shared[BK][BN];
 
     size_t const NK{(K + BK - 1) / BK};
 
@@ -50,7 +50,7 @@ __global__ void gemm_v04_vectorized(size_t M, size_t N, size_t K, T alpha,
         load_data_from_global_memory_to_shared_memory<
             T, BN, BM, BK, BM * BN / (TM * TN)>(
             A, lda, B, ldb,
-            BMBK_shared_tile, BKBN_shared_tile,
+            BMBK_shared, BKBN_shared,
             NK_iter, cuda_block_linear_thread_idx, M, N, K);
 
         __syncthreads();
@@ -62,8 +62,8 @@ __global__ void gemm_v04_vectorized(size_t M, size_t N, size_t K, T alpha,
             for (size_t TM_iter{0U}; TM_iter < TM; ++TM_iter)
             {
                 TM_reg_cache[TM_iter] =
-                    BMBK_shared_tile[
-                        cuda_block_row_elem_idx + TM_iter]
+                    BMBK_shared[
+                        cuda_block_row_idx + TM_iter]
                                       [BK_iter];
             }
 
@@ -75,9 +75,9 @@ __global__ void gemm_v04_vectorized(size_t M, size_t N, size_t K, T alpha,
                 *reinterpret_cast<int4*>(
                     &TN_reg_cache[TN_vec_iter * NE_PER_VEC]) =
                     *reinterpret_cast<int4 const*>(
-                        &BKBN_shared_tile[
+                        &BKBN_shared[
                             BK_iter]
-                            [cuda_block_col_elem_idx +
+                            [cuda_block_col_idx +
                              TN_vec_iter * NE_PER_VEC]);
             }
 
@@ -104,22 +104,22 @@ __global__ void gemm_v04_vectorized(size_t M, size_t N, size_t K, T alpha,
              TN_vec_iter < NV_PER_TN;
              ++TN_vec_iter)
         {
-            size_t const MN_row_elem_idx{
+            size_t const MN_row_idx{
                 blockIdx.y * BM +
-                cuda_block_row_elem_idx +
+                cuda_block_row_idx +
                 TM_iter};
 
-            size_t const MN_col_elem_idx{
+            size_t const MN_col_idx{
                 blockIdx.x * BN +
-                cuda_block_col_elem_idx +
+                cuda_block_col_idx +
                 TN_vec_iter * NE_PER_VEC};
 
             int4 MN_vec_cache{
                 *reinterpret_cast<int4 const*>(
-                    &C[MN_row_elem_idx * ldc +
-                       MN_col_elem_idx])};
+                    &C[MN_row_idx * ldc +
+                       MN_col_idx])};
 
-            int4 const TMTN_acc_vec_cache{
+            int4 const TMTN_vec_cache{
                 *reinterpret_cast<int4 const*>(
                     &TMTN_acc[
                         TM_iter]
@@ -130,18 +130,18 @@ __global__ void gemm_v04_vectorized(size_t M, size_t N, size_t K, T alpha,
                 reinterpret_cast<T*>(&MN_vec_cache)[i] =
                     alpha *
                         reinterpret_cast<T const*>(
-                            &TMTN_acc_vec_cache)[i] +
+                            &TMTN_vec_cache)[i] +
                     beta *
                         reinterpret_cast<T const*>(
                             &MN_vec_cache)[i];
             }
 
-            if (MN_row_elem_idx < M &&
-                MN_col_elem_idx < N)
+            if (MN_row_idx < M &&
+                MN_col_idx < N)
             {
                 *reinterpret_cast<int4*>(
-                    &C[MN_row_elem_idx * ldc +
-                       MN_col_elem_idx]) =
+                    &C[MN_row_idx * ldc +
+                       MN_col_idx]) =
                     MN_vec_cache;
             }
         }

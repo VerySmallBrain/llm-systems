@@ -194,15 +194,15 @@ No. The transpose does **not** destroy the vectorization. The vectorized loads h
 
 The load helper first performs vectorized global-memory loads for both the A and B tiles. Since both tiles are stored in row-major global memory, each thread loads `NE_PER_VEC` consecutive elements using a single vectorized load.
 
-For the B tile, no transpose is required. The loaded vector is stored directly into `BKBN_shared_tile`, so both the global-memory load and the shared-memory store remain vectorized.
+For the B tile, no transpose is required. The loaded vector is stored directly into `BKBN_shared`, so both the global-memory load and the shared-memory store remain vectorized.
 
-For the A tile, the vectorized global-memory load is also completed first. The transpose only changes how those already-loaded elements are arranged in shared memory. Instead of storing the vector directly into a row of `BMBK_shared_tile`, each lane is written into its transposed position within `BKBM_shared_tile`.
+For the A tile, the vectorized global-memory load is also completed first. The transpose only changes how those already-loaded elements are arranged in shared memory. Instead of storing the vector directly into a row of `BMBK_shared`, each lane is written into its transposed position within `BKBM_shared`.
 
 It is helpful to think of the transpose as changing the **layout** of the shared tile rather than changing the vectorization. The elements themselves are not "de-vectorized." They are simply rearranged so that a different dimension becomes contiguous in memory.
 
-Before transposition, the contiguous dimension of `BMBK_shared_tile` is `BK`. Consequently, each thread's required `TM` values form a **column strip**, preventing vectorized shared-memory-to-register loads.
+Before transposition, the contiguous dimension of `BMBK_shared` is `BK`. Consequently, each thread's required `TM` values form a **column strip**, preventing vectorized shared-memory-to-register loads.
 
-After transposition, the contiguous dimension of `BKBM_shared_tile` is `BM`. The same `TM` values now form a **row strip**, allowing them to be loaded contiguously into registers.
+After transposition, the contiguous dimension of `BKBM_shared` is `BM`. The same `TM` values now form a **row strip**, allowing them to be loaded contiguously into registers.
 
 Therefore, the way to reason about the algorithm is that the load helper first performs vectorized global-memory loads, then transposes the A tile while storing it into shared memory. This transpose does not remove the contiguous storage; it simply changes **which direction** is contiguous. As a result, the later shared-memory-to-register loads can be vectorized because the thread's required A values now lie in a contiguous row rather than a strided column.
 :::
