@@ -363,6 +363,13 @@ The addition of `cuda_block_size - 1U` implements **ceiling division**, ensuring
 ```
 
 For example, if a tile contains `300` vectors and the block contains `256` threads, then: `ceil(300 / 256) = (300 + 256 - 1) / 256 = 2`. Thus every thread executes **two** load rounds. During the second round, only the remaining valid vectors are loaded, while the out-of-range work items are discarded by the subsequent bounds checks.
+
+**Without vectors, the real A tile would take eight rounds, not two.** It is `128 * 16 = 2,048` single values, and `2,048 / 256 = 8`. That is what the 2D thread tiling kernel further down does. Either way, each thread copies `8` values from each tile. The vectors only change how many loads that takes: `2` loads of `4` values instead of `8` loads of one.
+
+```{image} loads-with-vectors.svg
+:alt: Two copies of the same A tile. Without vectors, thread 101 does 8 rounds and loads one value in each, because the tile is 2,048 values for 256 threads. With vectors it does 2 rounds and loads 4 values in each, because the tile is 512 vectors.
+:width: 520px
+```
 :::
 
 :::{admonition} My question
@@ -631,7 +638,7 @@ The thread's output tile is fixed because its row and column coordinates depend 
 
 Mathematically, a single loop over the K dimension would produce exactly the same dot products. However, this means that every iteration must fetch the required values of `A[row][k]` and `B[k][col]` directly from global memory. Since each value of A is reused across many output columns, and each value of B is reused across many output rows, the same global memory locations would be loaded repeatedly by different threads.
 
-Instead, the K dimension is partitioned into `BK`-wide tiles. For each `NK_iter`, a `BM × BK` tile of A and a `BK × BN` tile of B are cooperatively loaded **once** from global memory into shared memory. The inner `BK_iter` loop then reuses those cached values to compute all partial dot products for the current K tile before loading the next one. This produces the same mathematical computation while dramatically reducing global memory traffic through shared-memory reuse. With `BK = 16` and `K = 4096`, `NK_iter` runs 256 times. Each time, a thread copies `8` values of A and `8` of B from global memory. It then reads `16 * (8 + 8) = 256` values from shared memory, which other threads mostly copied there.
+Instead, the K dimension is partitioned into `BK`-wide tiles. For each `NK_iter`, a `BM × BK` tile of A and a `BK × BN` tile of B are cooperatively loaded **once** from global memory into shared memory. The inner `BK_iter` loop then reuses those cached values to compute all partial dot products for the current K tile before loading the next one. This produces the same mathematical computation while dramatically reducing global memory traffic through shared-memory reuse. With `BK = 16` and `K = 4096`, `NK_iter` runs 256 times. Each time, a thread copies `8` values of A and `8` of B from global memory. It then reads `16 * (8 + 8) = 256` values from shared memory, which other threads mostly copied there. In this kernel, each value is its own 32-bit load instruction, so for each K tile a thread executes `16` global loads and `256` shared loads. The vectorized kernel moves the same number of values with 128-bit `int4` loads, each holding four `float`s. That takes `2 + 2 = 4` global loads and `16 * (2 + 2) = 64` shared loads.
 
 ```{image} copied-and-used.svg
 :alt: One K tile. Thread 101 copies 8 single values of the A tile, 16 rows apart in column 5, and 8 single values of the B tile, 2 rows apart in column 101. It then uses rows 48 to 55 of A and columns 40 to 47 of B, which is 256 values, to compute its 8 by 8 outputs.
@@ -1210,6 +1217,25 @@ That is one phase. Over all `NK` phases, the total is `M * N * K * (1/BN + 1/BM)
 :alt: With N = 128, the naive kernel has one thread for each output in a row of C, so 128 threads each load the same value of A. With 32 by 32 block tiles there are 4 blocks across, so the value is loaded 4 times, which is 32 times fewer.
 :width: 520px
 ```
+
+**With vectors, the total is 4 times smaller.** Each element is still loaded `NB_PER_N` or `NB_PER_M` times, because that depends only on the number of blocks. But one load now fetches `NE_PER_VEC = 4` values, so both totals are divided by `NE_PER_VEC`. With the same `32 × 32 × 32` tiles, that would be about 8.4 million loads in the first phase instead of 33.6 million, and 1.1 billion over all the phases instead of 4.3 billion. The same values are still copied, so this saves loads, not data.
+
+```{image} loads-block-tiling-vectors.svg
+:alt: Four values of A that are side by side, and the 4 blocks across C that need them. With one value per load, that is 4 values times 4 blocks, which is 16 loads. With one vector per load, it is 1 vector times 4 blocks, which is 4 loads.
+:width: 520px
+```
+
+Putting it all together, with `4096 × 4096` matrices and each kernel's own tile sizes:
+
+| Kernel | Each element is loaded | Values loaded in total | Loads in total | Compared with naive |
+|---|---|---|---|---|
+| Naive | 4,096 times | 137 billion | 137 billion | |
+| 2D block tiling, `32 × 32` | 128 times | 4.3 billion | 4.3 billion | 32 times fewer |
+| 1D thread tiling, `64 × 64` | 64 times | 2.1 billion | 2.1 billion | 64 times fewer |
+| 2D thread tiling, `128 × 128` | 32 times | 1.1 billion | 1.1 billion | 128 times fewer |
+| Vectorized, `128 × 128` | 32 times | 1.1 billion | **0.27 billion** | **512 times fewer** |
+
+The bigger block tiles bring down the number of values. The vectors only bring down the number of loads.
 :::
 
 :::{admonition} My question
