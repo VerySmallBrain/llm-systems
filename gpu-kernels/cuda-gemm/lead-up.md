@@ -344,11 +344,11 @@ Each compile-time check guarantees that one of the vectorized memory operations 
 
 - `static_assert(BK % NE_PER_VEC == 0U);` ensures that the **A global-memory tile load** can partition each row of the `BM × BK` tile into contiguous vectors.
 - `static_assert(BN % NE_PER_VEC == 0U);` ensures that the **B global-memory tile load** can partition each row of the `BK × BN` tile into contiguous vectors.
-- `static_assert(BM % NE_PER_VEC == 0U);` ensures that, after transposing A into `BKBM_shared[BK][BM]`, each row of the transposed shared-memory tile can be partitioned into contiguous vectors. Consequently, the A shared-memory-to-register load into `TM_reg_cache` is also structurally vectorizable.
-- `static_assert(TN % NE_PER_VEC == 0U);` ensures that each thread's register tile `TN_reg_cache` contains an integer number of vectors when loading from `BKBN_shared`.
+- `static_assert(BM * sizeof(T) % sizeof(VECTOR_TYPE) == 0U);`, in the loader, is the same rule for `BM`. After the transpose, each row of `BKBM_shared[BK][BM]` holds `BM` values, so this ensures that each row is a whole number of vectors. The row splits into `BM / TM` slices of `TM` values. Each thread needs one slice, and its values sit side by side, so they can be loaded into `TM_reg_cache` as vectors.
+- `static_assert(TN % NE_PER_VEC == 0U);` ensures that each thread's register tile `TN_reg_cache` contains an integer number of vectors when loading from `BKBN_shared`. The results are also written to C in vectors along `TN`.
 - `static_assert(TM % NE_PER_VEC == 0U);` ensures that each thread's register tile `TM_reg_cache` contains an integer number of vectors when loading from `BKBM_shared`.
 
-Therefore, the transposed kernel is designed so that **every contiguous memory access can, in principle, be vectorized.** The transpose changes the contiguous access direction for A from **`BK`** to **`BM`**, which is why the additional requirement `BM % NE_PER_VEC == 0U` appears in the transposed implementation.
+Therefore, the transposed kernel is designed so that **every contiguous memory access can, in principle, be vectorized.** The transpose changes the contiguous access direction for A from **`BK`** to **`BM`**, which is why the additional requirement on `BM` appears in the transposed implementation.
 
 :::{admonition} Question
 :class: question
