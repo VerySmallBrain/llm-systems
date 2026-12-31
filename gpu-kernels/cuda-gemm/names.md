@@ -93,3 +93,10 @@ Add new variables under `cuda_block_linear_thread_idx`:
 |---|---|
 | | added: `cuda_block_row_idx = cuda_block_linear_thread_idx / (BN / TN) * TM` |
 | | added: `cuda_block_col_idx = cuda_block_linear_thread_idx % (BN / TN) * TN` |
+
+Names for the number of block tiles down and across C. They are the two sides of the launcher's grid, because each CUDA thread block computes one block tile. (The non-coalesced naive kernel has the two sides swapped.)
+
+| Lei Mao | Notes |
+|---|---|
+| `grid_dim.y` | `NB_PER_M`, which is `M / BM` rounded up |
+| `grid_dim.x` | `NB_PER_N`, which is `N / BN` rounded up |
