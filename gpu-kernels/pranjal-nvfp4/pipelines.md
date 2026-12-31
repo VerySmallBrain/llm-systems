@@ -60,7 +60,7 @@ So the odd CTA's `ab_ready` and `sf_ready` are never used. Its loads count on th
 
 The A/B and scale rings run on their own, with separate slots and phases. In one group the MMA warp waits 3 times on `ab_ready` and 4 times on `sf_ready`, interleaved in the order its eight steps need them (see the {doc}`article's section 4 <../pranjal-nvfp4>`).
 
-### Waits that leave out `.acquire`
+### Two spellings of the barrier wait
 
 [`gemm9.cuh`, lines 479–491](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm9.cuh#L479-L491). Comments marked `>>` are added here.
 
@@ -74,14 +74,24 @@ static __device__ __forceinline__ void mbar_wait_relaxed(
         uint32_t bar_smem, uint32_t parity) {
     asm volatile(
         "{\n\t.reg .pred p;\n\t"
-        // >> no .acquire: used by the MMA warp, and by the epilogue for acc_ready
+        // >> .acquire and .cta left out: PTX fills them in
         "WAIT_%=: mbarrier.try_wait.parity.shared.b64 p, [%0], %1, 10000000;\n\t"
         "@!p bra WAIT_%=;\n\t}\n"
         :: "r"(bar_smem), "r"(parity) : "memory");
 }
 ```
 
-The producers' waits use `.acquire` (line 149). The MMA warp's don't: what it does after a wait is to issue `tcgen05` operations, and the comment relies on their own ordering. The code says the `.acquire` form disturbed the timing of the issuing warp. The epilogue's wait on `acc_ready` uses the same form (line 1527). There too the next thing the warp does with the data is a `tcgen05` operation, the load from tensor memory.
+The producers' waits write `.acquire.cta` out (line 149). The MMA warp's leave it out, and so does the epilogue's wait on `acc_ready` (line 1527). The comment and the function's name take that for a relaxed wait, but it isn't one. When PTX code leaves the two words out, they default to `.acquire` and `.cta`. NVIDIA's assembler turns both spellings into the same machine code, byte for byte, and gives different code only when `.relaxed` is written out (checked with CUDA 13.5's `ptxas`). So whatever the author measured, it wasn't a weaker wait.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** "The producers' waits use `.acquire` (line 149). The MMA warp's don't".
+
+**Corrected:** They all do. In PTX, leaving the word out means `.acquire`. A relaxed wait has to say `.relaxed`.
+
+**The trap:** The code's comment says "no .acquire", and the function is called `mbar_wait_relaxed`. Comments and names tell you what the author had in mind. What an instruction does is in the PTX manual, or in the machine code.
+:::
 
 ### The tail
 
@@ -105,32 +115,53 @@ Leave the warps out for a moment and follow one 256 × 256 tile.
 
 ```py
 def fill_accumulator(tile):
-    for group in tile.groups:              # 10 of K = 768, then the tail
-        for scale_slot in group.scales:    # 4, each K = 192
-            SF.wait_ready()
-            copy_scales_to_TMEM()
-            SF.commit_free()
-            AB.wait_ready()                # when a step needs a slot for the first time
-            if first multiply of the tile:
+    for group in range(11):                       # 10 groups of K = 768, then the last 512
+        full = group < 10
+        widths = [96] * 8 if full else [96, 96, 96, 96, 64, 64]
+        for step, width in enumerate(widths):
+            if step % 2 == 0:                     # one scale slot serves two multiplies
+                SF.wait_ready()
+                copy_scales_to_TMEM()
+                SF.release_oldest()
+            if step == 6:                         # held back until after this scale copy
+                AB.release_oldest()
+            if step in (0, 2) or (full and step == 5):
+                AB.wait_ready()                   # the first step to touch a new A/B slot
+            first = group == 0 and step == 0
+            if first:
                 ACC.wait_free()
-            two_multiplies()               # K = 96 each
-            AB.commit_free()               # for a slot that no later step reads
+            multiply(width, accumulate=not first)
+            if step in (2, len(widths) - 1):      # the last step to read an A/B slot
+                AB.release_oldest()
     ACC.commit_ready()
 ```
 
-A group takes 4 scale slots but only 3 slots of A and B, because one holds K = 192 and the other K = 256. So the waits can't sit in one simple loop, and the code writes the whole group out by hand.
+The scales set the pace: a wait, a copy and a release come before every pair of multiplies. The A/B slots don't follow that pace, because a scale slot holds K = 192 and an A/B slot K = 256. Step 2 is the last to read the group's first A/B slot, so a release falls between steps 2 and 3. Step 5 is the first to need its third, so a wait falls between steps 4 and 5. The waits can't sit in one simple loop over pairs of multiplies, and the code writes the whole group out by hand.
+
+`release_oldest()` asks for the release of the oldest slot still held. The release itself comes when the work that reads the slot is done.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** As written, the outline gave every scale slot one A/B wait, two multiplies of "K = 96 each" and one A/B release.
+
+**Corrected:** A full group has three A/B waits for its four scale slots. One wait and one release fall between the two multiplies of a pair, and the last group is shorter. The first version adds up to K = 8,448 with 44 A/B waits. The kernel does 8,192 with 32.
+
+**The trap:** The scales fit a tidy loop, so it is tempting to put A and B in the same one. Two rings with different slot sizes don't turn together. Adding up K over the outline shows it at once.
+:::
 
 **Emptying the accumulator.** The accumulator is the source, and there is no output ring inside:
 
 ```py
 def empty_accumulator(tile):
     ACC.wait_ready()
-    for band in tile.bands:                # 8 of 32 columns
+    for i in range(8):                     # 8 bands of 32 columns
+        band = 7 - i if tile.buffer == 0 else i
         registers = load_from_accumulator(band)
-        if second band:
+        if i == 1:                         # the second band is out
             wait_for_loads()
-            ACC.arrive_free()
-        store_to_C(convert(registers))
+            ACC.arrive_free()              # one arrival per warp, 8 for the pair
+        store_to_C(band, convert(registers))
 ```
 
 The first loop cuts the work along K, and every step touches the whole tile. The second cuts the result along N, and every band already has all of K in it.
@@ -189,7 +220,7 @@ One lane does everything here. It waits until the slot is free. On the even CTA 
 
 #### Scales, warp 6
 
-The same steps on a ring of its own, with 7 slots and 9,216 bytes. Each CTA's half of the scales of B is written into both CTAs, so this warp also writes into the other CTA's slot. That is safe because `sf_free` is multicast: when a slot is free in one CTA, it is free in the other.
+The same steps on a ring of its own, with 7 slots and 9,216 bytes. Each CTA's half of the scales of B is written into both CTAs, so this warp also writes into the other CTA's slot. That is safe because one commit frees the slot in both CTAs, after the copies that read it in both. Each producer waits for it on its own `sf_free`, perhaps at a different moment, and the two write different halves of the slot.
 
 (mma-warp-warp-4)=
 #### MMA warp, warp 4
@@ -247,9 +278,9 @@ mma_cell(el, d_tmem, ab_desc_lo(smbase, A_OFF, ab_slot, 3), a_desc_hi,
 
 The order says a lot. The scales are copied before the warp knows whether it may write to the accumulator. That is safe, because the copy touches only the scale columns, and it means the first multiply can start as soon as the accumulator is free. No multiply is issued before the wait on `acc_free` has passed.
 
-The rest of the group repeats this with the slots shifted. Here is all of it, in the order the lane issues it:
+The rest of the group repeats this with the slots shifted. Here is all of it, in the order the lane issues it, with the slots numbered from where the group starts:
 
-| Waits for | Issues | Frees |
+| Waits for | Issues | Asks to free |
 |---|---|---|
 | scale slot 0 | the copy of its scales | scale slot 0 |
 | A/B slot 0, and the accumulator in the first group | steps 0 and 1 | |
@@ -264,7 +295,7 @@ The rest of the group repeats this with the slots shifted. Here is all of it, in
 
 Slot 1 of A and B could be freed right after step 5. The code frees it a little later, behind the next scale copy. The article's reason is that putting the copy first breaks up a serialisation between copies and multiplies.
 
-The last 512 values go through a shorter version in the same order, with 3 scale slots, 2 A/B slots and 6 multiplies.
+The last 512 values go through a shorter version in the same order, with 3 scale slots, 2 A/B slots and 6 multiplies. Its steps 4 and 5 are K = 64, and both lie inside A/B slot 1. So there is no third A/B slot to wait for, and slot 1 is freed after step 5.
 
 After the last multiply the lane commits to `acc_ready`. It doesn't wait for the Tensor Cores, so it can already be copying the next tile's first scales while they finish this one.
 
@@ -281,7 +312,9 @@ mbar_wait_relaxed(ptx::to_shared(&smem.hdr.acc_ready),
 acc_ready_phase ^= 1;
 ```
 
-Picking the buffer only works out an address. The wait is what allows the warp to read. All 128 threads of the CTA then read their own row, band by band, and store it straight to C ({doc}`Tensor trace <tensor_trace>` has that code). After the second band, one lane of each warp arrives on the even CTA's `acc_free`, the subject of [the next section](#the-accumulator-handoff). The four warps don't wait for one another between bands, because each thread reads its own lane and writes its own row of C.
+Picking the buffer only works out an address. The wait is what allows the warp to read. PTX also has a fence for this kind of hand-over from one thread to another, `tcgen05.fence::after_thread_sync`, and its own example puts it between such a wait and the load. This kernel compiles without one. So read this as what the code does, not as proof that the order is guaranteed.
+
+All 128 threads of the CTA then read their own row, band by band, and store it straight to C ({doc}`Tensor trace <tensor_trace>` has that code). After the second band, one lane of each warp arrives on the even CTA's `acc_free`, the subject of [the next section](#the-accumulator-handoff). The four warps don't wait for one another between bands, because each thread reads its own lane and writes its own row of C.
 
 #### All four together
 
@@ -295,7 +328,7 @@ A tile takes 32 A/B slots and 43 scale slots. 32 isn't a multiple of 6, and 43 i
 | 3 | 0 | 3 | 1 |
 | 4 | 2 | 4 | 0 |
 
-That is why the MMA warp has to carry its slots and phases from tile to tile. The producers do the same with `slot` and `free_phase`, and since all of them count the same slots, they agree without a message.
+The first A/B slot comes round again every 3 tiles and the first scale slot every 7. Tile 7 starts in scale slot 0 like tile 0, but in the other phase, so the slot number alone isn't enough. That is why the MMA warp has to carry its slots and phases from tile to tile. The producers do the same with `slot` and `free_phase`, and since all of them count the same slots, they agree without a message.
 
 ## The accumulator handoff
 
@@ -360,7 +393,7 @@ Two bands, because one isn't enough. The shared columns are 220 to 255, 36 of th
 
 After the first band, four shared columns are still unread. After the second, none are, and what is left lies outside the other buffer.
 
-So the overlap gives the MMA warp most of an epilogue to run ahead: the next tile's MMAs start as soon as two bands are out, and the other six are read while they run. The block-scaled kernel's {doc}`overlapping case <../block-scaled/pipelines>` releases its accumulator early for the same reason, with the same limit: one tile ahead. There the shared part is 48 columns, because its scales for a K step of 256 take 48, and two pieces of 32 cover that as well.
+So the overlap gives the MMA warp most of an epilogue to run ahead. Once all eight epilogue warps have two bands out, and the next tile's first inputs are there, its MMAs may start while the other six bands are still being read. The block-scaled kernel's {doc}`overlapping case <../block-scaled/pipelines>` releases its accumulator early for the same reason, with the same limit: one tile ahead. There the shared part is 48 columns, because its scales for a K step of 256 take 48, and two pieces of 32 cover that as well.
 
 After each tile, the MMA warp commits to `acc_ready`, multicast to both CTAs, and at the end it waits for the last release:
 
@@ -453,4 +486,14 @@ The chain is shorter than in the block-scaled kernel, because the epilogue has n
 
 How far the loads get depends on where the MMA warp stops. It waits for `acc_free` only after it has copied the new tile's first scale slot and seen its first A/B slot full (lines 697–725). So if every slot of the last tile has been freed, the TMA warps can still load 6 A/B slots of the new tile, and 8 scale slots: the 7 in the ring and the one already copied. Both come to K = 1,536. Then they wait too. This is one possible sequence, and which part stalls first depends on how long each one takes.
 
-Because only the first two bands decide the release, a slow store of the other six doesn't hold up the next tile's MMAs. It can still hold up the tile after that, because the epilogue has to finish this tile before it can read and release the next one. So the cost of an uncoalesced epilogue shows up only if it takes longer than a whole tile's MMAs.
+Once all eight warps have arrived on `acc_free`, a slow store of the other six bands can't hold up the next tile's MMAs any more. It can still hold up the tile after that, because the same warps have to finish this tile before they can read and release the next one. A slow store of the first band can hold up even the next tile: a warp stores that band before it loads the second, and only then releases. So what counts is when each warp reaches its release, not whether the whole epilogue is shorter than a tile's MMAs.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** The cost of a slow epilogue "shows up only if it takes longer than a whole tile's MMAs".
+
+**Corrected:** A delay before the release costs time however short the epilogue is.
+
+**The trap:** Comparing two totals hides where the release sits. Say the MMAs take 100 and the epilogue 30. A stall of 10 in the first band moves the release by 10, though the epilogue still takes only 40. Ask when the next tile is allowed to start, not how long this one lasts.
+:::

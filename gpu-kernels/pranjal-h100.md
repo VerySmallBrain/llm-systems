@@ -965,7 +965,7 @@ That is about 2% more, 758 TFLOP/s.
 :::{admonition} Going further
 :class: my-more
 
-Two details of this store are looser than the PTX rules. `cp.async.bulk.wait_group` waits only for the bulk groups of the thread that runs it, and only thread 128 commits one. So the other 255 consumer threads don't actually wait before writing `sC` again. For thread 128 the wait is stricter than it needs to be: without `.read` it lasts until the whole store is complete, not just until TMA has finished reading `sC`. And PTX asks for `fence.proxy.async.shared::cta` between ordinary writes to shared memory and a TMA store that reads them; the code has only `bar.sync`. In practice the next tile's 64 K steps take far longer than the store, so the race never shows. CUTLASS puts a proxy fence before every TMA store, as in the {doc}`Colfax TMA article <colfax/tma>`.
+Two details of this store are looser than the PTX rules. `cp.async.bulk.wait_group` waits only for the bulk groups of the thread that runs it, and only thread 128 commits one. So the other 255 consumer threads don't actually wait before writing `sC` again. For thread 128 the wait is stricter than it needs to be: without `.read` it lasts until the whole store is complete, not just until TMA has finished reading `sC`. And PTX asks for `fence.proxy.async.shared::cta` between ordinary writes to shared memory and a TMA store that reads them; the code has only `bar.sync`. What covers for this in practice is time: the next tile's 64 K steps lie between two stores. Nothing in the code enforces it. CUTLASS puts a proxy fence before every TMA store, as in the {doc}`Colfax TMA article <colfax/tma>`.
 :::
 
 ## 14. Kernel 11: Hilbert curves

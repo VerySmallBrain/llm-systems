@@ -47,7 +47,7 @@ A group is the smallest K that fills a whole number of both kinds of slot: 768 i
 | Scale slots | 10 × 4 | 3 | 43 |
 | Multiplies | 10 × 8 | 6 | 86 |
 
-Both TMA warps and the MMA warp use these same numbers. If one of them counted a slot that the others skip, the rings would get out of step and the kernel would lock up. The epilogue doesn't need them.
+Warp 5 counts the A/B slots, warp 6 the scale slots, and the MMA warp both. If one of them counted a slot that another skips, the ring would get out of step: the MMA warp would read old data, or wait for a slot that never comes. The epilogue waits for the finished tile and never counts K steps.
 
 ### How often each value is loaded
 
@@ -152,6 +152,28 @@ There is no buffer for C: the epilogue stores straight from registers.
 | Accumulator free | 8: four epilogue warps in each CTA | | even CTA |
 
 The scale bytes count the multicast: each CTA loads 1,536 bytes of B's scales and sends them to both, so 4 × 1,536 = 6,144 bytes of them land in the pair. So the 9,216 bytes the barrier waits for are only 6,144 different ones: 3,072 of A's scales, and 3,072 of B's that land twice. A and B themselves are never sent twice.
+
+That is a full slot. The last scale slot of a tile has only 128 live values of K left, where a slot holds 192. TMA still delivers the same number of bytes, because the box is the same size, and it fills the part past the end of K with zeros:
+
+| Scale bytes landing in the pair | Slots 0 to 41 | Slot 42 |
+|---|---|---|
+| Scales of A | 3,072 | 2,048 |
+| Scales of B | 3,072 | 2,048 |
+| The same scales of B, in the other CTA | 3,072 | 2,048 |
+| Zeros past the end of K | 0 | 3,072 |
+| **What the barrier counts** | **9,216** | **9,216** |
+
+The different ones add up to 42 × 6,144 + 4,096 = 262,144 bytes. That is every scale of the tile's 256 rows of A and 256 rows of B: 2 × 256 × 8,192 / 16.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** Every slot was treated like a full one: "the 9,216 bytes the barrier waits for are only 6,144 different ones".
+
+**Corrected:** That holds for slots 0 to 41. In slot 42 only 4,096 are different scales, and 3,072 are zeros.
+
+**The trap:** One step from the middle of a loop looks like all of them. Add the steps up and compare with the whole: 43 × 6,144 is 2,048 bytes more than the tile has scales.
+:::
 
 ## Tensor memory
 

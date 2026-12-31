@@ -394,7 +394,7 @@ A tile takes 128 input stages, and 128 is a multiple of 8, so each tile starts a
 
 A buffer that isn't emptied stops the warp that fills it. Because two of the roles stand in two pipelines, that can travel from the output all the way back to the loads:
 
-1. Stores are slow, and the next output stage is still being read.
+1. TMA is slow to read, and the next output stage is still being read.
 1. The epilogue waits in `c_pipeline.producer_acquire()`, partway through a tile.
 1. It can't reach `acc_pipeline.consumer_release()`, so the accumulator stays taken.
 1. The MMA warp finishes the other accumulator, comes back for this one, and waits in `acc_pipeline.producer_acquire()`.
@@ -403,7 +403,19 @@ A buffer that isn't emptied stops the warp that fills it. Because two of the rol
 
 No barrier runs from the output to the loads. The epilogue passes the wait from the C store to ACC, and the MMA warp passes it from ACC to AB. The TMA warp doesn't know about accumulators at all. It only finds that no stage comes free.
 
-Take one store that never finishes: tile 0's first piece, in output stage 0. The epilogue can still store pieces 1, 2 and 3, and then waits, because the next piece needs stage 0. Now take tile 2, which needs accumulator 0 again. If tile 0 is still being stored, the MMA warp stops before tile 2's first multiply, even if its early check found the first input stage full. The TMA warp can then fill all 8 stages with K steps 0 to 7 of tile 2, and has to wait at step 8. That is one possible sequence. Which part stalls first depends on how long each one takes.
+Say TMA hasn't finished reading output stage 0, tile 0's first piece. Warp 0 can still issue the stores of pieces 1, 2 and 3. After piece 3 it asks for the next stage, which is stage 0 again, and waits. The other epilogue warps wait for warp 0 at the next barrier, so this CTA can't release accumulator 0. The pair can still finish tile 1 in accumulator 1. Tile 2 needs accumulator 0 again, so the MMA warp stops before its first multiply, even if its early check found the first input stage full. The TMA warp can then fill all 8 stages with K steps 0 to 7 of tile 2, and has to wait at step 8. That is one possible sequence. Which part stalls first depends on how long each one takes.
+
+It is the reading that holds the stage, not the whole store. With four stages `producer_acquire()` comes down to `cp.async.bulk.wait_group.read 3`: of the stores issued so far, all but the last three must have been read out of shared memory. Once stage 0 has been read it can be used again, even while its values are still on their way to global memory.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** The example of a blocked stage began "Take one store that never finishes".
+
+**Corrected:** It is TMA's read of the stage that has to be stuck. A store that is stuck later, on its way into C, holds nothing up here.
+
+**The trap:** A TMA store has two ends, and they finish at different times. The wait says which one it means: `.read` is the end in shared memory. The {doc}`H100 kernel <../pranjal-h100/pipelines>` waits without `.read`, so there it is the whole store.
+:::
 
 It also works in the other direction. If the loads are slow, the MMA warp waits in `wait_and_advance()` with an accumulator in its hand, and the epilogue waits for that accumulator to be full.
 
@@ -421,13 +433,13 @@ Despite its name this counts consumers, the MMA groups that have to release a st
 
 **Multiplying.** The pair's multiply writes to both CTAs' accumulators at once, so both have to be free. That is the 2 in `num_acc_consumer_threads`: the leader waits for the four epilogue warps of both CTAs, and so for the slower of the two.
 
-Together, one slow store in one CTA can hold up the loads of every CTA that shares an input with it.
+Together, one store that TMA is slow to read, in one CTA, can hold up the loads of every CTA that shares an input with it.
 
 ## The C store needs only one cursor
 
 AB and ACC each have two places in the ring, one for the producer and one for the consumer, because two different warps walk it. The C store has one. The epilogue chooses the stage to write to, and no other warp ever comes to empty it. TMA reads the stage in the background, and there is nothing in the code that follows along.
 
-What is still needed is a way to know when a stage can be written again. `PipelineTmaStore` keeps that in the order of the stores. `producer_commit()` closes the store just issued as a group. `producer_acquire()` waits until no more than three groups are still being read, one fewer than the four stages, so the oldest stage must be free. `producer_tail()` waits until none is.
+What is still needed is a way to know when a stage can be written again. `PipelineTmaStore` keeps that in the order of the stores. `producer_commit()` closes the store just issued as a group. `producer_acquire()` waits until every group but the last three has been read, one fewer than the four stages, so the oldest stage must be free. `producer_tail()` waits until none is.
 
 ## When the accumulator is released
 

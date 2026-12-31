@@ -28,7 +28,7 @@ Take a C of 768 × 512 with 256 × 128 tiles. That is 3 rows and 4 columns, so 1
 
 No cluster ever asks which tiles are free. Each one can work out its whole list from its own number, so nothing has to be shared between them, but a fast cluster can't take a tile from a slow one either.
 
-NVIDIA's example is larger. C is 8192 × 8192, which is 32 rows × 64 columns, so 2,048 tiles. A B200 has 148 SMs, room for 74 pairs, so 50 of them do 28 tiles and the other 24 do 27.
+NVIDIA's example is larger. C is 8192 × 8192, which is 32 rows × 64 columns, so 2,048 tiles. How many clusters start isn't fixed: the program asks the GPU how many it has room for. Suppose it is 74, one pair for every two of a B200's 148 SMs. Then 50 of them do 28 tiles and the other 24 do 27.
 
 One step of that, followed to actual rows and columns: cluster 5 starts at number 5, and its second tile is 5 + 74 = 79. 79 = 2 × 32 + 15, so that is row 15 and column 2 of the pair tiles.
 
@@ -37,7 +37,7 @@ One step of that, followed to actual rows and columns: cluster 5 starts at numbe
 | Leader | 30 | 3840–3967 | 256–383 |
 | The other CTA | 31 | 3968–4095 | 256–383 |
 
-Both CTAs work on columns 256–383, but each loads only 64 of those 128 rows of B.
+Both CTAs work on columns 256–383, but each loads only 64 of those 128 rows of B: the leader 256–319, the other 320–383.
 
 ## The grid
 

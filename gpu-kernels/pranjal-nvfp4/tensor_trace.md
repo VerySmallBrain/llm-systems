@@ -157,7 +157,7 @@ static __device__ __forceinline__ uint32_t ab_desc_lo_straddle(
 | 5 | 7 | 1 and 2 |
 | 6, 7 | 2, 5 | 2 |
 
-An atom is 16 bytes, so 8 atoms fill a 128-byte window and a K = 96 step covers 3 of them.
+An atom is 16 bytes, so 8 atoms fill a 128-byte window and a K = 96 step covers 3 of them. The comment in the code calls the two crossing steps "K-steps 6 and 7". Those are the atoms they start at. They are steps 2 and 5.
 
 ## Main loop II: the scale factors, global to shared to tensor memory
 
@@ -271,11 +271,12 @@ const uint32_t w1_id_bits =
 | Operand | Picked by | Changes |
 |---|---|---|
 | Accumulator | `d_parity`, 0 or 1 | once per tile |
-| A and B descriptors | the slot, and the atom the step starts at | every multiply |
+| A and B descriptors | the slot, and the atom the step starts at. A step that runs into the next slot names that one too | every multiply |
+| Instruction descriptor | whether the step is K = 96 or 64, and which scale word it reads | every multiply: `0x90400480` and `0xD04004A0` in turn, and `0x10400480` for the tile's last two, with K = 64 |
 | Scale addresses | word 0 or word 1 of the fixed 36 columns | every multiply; the data behind them, every two |
 | Add or overwrite | `acc_pred` | overwrite for the tile's first multiply, add for the rest |
 
-The accumulator's address is the only one that depends on the tile:
+The accumulator's address flips once per tile:
 
 [`gemm9.cuh`, lines 674–676](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm9.cuh#L674-L676). Comments marked `>>` are added here.
 
@@ -286,7 +287,17 @@ d_parity ^= 1u;
 const uint32_t d_tmem = d_parity * uint32_t(D_STRIDE) + taddr;
 ```
 
-The MMA warp never needs the tile's coordinates. Everything it reads arrives through the rings, so it only has to know how many tiles its cluster does.
+The A and B descriptors move from tile to tile as well, but only because the ring does. A tile uses 32 slots of a ring of 6, so tile 0 starts in slot 0 and tile 1 in slot 2, 32,768 bytes further on. Neither has anything to do with the tile's place in C. The MMA warp never needs the tile's coordinates: the producers have already used them to load the right data. It only has to know how many tiles its cluster does.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** "The accumulator's address is the only one that depends on the tile".
+
+**Corrected:** The A and B addresses change from tile to tile too. What none of them needs is the tile's row and column in C.
+
+**The trap:** "Doesn't need the tile's coordinates" and "doesn't change between tiles" sound alike. A ring keeps turning when a new tile starts.
+:::
 
 ## The epilogue: tensor memory to registers to global memory
 

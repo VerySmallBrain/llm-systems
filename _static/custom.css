@@ -79,6 +79,17 @@ html[data-theme="dark"] {
 .bd-article div.admonition.my-more { background: var(--pst-color-surface); }
 html[data-theme="dark"] .bd-article div.admonition.my-q { background: #1b2a3a; }
 html[data-theme="dark"] .bd-article div.admonition.my-word { background: #33301c; }
+/* Mix-ups: a mistake an earlier version of the page made, kept because it is easy to make.
+   Outline only, since every other box is filled. The words carry the meaning; colour and marks only help. */
+html[data-theme="light"] { --mixup: #c4372c; --mixup-ok: #26734d; }
+html[data-theme="dark"] { --mixup: #ff8b80; --mixup-ok: #6fcf97; }
+.bd-article div.admonition.mixup { position: relative; margin: 30px 0 24px; padding: 22px 22px 18px; background: none; border: 1.5px solid var(--mixup); overflow: visible; break-inside: avoid; }
+.bd-article div.admonition.mixup > .admonition-title { position: absolute; top: -10px; left: 14px; margin: 0; padding: 0 8px; background: var(--pst-color-background); color: var(--mixup); font-size: 13px; line-height: 20px; letter-spacing: 0.02em; }
+.bd-article div.admonition.mixup > p:not(.admonition-title) { position: relative; margin-bottom: 10px; padding-left: 26px; }
+.bd-article div.admonition.mixup > p:last-child { margin-top: 14px; margin-bottom: 0; padding-top: 12px; padding-left: 0; border-top: 1px solid var(--pst-color-border); }
+.bd-article div.admonition.mixup > p:nth-child(2)::before, .bd-article div.admonition.mixup > p:nth-child(3)::before { position: absolute; left: 0; top: 0; width: 18px; font-weight: 700; text-align: center; }
+.bd-article div.admonition.mixup > p:nth-child(2)::before { content: "\2715"; content: "\2715" / ""; color: var(--mixup); }
+.bd-article div.admonition.mixup > p:nth-child(3)::before { content: "\2713"; content: "\2713" / ""; color: var(--mixup-ok); }
 .bd-article div.admonition.my-q > .admonition-title, .bd-article div.admonition.my-word > .admonition-title, .bd-article div.admonition.my-more > .admonition-title { font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.75; }
 
 /* Inline code. Long names wrap instead of running off a phone screen */

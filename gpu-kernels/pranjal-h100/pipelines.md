@@ -39,7 +39,7 @@ Yes, and that is allowed. Until rank 1's producer arrives, the barrier's pending
 Rank 1's producer only writes its own A. Why does it have to wait for rank 0's consumers too?
 :::
 
-It doesn't strictly have to. Rank 1's `empty[i]` counts four arrivals, two from each CTA, because the same code runs in both CTAs. For rank 0 that is necessary: it writes B into rank 1's shared memory, so it must wait until rank 1's consumers are done. For rank 1 it is extra, but it costs little. Its stage can't become full without rank 0's B, and that already waits for all four consumers.
+It doesn't strictly have to. Rank 1's `empty[i]` counts four arrivals, two from each CTA, because the same code runs in both CTAs. For rank 0 that is necessary: it writes B into rank 1's shared memory, so it must wait until rank 1's consumers are done. For rank 1's own A it is more than needed, because only its own two consumers read that. But its stage can't become full without rank 0's B either, and that already waits for all four consumers. To give rank 1 a shorter wait, the code would have to change who arrives on each barrier, and how many arrivals it expects.
 
 :::{admonition} Question
 :class: question
@@ -47,7 +47,7 @@ It doesn't strictly have to. Rank 1's `empty[i]` counts four arrivals, two from 
 Does `cp.async.bulk.wait_group 0` at the start of the epilogue make every consumer thread wait for the previous TMA store?
 :::
 
-No. Bulk groups belong to the thread that commits them, and only thread 128 does. So only that thread waits; for the other 255 the instruction returns at once. The race it should prevent, overwriting `sC` while TMA still reads the previous tile, can't happen in practice, because a whole tile of 64 K steps passes between two stores. See the {doc}`article page <../pranjal-h100>` for this and the missing proxy fence.
+No. All 256 consumer threads run the instruction, but bulk groups belong to the thread that commits them, and only thread 128 does. So only that thread can have a store to wait for; for the other 255 the instruction returns at once. Nothing in the code makes those 255 wait until TMA has read the previous tile out of `sC` before they overwrite it. What they have is time: 64 K steps pass between two stores. [The C store has one buffer](#the-c-store-has-one-buffer) below looks at what that leaves open.
 
 ## How the pipelines nest
 
@@ -296,9 +296,21 @@ The stage and the phase keep counting across tiles. Tile 2 starts at K step 64, 
 
 The producer runs ahead until it finds a stage still in use. With three stages it can be at most three K steps ahead of the slowest consumer of the pair. When the consumers fall behind, for example while they write `sC` at the end of a tile, the producer keeps filling the stages of the next tile and then stops at the first `empty` wait.
 
-Suppose one consumer of rank 1 is stuck writing out the pair's first tile, K steps 0 to 63. Stages 1, 2 and 0 are free, so both producers load steps 0, 1 and 2 of the next tile. The other three consumers use them. Step 3 needs stage 1 again, and the stuck consumer hasn't freed it. So both producers stop there, and so do the three consumers, with nothing left to multiply.
+Suppose one consumer of rank 1 is stuck writing the pair's first tile, K steps 0 to 63, into `sC`. Its partner in rank 1 can't go on either: it waits at `bar.sync 1, 256`. Both have already freed the stages of that tile, so both producers load steps 0, 1 and 2 of the next one, into stages 1, 2 and 0. Only the two consumers of rank 0 use them. Step 3 needs stage 1 again, and in both CTAs `empty[1]` has two of its four arrivals, because rank 1's consumers haven't started the tile. So both producers stop there, and so do rank 0's consumers, with nothing left to multiply.
 
-At the start of a tile the consumers find up to three stages already full, so their first `wgmma` don't wait for memory. That is how kernel 6 onwards hides the store: the producer uses the store's time to fill the ring for the next tile.
+Which side of the barrier the consumer is stuck on makes a difference. If both had passed `bar.sync` and one got stuck after it, its partner could go on, and three consumers would use those three steps.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** With one consumer stuck, "the other three consumers use" the next three K steps.
+
+**Corrected:** Only rank 0's two do. Rank 1's second consumer is waiting for the stuck one at `bar.sync 1, 256`.
+
+**The trap:** `full` and `empty` are not the only waits. To see who a stuck thread holds up, go through every wait it takes part in, named barriers included.
+:::
+
+When a consumer starts the next tile, up to three stages may already be full, so its first `wgmma` may not have to wait for memory. It still checks `full` for each stage. That is how kernel 6 onwards hides the store: the producer uses the store's time to fill the ring for the next tile.
 
 ## Backpressure between CTAs
 
@@ -310,17 +322,20 @@ The barriers on the other side are local. Each CTA's consumers wait only on thei
 
 ## Who waits for whom
 
-| Wait | Who takes part | What it proves |
+| Wait | Who waits | What is true once it returns |
 |---|---|---|
-| `barrier.cluster`, once at the start | all 768 threads of the pair | both CTAs have set up their barriers and tile lists |
-| `empty[i]` | the producer thread of each CTA waits; four arrivals, one per consumer of the pair | no consumer still reads that stage |
-| `full[i]` | the 256 consumer threads of one CTA wait | A and B of that K step have landed in this CTA |
-| `bar.sync 1, 256` | the 256 consumer threads of one CTA | both halves of `sC` are written |
-| `cp.async.bulk.wait_group 0` | thread 128 only | its previous store is complete |
+| `barrier.cluster`, once at the start | all 384 threads of each CTA, 768 in the pair | both CTAs have set up their barriers and loaded their tile lists |
+| `empty[i]` | the producer thread of each CTA, on its own copy | four arrivals, one per consumer of the pair: nobody still reads that stage |
+| `full[i]` | the 256 consumer threads of one CTA | A and B of that K step have landed in this CTA |
+| `wgmma.wait_group 0`, every K step | each consumer, for the batch it has just committed | its multiplies are done, so it may arrive on `empty[i]` |
+| `cp.async.bulk.wait_group 0`, once per tile | all 256 consumer threads, each for its own groups | for thread 128, the previous tile's store is complete. The others have no group to wait for |
+| `bar.sync 1, 256`, once per tile | the 256 consumer threads of one CTA | both halves of `sC` are written |
+
+These are the waits for data and for each other. At the start `setmaxnreg.inc` can also wait, for registers the producer gives up.
 
 ## The C store has one buffer
 
-`sC` is a single buffer, not a ring. That works because it is used once per tile and the store is far shorter than a tile's 64 K steps. The order for one tile:
+`sC` is a single buffer, not a ring. It is used once per tile, with 64 K steps between two uses. The order for one tile:
 
 1. Thread 128 waits until its previous store is complete.
 2. All 256 consumer threads write their values. The other 255 don't wait for step 1, as the question above explains.
@@ -328,3 +343,15 @@ The barriers on the other side are local. Each CTA's consumers wait only on thei
 4. Thread 128 issues the TMA store and commits it.
 
 The consumers don't wait for the store to finish. They go on to the next tile's first `wait(full)` while TMA reads `sC`, and step 1 of the next tile is where thread 128 waits for the store. That wait has no `.read`, so it lasts until the whole store is complete, not just until TMA has finished reading `sC`. Reading is all that reusing the buffer needs, and it is what CUTLASS waits for.
+
+**What the code leaves open.** Two things have to be ordered here, and they run in opposite directions. Before anyone overwrites `sC`, every writer has to know that TMA has read the old tile. Only thread 128 knows. The barrier in step 3 can't tell the others, because it comes after they have written. Then, before TMA reads the new tile, the writes have to be made visible to it. PTX has `fence.proxy.async` for that, and the compiled kernel has no such fence. One barrier after the writing can't do both jobs. The 64 K steps make the first problem unlikely to show, but that is an argument about time, not a guarantee.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** The race "can't happen in practice, because a whole tile of 64 K steps passes between two stores".
+
+**Corrected:** It is unlikely. Nothing in the code makes it impossible.
+
+**The trap:** A long gap between two events looks like an order, but isn't one. For each "this is safe", ask which wait the writer itself goes through. Here 255 of the 256 writers go through no wait for TMA's read.
+:::

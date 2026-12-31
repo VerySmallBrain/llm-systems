@@ -207,7 +207,7 @@ Then each side's clusters take its tiles in turns, keeping each cluster's count:
 ```cpp
 for (int work = cluster; work < total_work;
      work += clusters, ++trip) {
-    // >> at step trip, the side's clusters take the next count tiles of its list
+    // >> count clusters per side: at step trip, those still running take the next tiles of its list
     const int pool_index = rank + trip * count;
     if (pool_index >= work_count) std::abort();
     table[work] = pool[pool_index];
@@ -287,7 +287,7 @@ At 8192 the operands are 64 MiB of FP4 and 8 MiB of scales, under the knee, so t
 
 ## When the plan doesn't hold
 
-The plan assumes that cluster `k` runs on the same SMs at every launch as it did in step 2. The check at the start of the kernel (line 1291) counts every CTA whose SM is on the wrong side. `main.cu` reads the count after a measurement, and a nonzero count voids it and stops the program. If the grid is too small to split, `make_owned_partition` fails, and the host falls back to the plain order.
+The plan assumes that cluster `k` runs on the same side of the L2 at every launch as it did in step 2. It may be a different SM, as long as the side is the same. The check at the start of the kernel (line 1291) counts every CTA whose SM is on the wrong side. `main.cu` reads the count after a measurement, and a nonzero count voids it and stops the program. If the grid is too small to split, `make_owned_partition` fails, and the host falls back to the plain order.
 
 ## Compared with the H100 rung
 

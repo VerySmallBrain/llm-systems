@@ -461,9 +461,9 @@ This file makes what the helper is given: the host makes the TMA store for one p
 |---|---|
 | `tTR_rC`<br>((32, 1), 1, 1), FP16 | A second set of registers, the same shape as `tTR_rAcc`. The values are converted into it. |
 | `tRS_rC`<br>`:= (R2S, R2S_M, R2S_N)`<br>((1, 32), 1, 1)<br>one row × 32 columns | The same registers as `tTR_rC`, partitioned according to the store into shared memory. **Source of the copy.** |
-| `sC`<br>`:= (EPI_TILE_M, EPI_TILE_N, STAGE)`<br>shape ((8, 16), (32, 1), (1, 4))<br>stride ((32, 256), (1, 0), (0, 4096)), in values<br>next row: 32 values, 64 bytes on<br>next stage: 4,096 values, 8,192 bytes on | SMEM tensor of C. Swizzled in rows of 64 bytes, `S<2,4,3>`, because a row of a piece is 32 values of 2 bytes. |
+| `sC`<br>`:= (EPI_TILE_M, EPI_TILE_N, STAGE)`<br>shape ((8, 16), (32, 1), (1, 4))<br>stride ((32, 256), (1, 0), (0, 4096)), in values, before the swizzle<br>next row: 32 values, 64 bytes on<br>next stage: 4,096 values, 8,192 bytes on | SMEM tensor of C. Swizzled in rows of 64 bytes, `S<2,4,3>`, because a row of a piece is 32 values of 2 bytes. The strides are those of the layout under the swizzle, so they don't give the real address of a value. |
 | `tRS_sC`<br>`:= (R2S, R2S_M, R2S_N, STAGE)`<br>((1, 32), 1, 1, (1, 4)) | SMEM view of `sC`. Each thread's own row of each stage. |
-| `tRS_sC[(None, None, None, c_buffer)]` | One stage. Selected by `c_buffer`, which keeps counting from tile to tile. **Destination of the copy.** |
+| `tRS_sC[(None, None, None, c_buffer)]` | One stage. Selected by `c_buffer`, the number of pieces so far, over all tiles, modulo the number of stages. **Destination of the copy.** |
 :::
 
 ### Copy III: sC → bSG_sC, and c → tCgC → bSG_gC
@@ -478,15 +478,27 @@ This file makes what the helper is given: the host makes the TMA store for one p
 | `bSG_sC[(None, c_buffer)]` | One stage. **Source of the copy.** |
 | `tma_tensor_c` = `mC_mnl`<br>`:= (M, N, L)`<br>(8192, 8192, 1) | GMEM view of `c`, TMA-compatible. |
 | `gC_mnl`<br>`:= (bM, bN, RestM, RestN, RestL)`<br>(256, 128, 32, 64, 1) | GMEM view of `mC_mnl`. Tiled by `local_tile()` into the pair's output tiles. |
-| `tCgC`<br>`:= (MMA, MMA_M, MMA_N, RestM, RestN, RestL)`<br>((128, 128), 1, 1, 32, 64, 1) | GMEM view of `gC_mnl`. Partitioned by `thr_mma.partition_C()`, which keeps this CTA's half of `bM`. |
-| `bSG_gC_partitioned`<br>`:= ((ATOM_V, REST_V), EPI_M, EPI_N, RestM, RestN, RestL)`<br>(((32, 128), 1), 1, 4, 32, 64, 1)<br>next piece: 32 columns on<br>next tile along N: 128 columns on | GMEM view of `tCgC`. Cut into pieces of 128 × 32, then partitioned according to the TMA store atom. |
+| `tCgC`<br>`:= (MMA, MMA_M, MMA_N, RestM, RestN, RestL)`<br>((128, 128), 1, 1, 32, 64, 1) | GMEM view of `gC_mnl`. Partitioned by `thr_mma.partition_C()`, which keeps this CTA's half of `bM`. The kernel hands it to the helper, which calls it `tCgC_base`. |
+| the helper's own `tCgC`<br>`:= ((MMA, MMA_M), (MMA, MMA_N), RestM, RestN, RestL)`<br>((128, 1), (128, 1), 32, 64, 1) | GMEM view of `tCgC_base`, with its modes regrouped into rows and columns. The same name as in the kernel, for a tensor with another layout. |
+| `tCgC_epi`<br>`:= (EPI_TILE_M, EPI_TILE_N, EPI_M, EPI_N, RestM, RestN, RestL)`<br>(128, 32, 1, 4, 32, 64, 1) | GMEM view of the helper's `tCgC`. Cut into pieces of 128 × 32 by `flat_divide()`. |
+| `bSG_gC_partitioned`<br>`:= ((ATOM_V, REST_V), EPI_M, EPI_N, RestM, RestN, RestL)`<br>(((32, 128), 1), 1, 4, 32, 64, 1)<br>next piece: 32 columns on<br>next tile along N: 128 columns on | GMEM view of `tCgC_epi`. Partitioned according to the TMA store atom. |
 | `bSG_gC`<br>`:= ((ATOM_V, REST_V), EPI_MN)`<br>(((32, 128), 1), (1, 4)) | GMEM view of `bSG_gC_partitioned`. Selected by `mma_tile_coord_mnl`, with the piece modes joined. |
 | `bSG_gC[(None, subtile_idx)]`<br>(((32, 128), 1)) | One piece of C. Selected by `subtile_idx`. **Destination of the copy.** |
 :::
 
-`c_buffer` and `subtile_idx` are two different numbers, like `handle.index` and `handle.count` in the main loop. One picks the buffer in shared memory, the other the place in C.
+:::{admonition} Mix-up
+:class: mixup
 
-The direct path has no second copy: registers go straight to global memory. It matches gau-nernst's v6, which converts 8 values to BF16 and stores 16 bytes per thread straight to global memory.
+**First version:** The trace had one `tCgC`, cut straight into pieces: "GMEM view of `tCgC`. Cut into pieces of 128 × 32".
+
+**Corrected:** There are two. The kernel's is ((128, 128), 1, 1, 32, 64, 1). The helper's is ((128, 1), (128, 1), 32, 64, 1), and that is the one that gets cut.
+
+**The trap:** A helper can give an old name to a new view. It does the same with `tCtAcc` in Copy I. When a tensor goes into a function, follow its shape, not its name.
+:::
+
+`c_buffer` and `subtile_idx` mean two different things, like `handle.index` and `handle.count` in the main loop. One picks the buffer in shared memory, the other the place in C. Here they happen to be equal: `c_buffer = (4 × tiles so far + subtile_idx) % 4`, which is `subtile_idx`. With three stages in place of four, the same piece would land in a different stage from tile to tile.
+
+The direct path has no shared memory stage for C and no TMA store. Each thread loads its values from tensor memory into registers, converts them and writes them straight to global memory. gau-nernst's v6 does the same, 8 values at a time: each store writes 8 BF16 values, 16 bytes, and the thread repeats that along its row.
 
 ## What the block-scaled kernel adds
 
