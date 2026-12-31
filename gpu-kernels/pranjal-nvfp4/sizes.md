@@ -37,6 +37,18 @@ constexpr int N_EPI_WARPS  = 4;      // warps 0-3
 
 A group is the smallest K that fills a whole number of both kinds of slot: 768 is the least common multiple of 256 and 192. So the group is written out by hand, and its eight MMAs always start at the same places in their slots, as the {doc}`article's section 4 <../pranjal-nvfp4>` shows.
 
+### How K is split
+
+8192 = 10 × 768 + 512, and the 512 left over are 4 × 96 + 2 × 64. The tail needs only the slots that hold live values:
+
+| Per tile, at K = 8192 | Full groups | Tail | Total |
+|---|---|---|---|
+| A/B slots | 10 × 3 | 2 | 32 |
+| Scale slots | 10 × 4 | 3 | 43 |
+| Multiplies | 10 × 8 | 6 | 86 |
+
+Both TMA warps and the MMA warp use these same numbers. If one of them counted a slot that the others skip, the rings would get out of step and the kernel would lock up. The epilogue doesn't need them.
+
 ### How often each value is loaded
 
 As in the {doc}`block-scaled kernel's sizes <../block-scaled/sizes>`, count the output tiles that need a value. The tile is 256 wide in both directions, so:
@@ -139,7 +151,7 @@ There is no buffer for C: the epilogue stores straight from registers.
 | Accumulator ready | 1: one commit per tile | | both CTAs, by multicast |
 | Accumulator free | 8: four epilogue warps in each CTA | | even CTA |
 
-The scale bytes count the multicast: each CTA loads 1,536 bytes of B's scales and sends them to both, so 4 × 1,536 = 6,144 bytes of them land in the pair.
+The scale bytes count the multicast: each CTA loads 1,536 bytes of B's scales and sends them to both, so 4 × 1,536 = 6,144 bytes of them land in the pair. So the 9,216 bytes the barrier waits for are only 6,144 different ones: 3,072 of A's scales, and 3,072 of B's that land twice. A and B themselves are never sent twice.
 
 ## Tensor memory
 

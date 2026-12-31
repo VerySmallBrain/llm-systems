@@ -27,6 +27,8 @@ The final kernel, `gemm9.cuh`, is also taken apart on its own pages: {doc}`compl
 
 Each value is 4 bits: E2M1, with one sign bit, two exponent bits and one mantissa bit, so the magnitudes run from 0 to 6. Every 16 neighbouring values along K share an 8-bit scale in UE4M3 format, set to the block's largest magnitude divided by 6. That costs 4.5 bits per value. `tcgen05.mma` reads the scales from tensor memory, applies them inside the Tensor Core and adds up in FP32.
 
+NVFP4 is the hard case, and that is why the article picks it. The faster the Tensor Cores get, the harder it is for everything around them to keep them fed.
+
 ![Sixteen E2M1 values and their shared UE4M3 scale](pranjal-nvfp4/nvfp4-format.svg)
 
 ## 2. A working Blackwell kernel
@@ -46,7 +48,7 @@ A CTA has 224 threads:
 
 ![The seven warps and the barrier rings between them](pranjal-nvfp4/seven-warps.svg)
 
-They talk only through mbarriers. Warp 4 runs only on the even CTA of each pair, because one thread issues the MMA for both:
+They talk through mbarriers. The exceptions are the start, where warps 0 to 4 meet to share the tensor memory address, and the end, where the epilogue warps meet before it is freed. Warp 4 runs only on the even CTA of each pair, because one thread issues the MMA for both:
 
 [`gemm0.cuh`, lines 775–790](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm0.cuh#L775-L790). Comments marked `>>` are added here.
 
@@ -186,7 +188,7 @@ for (int t = cluster_id; t < total_tiles; t += num_clusters) {
         }
 ```
 
-The article also tried multicasting the scales of B, which was 0.3% faster.
+For the scales of B, each CTA loads half and multicasts that half to both ([`gemm0.cuh`, lines 884–893](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm0.cuh#L884-L893)). The article measured that as 0.3% faster than having each CTA load the whole slot.
 
 ### 2.4 The scale factors
 
@@ -245,7 +247,7 @@ if (full_groups >= 1) {
         cp_sf_buffer(el, sf_slot, sfa_t0, sfa_t1, sfa_t2,
                      sfb_t0, sfb_t1, sfb_t2, sfb_t3, sfb_t4, sfb_t5,
                      sfa_src_hi, sfa_src_lo, sfb_src_hi, sfb_src_lo);
-        // >> free the scale slot once its copies are issued
+        // >> the commit frees the scale slot when its copies have finished
         commit_consumed(el, smbase, (sf_bar + SF_FREE_DELTA) - smbase,
                         commit_mask);
 
@@ -265,7 +267,7 @@ if (full_groups >= 1) {
                  ab_desc_lo(smbase, A_OFF, ab_slot, 3), a_desc_hi,
                  ab_desc_lo(smbase, B_OFF, ab_slot, 3), b_desc_hi,
                  idesc_w1, sfa_w1, sfb_w1, 0xFFFFFFFFu);
-        // >> free the A and B slot
+        // >> the commit frees the A and B slot when both MMAs have finished
         commit_consumed(el, smbase, (ab_bar + AB_FREE_DELTA) - smbase,
                         commit_mask);
         need_acc_wait = false;
@@ -285,7 +287,7 @@ if (full_groups >= 1) {
 }
 ```
 
-The scale slot is freed before the MMAs that read its data from tensor memory have even been issued. That is safe because `tcgen05.commit` arrives only when the operations issued before it are done, and the copy to tensor memory is one of them. And since the same warp issues the copies and the MMAs, they run in order, so the next copy can't overwrite scales that an earlier MMA still needs.
+The commit that frees the scale slot is issued before the MMAs that read its data from tensor memory. That is safe because `tcgen05.commit` arrives only when the operations issued before it are done, and the copy to tensor memory is one of them. And since the same thread issues the copies and the MMAs, they run in order, so the next copy can't overwrite scales that an earlier MMA still needs. That is a rule for these pairs of instructions, in the section *Pipelined tcgen05 Instructions* of the [PTX manual](https://docs.nvidia.com/cuda/parallel-thread-execution/). It isn't true of asynchronous operations in general, and two different threads would still have to synchronise.
 
 ### 2.5 Reading the accumulator
 
@@ -342,13 +344,13 @@ static __device__ __forceinline__ uint32_t lane_id() {
 }
 ```
 
-But the compiler treats the two differently. Values that are the same in every thread of a warp can live in *uniform registers*, and moving a value there takes an `R2UR` instruction. With `%laneid`, the compiled code has 135 fewer `R2UR` and is 848 lines of SASS shorter. Changing all five places took the kernel from 3.271 to **5.806 PFLOP/s**, 77.5% faster.
+But the compiler treats the two differently. Values that are the same in every thread of a warp can live in *uniform registers*, and moving a value there takes an `R2UR` instruction. With `%laneid`, the compiled code has 135 fewer `R2UR` and is 848 lines of SASS shorter. It could be better still: some `R2UR` remain, and so does the code that tracks which lanes are active. Changing all five places took the kernel from 3.271 to **5.806 PFLOP/s**, 77.5% faster.
 
 ## 4. Optimisation 2: K = 256 and a pipeline
 
-The A and B slots are 128 bytes wide, the width of one 128-byte swizzle, but the baseline filled only 96 bytes of each. Filling them, so that a slot holds K = 256, needs a different plan for the MMAs, because 256 is not a multiple of 96.
+The A and B slots are 128 bytes wide, the width of one 128-byte swizzle, but the baseline filled only 96 bytes of each. Filling them can be more efficient for TMA. But a slot that holds K = 256 needs a different plan for the MMAs, because 256 is not a multiple of 96.
 
-The answer is a fixed group of K = 768, three slots, written out by hand. Its eight K = 96 steps start at different offsets in their slots, and two of them run from one slot into the next:
+The answer is a fixed group of K = 768, three slots, written out by hand. Its eight K = 96 steps start at different offsets in their slots, and two of them, steps 2 and 5, run from one slot into the next:
 
 ![Eight K = 96 steps over three 128-byte windows](pranjal-nvfp4/k-windows.svg)
 
@@ -373,7 +375,9 @@ static __device__ __forceinline__ uint32_t ab_desc_lo_straddle(
 }
 ```
 
-Each slot is freed right after the last MMA that reads it, and the scale copies are issued before that:
+Each A and B slot is committed as free after the last MMA that reads it. For the first and third slots of a group that is right away. The second slot's commit waits until the next scale copies have been issued, which the code's comment calls a measured placement. The article explains that putting the copy first keeps copies and multiplies from serialising.
+
+It also says why the copies don't get a warp of their own. Once Cluster Launch Control needs a warp, there is often none to spare, and at FP4 speed the extra barriers would cost a little too. The scale copies for each pair of steps are issued before the steps themselves:
 
 [`gemm2.cuh`, lines 700–734](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm2.cuh#L700-L734). Comments marked `>>` are added here.
 
@@ -477,15 +481,15 @@ for (int k = 0; k < EPI_BANDS; ++k) {
     }
 ```
 
-That gave **6.822 PFLOP/s**, 2.2%. Freeing the accumulator after only the 36 shared columns, in place of two whole bands, was 0.5% slower, so it was dropped.
+That gave **6.822 PFLOP/s**, 2.2%. Freeing the accumulator after only the 36 shared columns, in place of two whole bands, needed fully unrolled loads and was 0.5% slower, so it was dropped. A band of 32 columns also needs only 32 registers per thread, so there is no need to move registers between warps as on Hopper.
 
 ## 6. Optimisation 4: 256-bit stores
 
-The article's heading says "int8", but the change is a wider store. Each thread stored a band's 16 FP16 values as two 128-bit stores; now it stores them as one 256-bit `st.global.v8.b32`. In the code that is `st_global_b256` in [`gemm4.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm4.cuh#L271-L278). The change took the kernel from 6.822 to **7.331 PFLOP/s**, 7.5%, and 100.3% of cuBLAS.
+The article's heading says "int8", but the change is a wider store. A band is 32 FP16 values per thread. Each thread stored every 16 of them as two 128-bit stores; now it stores them as one 256-bit `st.global.v8.b32`. So a band takes two stores in place of four. In the code that is `st_global_b256` in [`gemm4.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm4.cuh#L271-L278). The change took the kernel from 6.822 to **7.331 PFLOP/s**, 7.5%, and 100.3% of cuBLAS.
 
 ## 7. Optimisation 5: cache hints
 
-The output is written once and never read again, so the store skips L1 and marks its line for early eviction from L2, where it would otherwise push out A and B:
+The output is written once and never read again, so the store skips L1, where it would compete with the inputs for lines, and marks its line for early eviction from L2, where it would otherwise push out A and B:
 
 [`gemm5.cuh`, lines 264–282](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm5.cuh#L264-L282). Comments marked `>>` are added here.
 
@@ -530,7 +534,7 @@ static __device__ __forceinline__ void st_global_na_ef_b256(
 constexpr bool GRID_IN_CLUSTERS = true;
 ```
 
-The compiled code needs fewer `BSSY`/`BSYNC` pairs, and registers drop from 62 to 52. **7.441 PFLOP/s**, 0.3%.
+Without that promise the compiler can't be sure every warp is full, and it guards each instruction that a whole warp has to reach together. The compiled code now needs fewer `BSSY`/`BSYNC` pairs, and registers drop from 62 to 52. The speed hardly moves, but the code the compiler writes is much cleaner. **7.441 PFLOP/s**, 0.3%.
 
 ## 9. Optimisation 7: skip the dead tail
 
@@ -558,7 +562,7 @@ for (int sub = 0; sub < 4; ++sub) {
     if (g == full_groups && sub >= t_sf) break;
 ```
 
-That computes K = 8,256 in place of 8,448. **7.493 PFLOP/s**, 0.7%.
+Producer and consumer have to skip exactly the same slots and barriers. One wait that nobody answers, and the kernel hangs. The tail now computes K = 8,256 in place of 8,448. **7.493 PFLOP/s**, 0.7%.
 
 ## 10. Optimisation 8: finish the tail with K = 64
 
@@ -600,28 +604,30 @@ if (b64 != 0u) {
 }
 ```
 
-**7.564 PFLOP/s**, 0.9%.
+**7.564 PFLOP/s**, 0.9%. This is hand-tuning for one shape, 8192 × 8192 × 8192, and the article says so. Another K leaves a different tail.
 
 ## 11. Hardware-aware scheduling
 
-Up to now the tiles were handed out in order, down M first. Neighbouring tiles then share B, but not A. The {doc}`H100 worklog <pranjal-h100>` grouped tiles into pockets so that both get reused. Here that didn't help:
+Up to now the tiles were handed out in order, down M first. Neighbouring tiles then share B, but not A. The {doc}`H100 worklog <pranjal-h100>` grouped tiles into pockets so that both get reused. Here the pockets lost. The theory is sound, and at this point the article can't say why it fails:
 
 | Order | PFLOP/s |
 |---|---|
 | Plain order | 7.570 |
 | 8 × 8 pockets | 7.508 |
 
+Its explanation comes later. A good local order can still lose if groups of SMs push each other's data out of L2, and nothing coordinates them. What decides that is how the L2 is built.
+
 ## 12. The L2 is really two caches
 
 A GB300 is two dies, with 152 SMs and about 128 MB of L2 between them. Each address has a home side, chosen by a hash of the address, and each SM has a near side, its own die. A dependent `atomicAdd` to the near side takes about 148 ns and to the far side about 344 ns, 2.3 times as long.
 
-The side of an address is the parity of the physical address under the mask `0x1EF000`, flipped by a phase for each 2 MB slab. So each 4 KB piece lives on one side, and neighbouring slabs can map the opposite way. The article credits the A100 whitepaper, a talk by Citadel, a footnote in the H100 worklog and ademeure's QuickRunCUDA.
+The side of an address is the parity of the physical address under the mask `0x1EF000`, flipped by a phase for each 2 MB slab. So each 4 KB piece lives on one side, and neighbouring slabs can map the opposite way. The article adds that the longer trip hardly slows a GEMM by itself, because TMA keeps many requests in flight. What interests it more is how the split changes the effective size of the L2: reuse should stay with one group of SMs, and not build up in both halves. The article credits the A100 whitepaper, a talk by Citadel, a footnote in the H100 worklog and ademeure's QuickRunCUDA.
 
-**Splitting the SMs.** Timing each SM against one shared address sorts them into two groups. Not every GPU splits evenly: the article saw 76/76, 72/80 and 74/78 SMs, which is 38/38, 36/40 and 37/39 clusters. The two CTAs of a cluster were always on the same side.
+**Splitting the SMs.** Timing each SM against one shared address sorts them into two groups. Not every GPU splits evenly: the article saw 76/76, 72/80 and 74/78 SMs, which is 38/38, 36/40 and 37/39 clusters. So two GPUs of the same model can differ in speed, and power isn't the only thing to blame. The two CTAs of a cluster were always on the same side.
 
 ## 13. Optimisation 9: 8 × 8, but L2-aware
 
-Each row of output tiles now belongs to one side: every tile in it is computed by clusters on that side, so every re-read of that part of A comes from SMs near each other. Every column of tiles is still visited from both sides, so B is shared. At 8192 the grid is 32 × 32 tiles, and the host builds a table of a few KB, one entry per tile, that says which tile each cluster does next.
+Each row of output tiles now belongs to one side: every tile in it is computed by clusters on that side, so every re-read of that part of A comes from SMs near each other. This doesn't move A itself. The hash still spreads each row of A over both halves, so the first read of a piece may cross between the dies. What changes is who reads it again. If the work doesn't divide into whole rows, one boundary row is split between the sides. Every column of tiles is still visited from both sides, so B is shared. At 8192 the grid is 32 × 32 tiles, and the host builds a table of a few KB, one entry per tile, that says which tile each cluster does next.
 
 ![Rows of tiles owned by one side, visited in 8 × 8 pockets](pranjal-nvfp4/owned-pockets.svg)
 
@@ -674,7 +680,7 @@ In the kernel, the table is read through `redux.sync.min`, which over 32 equal v
 {
     unsigned smid;
     asm volatile("mov.u32 %0, %%smid;" : "=r"(smid));
-    // >> count any cluster on the wrong side; a nonzero count voids the run
+    // >> count any CTA on the wrong side; a nonzero count voids the run
     const unsigned bad = unsigned(tid == 0) &
             unsigned(l2a_sm_side[smid] != l2a_cluster_side[cluster_id]);
     asm volatile(
@@ -709,7 +715,7 @@ Each shape gets its own schedule, and on several shapes the kernel is still not 
 
 ## 14. How it was measured
 
-Inputs rotate between launches so that L2 doesn't stay warm, the two kernels alternate which goes first over 5 rounds of 25 back-to-back launches, and the GPU cools for at least 8 seconds between rounds.
+Inputs rotate between launches so that L2 doesn't stay warm, the two kernels alternate which goes first over 5 rounds of 25 back-to-back launches, and between rounds the GPU cools for at least 8 seconds, until its idle clock is back where it started. The article leads with this protocol because it is closer to a real workload.
 
 | Protocol | Ours, PFLOP/s | cuBLASLt | Ratio |
 |---|---|---|---|
@@ -720,7 +726,9 @@ Inputs rotate between launches so that L2 doesn't stay warm, the two kernels alt
 
 ## 15. Conclusion
 
-The kernel is an NVFP4 GEMM from scratch that beats cuBLAS by 4.7% at 8192. The article notes that AMD GPUs have a similar split L2.
+The kernel is an NVFP4 GEMM from scratch that beats cuBLAS by 4.7% at 8192. AMD's GPUs have the same quirk, and AMD is open about it and often designs for it.
+
+The article stands on earlier Blackwell kernels, and names them: gau-nernst's {doc}`tcgen05 article <gau-nernst>`, Daniel Vegamyhre in MXFP8, Paul Chan in BF16, and Ali and the Modular team. Vegamyhre and Chan had already carried Hilbert curves over to Blackwell.
 
 :::{admonition} Where the code and the article differ, and what the code adds
 :class: my-word

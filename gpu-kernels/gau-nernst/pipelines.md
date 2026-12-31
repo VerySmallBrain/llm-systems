@@ -133,9 +133,30 @@ Here is the real code of each role. Before the roles split, every CTA sets up it
 
 #### TMA warp
 
-[`dense_gemm_persistent.py`, lines 805–846](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L805-L846). Comments marked `>>` are added here.
+[`dense_gemm_persistent.py`, lines 784–846](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L784-L846). Comments marked `>>` are added here.
 
 ```py
+while work_tile.is_valid_tile:
+    # Get tile coord from tile scheduler
+    cur_tile_coord = work_tile.tile_idx
+    mma_tile_coord_mnl = (
+        cur_tile_coord[0] // cute.size(tiled_mma.thr_id.shape),
+        cur_tile_coord[1],
+        cur_tile_coord[2],
+    )
+
+    #
+    # Slice to per mma tile index
+    #
+    # ((atom_v, rest_v), RestK)
+    tAgA_slice = tAgA[
+        (None, mma_tile_coord_mnl[0], None, mma_tile_coord_mnl[2])
+    ]
+    # ((atom_v, rest_v), RestK)
+    tBgB_slice = tBgB[
+        (None, mma_tile_coord_mnl[1], None, mma_tile_coord_mnl[2])
+    ]
+
     # Peek (try_wait) AB buffer empty for k_tile = prefetch_k_tile_cnt
     # >> the K count starts again at 0; the stage index carries on
     ab_producer.reset()
@@ -192,9 +213,28 @@ The end of the loop checks the next stage early, but only while the tile has K s
 
 #### MMA warp
 
-[`dense_gemm_persistent.py`, lines 881–945](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L881-L945). Comments marked `>>` are added here.
+[`dense_gemm_persistent.py`, lines 864–945](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py#L864-L945). Comments marked `>>` are added here.
 
 ```py
+# >> ACC's place in the ring, kept by this warp
+acc_producer_state = pipeline.make_pipeline_state(
+    pipeline.PipelineUserType.Producer, self.num_acc_stage
+)
+
+while work_tile.is_valid_tile:
+    # Get tile coord from tile scheduler
+    cur_tile_coord = work_tile.tile_idx
+    mma_tile_coord_mnl = (
+        cur_tile_coord[0] // cute.size(tiled_mma.thr_id.shape),
+        cur_tile_coord[1],
+        cur_tile_coord[2],
+    )
+
+    # Set tensor memory buffer for current tile
+    # (MMA, MMA_M, MMA_N)
+    # >> pick the accumulator: only an address so far
+    tCtAcc = tCtAcc_base[(None, None, None, acc_producer_state.index)]
+
     # Peek (try_wait) AB buffer full for k_tile = 0
     ab_consumer.reset()
     peek_ab_full_status = cutlass.Boolean(1)
@@ -311,6 +351,8 @@ if cutlass.const_expr(self.use_tma_store):
     )
 ```
 
+The meeting for the address counts 160 threads: the MMA warp and the four epilogue warps. The TMA warp has no use for tensor memory, so it isn't part of it and can start loading at once.
+
 What follows is the loop over tiles, which calls the helper once per tile ({doc}`Scheduler <scheduler>` shows it). The helper is in the CUTLASS library and not in this file, so here is what it does for one tile, in outline:
 
 ```py
@@ -325,10 +367,13 @@ for piece in tile.pieces:
         C.producer_commit()
         C.producer_acquire()              # wait for the next stage
     the_four_warps_meet()
+the_four_warps_meet()                     # once more, after the last piece
 ACC.consumer_release()                    # one thread of each warp
 ```
 
-The four warps meet twice for each piece. The first time is so that warp 0 doesn't start the store before the others have written their part. The second is so that nobody writes to the next stage before warp 0 has seen that it is free.
+Three things here are easy to run together. Picking the accumulator only works out an address, and the epilogue may do that while the multiplies are still writing there. Getting through `consumer_wait()` is what allows it to read. And a load that has been issued still has to finish before its values can be used.
+
+The four warps meet twice for each piece. The first time is so that warp 0 doesn't start the store before the others have written their part. The second is so that nobody writes to the next stage before warp 0 has seen that it is free. After the last piece they meet once more. By then all 128 threads have finished with the accumulator, so one thread of each warp can release it for the others.
 
 The release comes after the last piece. By then all four stores have been issued, but they may still be running. They read from shared memory, so they no longer need the accumulator.
 
@@ -357,6 +402,8 @@ A buffer that isn't emptied stops the warp that fills it. Because two of the rol
 1. The TMA warp fills the stages that are left, then waits in `ab_producer.acquire_and_advance()`.
 
 No barrier runs from the output to the loads. The epilogue passes the wait from the C store to ACC, and the MMA warp passes it from ACC to AB. The TMA warp doesn't know about accumulators at all. It only finds that no stage comes free.
+
+Take one store that never finishes: tile 0's first piece, in output stage 0. The epilogue can still store pieces 1, 2 and 3, and then waits, because the next piece needs stage 0. Now take tile 2, which needs accumulator 0 again. If tile 0 is still being stored, the MMA warp stops before tile 2's first multiply, even if its early check found the first input stage full. The TMA warp can then fill all 8 stages with K steps 0 to 7 of tile 2, and has to wait at step 8. That is one possible sequence. Which part stalls first depends on how long each one takes.
 
 It also works in the other direction. If the loads are slow, the MMA warp waits in `wait_and_advance()` with an accumulator in its hand, and the epilogue waits for that accumulator to be full.
 

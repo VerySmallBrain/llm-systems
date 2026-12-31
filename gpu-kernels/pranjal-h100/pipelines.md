@@ -39,7 +39,7 @@ Yes, and that is allowed. Until rank 1's producer arrives, the barrier's pending
 Rank 1's producer only writes its own A. Why does it have to wait for rank 0's consumers too?
 :::
 
-It doesn't strictly have to. Rank 1's `empty[i]` counts four arrivals, two from each CTA, because the same code runs in both CTAs. For rank 0 that is necessary: it writes B into rank 1's shared memory, so it must wait until rank 1's consumers are done. For rank 1 it is extra, but it keeps the two CTAs of a pair on the same stage, which they have to be anyway, because both need the same B.
+It doesn't strictly have to. Rank 1's `empty[i]` counts four arrivals, two from each CTA, because the same code runs in both CTAs. For rank 0 that is necessary: it writes B into rank 1's shared memory, so it must wait until rank 1's consumers are done. For rank 1 it is extra, but it costs little. Its stage can't become full without rank 0's B, and that already waits for all four consumers.
 
 :::{admonition} Question
 :class: question
@@ -296,23 +296,35 @@ The stage and the phase keep counting across tiles. Tile 2 starts at K step 64, 
 
 The producer runs ahead until it finds a stage still in use. With three stages it can be at most three K steps ahead of the slowest consumer of the pair. When the consumers fall behind, for example while they write `sC` at the end of a tile, the producer keeps filling the stages of the next tile and then stops at the first `empty` wait.
 
+Suppose one consumer of rank 1 is stuck writing out the pair's first tile, K steps 0 to 63. Stages 1, 2 and 0 are free, so both producers load steps 0, 1 and 2 of the next tile. The other three consumers use them. Step 3 needs stage 1 again, and the stuck consumer hasn't freed it. So both producers stop there, and so do the three consumers, with nothing left to multiply.
+
 At the start of a tile the consumers find up to three stages already full, so their first `wgmma` don't wait for memory. That is how kernel 6 onwards hides the store: the producer uses the store's time to fill the ring for the next tile.
 
 ## Backpressure between CTAs
 
 ![Each CTA's full barrier gets its own producer's arrival and bytes from both producers; each empty barrier gets arrivals from the consumers of both CTAs](cluster-barriers.svg)
 
-The `empty` barriers tie the two CTAs of a pair together. A stage can be refilled only when all four consumers, two per CTA, have finished with it. So a pair moves at the speed of its slower CTA, stage by stage. That is the price of sharing B: two CTAs that load B once also have to wait for each other.
+The `empty` barriers tie the two CTAs of a pair together. A stage can be refilled only when all four consumers, two per CTA, have finished with it. So over a tile, a pair moves at the speed of its slower CTA. The faster one can still get ahead, by the stages that are already full: at most three K steps. That is the price of sharing B: two CTAs that load B once also have to wait for each other.
 
 The barriers on the other side are local. Each CTA's consumers wait only on their own `full[i]`. A CTA whose A arrives early still waits for its B, which comes from rank 0, but it doesn't wait for anything in the other CTA's barriers.
+
+## Who waits for whom
+
+| Wait | Who takes part | What it proves |
+|---|---|---|
+| `barrier.cluster`, once at the start | all 768 threads of the pair | both CTAs have set up their barriers and tile lists |
+| `empty[i]` | the producer thread of each CTA waits; four arrivals, one per consumer of the pair | no consumer still reads that stage |
+| `full[i]` | the 256 consumer threads of one CTA wait | A and B of that K step have landed in this CTA |
+| `bar.sync 1, 256` | the 256 consumer threads of one CTA | both halves of `sC` are written |
+| `cp.async.bulk.wait_group 0` | thread 128 only | its previous store is complete |
 
 ## The C store has one buffer
 
 `sC` is a single buffer, not a ring. That works because it is used once per tile and the store is far shorter than a tile's 64 K steps. The order for one tile:
 
-1. Thread 128 waits until its previous store has finished reading `sC`.
-2. All 256 consumer threads write their values.
+1. Thread 128 waits until its previous store is complete.
+2. All 256 consumer threads write their values. The other 255 don't wait for step 1, as the question above explains.
 3. `bar.sync 1, 256` waits for both consumers.
 4. Thread 128 issues the TMA store and commits it.
 
-The consumers don't wait for the store to finish. They go on to the next tile's first `wait(full)` while TMA reads `sC`, and step 1 of the next tile is where the store is waited for.
+The consumers don't wait for the store to finish. They go on to the next tile's first `wait(full)` while TMA reads `sC`, and step 1 of the next tile is where thread 128 waits for the store. That wait has no `.read`, so it lasts until the whole store is complete, not just until TMA has finished reading `sC`. Reading is all that reusing the buffer needs, and it is what CUTLASS waits for.

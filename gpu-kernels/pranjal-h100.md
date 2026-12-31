@@ -22,11 +22,13 @@ The final kernel, `matmul_11.cuh`, is also taken apart on its own pages: {doc}`c
 | GPU | H100 SXM, CUDA 12.6 |
 | Timing | average of 8 runs after a warm-up; FLOP/s $= 2MNK / t$ |
 
+The values matter as well as the sizes. A multiply does the same work whatever the numbers are, but random ones flip more transistors, draw more power and can slow the chip down. Normally distributed values are the hard, honest case, which is why the article uses them, citing Horace He. BF16 against ordinary FP16 makes no difference here.
+
 The kernels are written for large matrices and assume the sizes are multiples of the tiles. They are not a replacement for cuBLAS, which also has to handle small matrices, long K and matrix-vector products.
 
 ## 1. A recap of the tiled algorithm
 
-$C$ is cut into $B_M \times B_N$ tiles, one per thread block. A tile needs a $B_M \times K$ strip of A and a $K \times B_N$ strip of B, which are too large for shared memory, so the block walks along $K$ in chunks of $B_K$. Each chunk gives a partial $B_M \times B_N$ product, and the partial products add up in registers. This is the structure of every kernel in {doc}`Simon Boehm's rung <boehm>`.
+$C$ is cut into $B_M \times B_N$ tiles, one per thread block. A tile needs a $B_M \times K$ strip of A and a $K \times B_N$ strip of B, which are too large for shared memory, so the block walks along $K$ in chunks of $B_K$. Each chunk gives a partial $B_M \times B_N$ product, and the partial products add up in registers. Boehm's later kernels go one level further and move part of each chunk into registers. From kernel 2 on that level is gone, because `wgmma` reads A and B straight from shared memory. The tiling is the structure of every kernel in {doc}`Simon Boehm's rung <boehm>`.
 
 The benchmark checks each kernel against cuBLAS before timing it, which also warms the GPU up:
 
@@ -108,9 +110,9 @@ for (int kernel_num : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}) {
 | Memory | 80 GB HBM3 at 3.35 TB/s |
 | Shared memory and L1 per SM | 256 KB |
 | Registers per SM | 65,536 |
-| L2 | 50 MB, in two halves, so nearer 25 MB for data that one half holds |
+| L2 | 50 MB, in two partitions. An SM reads from the nearer one and data can be copied into both, so the article counts it as 25 MB in effect |
 
-Simon Boehm's best kernel gets about 32 TFLOP/s here, up from 21 on an A100. cuBLAS gets 716.
+Simon Boehm's best kernel gets about 32 TFLOP/s here, up from 21 on an A100. The code hasn't changed, the chip has: more SMs, faster clocks and memory, and a larger L2. cuBLAS gets 716.
 
 ### 2.1 Tensor Cores
 
@@ -126,7 +128,7 @@ A Tensor Core does a small matrix multiply in one instruction. CUDA has three fa
 
 ### 2.3 Instruction sizes
 
-$m = 64$ and $k = 16$ are fixed, and $n$ can be any multiple of 8 from 8 to 256. One instruction with a large $n$ is faster than several small ones. At $n = 256$, a $B_K = 64$ chunk of A and B takes 40 KB of shared memory, and D takes 128 registers per thread.
+$m = 64$ and $k = 16$ are fixed, and $n$ can be any multiple of 8 from 8 to 256. In the article's experience, one instruction with a large $n$ is faster than several small ones. At $n = 256$, a $B_K = 64$ chunk of A and B takes 40 KB of shared memory, and D takes 128 registers per thread.
 
 ## 3. Kernel 1: Simon Boehm's kernel in BF16
 
@@ -157,7 +159,7 @@ Each block has 128 threads, one warpgroup, and computes a $64 \times 64$ tile, t
 
 ### 4.2 Loads with TMA
 
-`wgmma` reads its operands from shared memory in a fixed, swizzled layout that is awkward to produce by hand, and which NVIDIA's documentation describes wrongly, according to the article. The Tensor Memory Accelerator (TMA) solves both problems. It is a copy engine that moves a multi-dimensional tile between global and shared memory and applies the swizzle on the way. One thread issues the copy, and the others wait on a barrier.
+`wgmma` reads its operands from shared memory in a fixed, swizzled layout. The swizzle avoids conflicts between the memory banks. But the layout is awkward to produce by hand, and NVIDIA's documentation describes it wrongly, according to the article. The Tensor Memory Accelerator (TMA) solves both problems. It is a copy engine that moves a multi-dimensional tile between global and shared memory and applies the swizzle on the way. One thread issues the copy, and the others wait on a barrier.
 
 The host describes each matrix to TMA once, as a *tensor map*. Here the box is $B_K$ elements along K by $B_M$ rows, with the 128-byte swizzle:
 
@@ -289,7 +291,7 @@ Each thread knows which entries of D it holds from its thread number and registe
 }
 ```
 
-This kernel reaches 317 TFLOP/s, ten times kernel 1.
+This kernel reaches 317 TFLOP/s, ten times kernel 1. The article notes that an A6000 can reach 92% throughput without Tensor Cores, while on an H100 high throughput needs them.
 
 ## 5. Kernel 3: larger output tiles
 
@@ -382,7 +384,7 @@ if constexpr (DBG) {
 | Tensor Core work on one chunk | 703 |
 | Store the tile, once | 4,572 |
 
-So the Tensor Cores wait for the loads half the time, and the store is slow but happens only once per tile.
+Loading a chunk takes twice as long as multiplying it, and here the two run one after the other. So the Tensor Cores sit idle for about two thirds of the loop, $1415 / (1415 + 703)$. The store is slow but happens only once per tile. These numbers belong to a $128 \times 128$ tile. A chunk's bytes grow with $B_M + B_N$ and its work with $B_M \cdot B_N$, so a larger tile shifts the balance towards the Tensor Cores.
 
 :::{admonition} Where the code and the article differ
 :class: my-word
@@ -392,7 +394,7 @@ The article says the store is 6.4 times slower than the work done once per chunk
 
 ## 7. Kernel 4: hiding load latencies
 
-The Tensor Cores sit idle while a chunk loads. *Warp specialisation* fixes that: one warpgroup, the *producer*, only loads, and the others, the *consumers*, only multiply. A ring of `QSIZE` shared memory stages sits between them, each with two barriers: `full[i]` says stage $i$ holds data, `empty[i]` says it can be overwritten.
+The Tensor Cores sit idle while a chunk loads. *Warp specialisation* fixes that: one warpgroup, the *producer*, only loads, and the others, the *consumers*, only multiply. Kernel 4 has one of each. A ring of `QSIZE` shared memory stages sits between them, each with two barriers: `full[i]` says stage $i$ holds data, `empty[i]` says it can be overwritten. The consumers begin by marking every stage empty, so the producer can run a full ring ahead before it has to wait.
 
 ![A ring of five stages between the producer and the consumers, each stage with a full and an empty barrier](pranjal-h100/producer-consumer.svg)
 
@@ -469,7 +471,7 @@ With a $128 \times 128$ tile and five stages this reaches 498 TFLOP/s.
 
 ### 8.1 One consumer runs out of registers
 
-A $128 \times 256$ tile should be faster still, but with one consumer the compiler warns that it is short of registers, and the kernel falls to 123 TFLOP/s. The block as a whole needs only $128 \cdot 256 = 32{,}768$ registers for D, half the SM. The limit is per thread: 128 threads holding $32{,}768$ values means 256 each, more than a thread can hold once it also needs addresses and loop counters. The compiler spills, and the `wgmma` instructions end up waiting for one another.
+A $128 \times 256$ tile should be faster still, but with one consumer the compiler warns that it is short of registers, and the kernel falls to 123 TFLOP/s. The block as a whole needs only $128 \cdot 256 = 32{,}768$ registers for D, half the SM. The limit is per thread: 128 threads holding $32{,}768$ values means 256 each, more than a thread can hold once it also needs addresses and loop counters. The compiler spills registers to memory in between the `wgmma` instructions. That forces them to run one after another, and the batching that keeps four Tensor Cores busy is lost.
 
 ### 8.2 Two consumer warpgroups
 
@@ -477,7 +479,7 @@ The fix is a second consumer. Each takes half of the tile, $64 \times 256$, with
 
 ![The 128 × 256 tile split between two consumer warpgroups of 64 rows each](pranjal-h100/two-consumers.svg)
 
-The profiler shows 168 registers per thread, $168 \cdot 384 = 64{,}512$ in all. The producer needs very few. PTX's `setmaxnreg` moves registers between warpgroups: the producer gives up all but 24 and each consumer takes 240, which is again $24 \cdot 128 + 240 \cdot 128 \cdot 2 = 64{,}512$. That brings the kernel to 631 TFLOP/s. The article suspects fewer register bank conflicts, but couldn't confirm it.
+The profiler shows 168 registers per thread, $168 \cdot 384 = 64{,}512$ in all. The compiler gives every thread the same number, as if loading took as many as multiplying, but the producer needs very few. PTX's `setmaxnreg` moves registers between warpgroups: the producer gives up all but 24 and each consumer takes 240, which is again $24 \cdot 128 + 240 \cdot 128 \cdot 2 = 64{,}512$. That brings the kernel to 631 TFLOP/s. The article's theory is fewer register bank conflicts, and it invites other explanations.
 
 [`matmul_5.cuh`, lines 308–345](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_5.cuh#L308-L345). Comments marked `>>` are added here.
 
@@ -540,13 +542,13 @@ void runKernel5(int M, int N, int K, bf16 *A, bf16 *B, bf16 *C, int *DB) {
 
 ### 9.1 Persistent blocks
 
-Section 6 showed the store taking 4,572 cycles, enough time to load $4572 / 1415 \approx 3.2$ chunks. In kernels 2 to 5 a block's store is followed by nothing: the block ends, and the next block has to start its loads from scratch. Kernel 6 launches one block per SM instead, and each block computes tile after tile. While the consumers store one tile, the producer is already loading the next.
+Section 6 showed the store taking 4,572 cycles, enough time to load $4572 / 1415 \approx 3.2$ chunks. In kernels 2 to 5 a block's store is followed by nothing: the block ends, and the next block has to start its loads from scratch. Kernel 6 launches one block per SM instead, and each block computes tile after tile. While the consumers store one tile, the producer is already loading the next. The two don't get in each other's way: here the store goes from registers to global memory, and the loads go into shared memory.
 
 ### 9.2 Scheduling and L2
 
 With 132 blocks each taking tiles in a simple order, this first fell to 400 TFLOP/s. The tiles running at the same moment were far apart in $C$, so they shared few rows of A or columns of B, and L2 kept missing.
 
-The fix is to hand out tiles in groups. With 128 blocks, a group of $16 \times 8$ tiles is exactly one tile per block, so at every step all blocks work inside one compact region of $C$ and share 16 rows of A tiles and 8 columns of B tiles. That gives 660 TFLOP/s and an L2 hit rate of 83%, against about 70% for cuBLAS. Using all 132 SMs gave 655, because 132 doesn't divide the groups evenly.
+The fix is to hand out tiles in groups. With 128 blocks, a group of $16 \times 8$ tiles is exactly one tile per block, so as long as the blocks keep pace, they all work inside one compact region of $C$ and share 16 rows of A tiles and 8 columns of B tiles. No barrier holds them together: they keep pace because the tiles take about the same time. That gives 660 TFLOP/s and an L2 hit rate of 83%, against about 70% for cuBLAS. A group whose sides are powers of two also keeps the arithmetic that finds a block's next tile simple. With all 132 SMs, the four left over have to start on the next group, out of step with the rest. That gave 655: more SMs, and slower.
 
 ![The 32 × 16 grid of tiles, walked one 16 × 8 group at a time by 128 persistent blocks](pranjal-h100/tile-groups.svg)
 
@@ -603,7 +605,9 @@ void runKernel6(int M, int N, int K, bf16 *A, bf16 *B, bf16 *C, int *DB) {
 :::{admonition} Where the code and the article differ
 :class: my-word
 
-The article first launches 132 blocks, one per SM, and only later settles on 128. The code of kernel 6, and of every kernel after it, has `NUM_SM = 128`, so four SMs stay idle by design.
+The article says the first attempt at kernel 6 fell from "about 640" TFLOP/s to 400, though it measured kernel 5 at 631.
+
+It first launches 132 blocks, one per SM, and only later settles on 128. The code of kernel 6, and of every kernel after it, has `NUM_SM = 128`, so four SMs stay idle by design.
 :::
 
 ## 10. Kernel 7: faster barriers
@@ -754,13 +758,13 @@ if (wg_idx == 0) {
         }
 ```
 
-This is about 10% faster: 704 TFLOP/s, 98% of cuBLAS.
+The article calls this a 10% boost, to 704 TFLOP/s, 98% of cuBLAS. From 660 it is 6.7%.
 
 ## 11. Kernel 8: thread block clusters
 
 ### 11.1 Clusters
 
-A *cluster* is a group of blocks that are guaranteed to run at the same time on different SMs, can wait for one another, and can read and write one another's shared memory. Kernel 8 declares clusters of two:
+A *cluster* is a group of blocks that are guaranteed to run at the same time on different SMs, can wait for one another, and can read and write one another's shared memory. Kernel 8 declares clusters of two. The code in this section is quoted from `matmul_11.cuh`, where these parts do the same as in `matmul_8.cuh`:
 
 [`matmul_11.cuh`, lines 343–344](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L343-L344).
 
@@ -861,7 +865,7 @@ for (int block_k_iter = 0; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) 
     }
 ```
 
-With pairs of blocks stacked along M this reaches 734 TFLOP/s, 102% of cuBLAS. Pairs along M worked best, which the article puts down to evening out the $128 \times 256$ tile: the pair covers $256 \times 256$. Larger clusters were slower, probably because synchronising more SMs costs more.
+With pairs of blocks stacked along M this reaches 734 TFLOP/s, 102% of cuBLAS. Pairs along M worked best, which the article puts down to evening out the $128 \times 256$ tile: the pair covers $256 \times 256$. A pair side by side would share A in place of B, and a 2 × 2 cluster would share both. The article gives no figures for those, only that larger clusters were much slower, probably because synchronising more SMs costs more.
 
 ## 12. Kernel 9: micro-optimisations
 
@@ -903,14 +907,14 @@ Together: 734 to 747 TFLOP/s.
 
 ## 13. Kernel 10: asynchronous stores
 
-Instead of writing C straight from registers, the consumers write their tile into shared memory and one thread hands it to TMA, which stores it while the consumers move on. The cost is shared memory that the input stages can no longer use.
+Instead of writing C straight from registers, the consumers write their tile into shared memory and one thread hands it to TMA, which stores it while the consumers move on. The cost is shared memory that the input stages can no longer use, so it wasn't obvious beforehand that this would pay. The code is again from `matmul_11.cuh`. Kernel 10 differs here only in the number of its named barrier.
 
 ![C goes from registers to shared memory and out with a TMA store, while the consumers already work on the next tile](pranjal-h100/async-store.svg)
 
 [`matmul_11.cuh`, lines 492–530](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L492-L530). Comments marked `>>` are added here.
 
 ```cpp
-// >> wait until the previous tile's TMA store has finished reading sC
+// >> thread 128 waits here until its previous store is complete; the other 255 have nothing to wait for
 asm volatile("cp.async.bulk.wait_group 0;");
 
 int lane = tid % 32, warp = tid / 32;
@@ -961,12 +965,12 @@ That is about 2% more, 758 TFLOP/s.
 :::{admonition} Going further
 :class: my-more
 
-Two details of this store are looser than the PTX rules. `cp.async.bulk.wait_group` waits only for the bulk groups of the thread that runs it, and only thread 128 commits one. So the other 255 consumer threads don't actually wait before writing `sC` again. And PTX asks for `fence.proxy.async.shared::cta` between ordinary writes to shared memory and a TMA store that reads them; the code has only `bar.sync`. In practice the next tile's 64 K steps take far longer than the store, so the race never shows. CUTLASS puts a proxy fence before every TMA store, as in the {doc}`Colfax TMA article <colfax/tma>`.
+Two details of this store are looser than the PTX rules. `cp.async.bulk.wait_group` waits only for the bulk groups of the thread that runs it, and only thread 128 commits one. So the other 255 consumer threads don't actually wait before writing `sC` again. For thread 128 the wait is stricter than it needs to be: without `.read` it lasts until the whole store is complete, not just until TMA has finished reading `sC`. And PTX asks for `fence.proxy.async.shared::cta` between ordinary writes to shared memory and a TMA store that reads them; the code has only `bar.sync`. In practice the next tile's 64 K steps take far longer than the store, so the race never shows. CUTLASS puts a proxy fence before every TMA store, as in the {doc}`Colfax TMA article <colfax/tma>`.
 :::
 
 ## 14. Kernel 11: Hilbert curves
 
-In kernel 10 the groups of tiles still run in a fixed order, and two groups that follow one another don't always share rows or columns. Swapping two of them helped a little. Kernel 11 goes further and orders all the tiles along a *Hilbert curve* over the grid of cluster tiles. Neighbours on the curve are always neighbours in the grid, and any stretch of the curve covers a compact patch. The host walks the curve and deals the tiles to the 64 clusters in turn, so at any moment the clusters work on a short stretch of it.
+In kernel 10 the groups of tiles still run in a fixed order, and two groups that follow one another don't always share rows or columns. The article shows how swapping two of them would fix that. Kernel 11 goes further and orders all the tiles along a *Hilbert curve* over the grid of cluster tiles. Neighbours on the curve are always neighbours in the grid, and any stretch of the curve covers a compact patch. The host walks the curve and deals the tiles to the 64 clusters in turn, so clusters that keep pace work on a short stretch of it.
 
 ![An 8 × 8 Hilbert curve: each quarter fills a 4 × 4 square before moving on](pranjal-h100/hilbert.svg)
 
@@ -1113,7 +1117,9 @@ The repository also has a `matmul_12.cuh`, not in the article. It writes C to sh
 
 ## 15. Conclusion
 
-Against cuBLAS, the final kernel is 2% faster at $N = 512$, 17% at 1024, 7 to 8% at 2048 and 4096, and 1.5% at 8192. Small matrices are limited by memory, so there is little to gain. Very large ones are limited by power: at 700 W the H100 can't run all its Tensor Cores flat out. The article expects that autotuning would bring it level with cuBLAS everywhere.
+Against cuBLAS, the final kernel is 2% faster at $N = 512$, 17% at 1024, 7 to 8% at 2048 and 4096, and 1.5% at 8192. It doesn't win everywhere: across the whole range of sizes it is sometimes slower. Small matrices are limited by memory, so there is little to gain. Very large ones are limited by power: at 700 W the H100 can't run all its Tensor Cores flat out. What L2 draws, the Tensor Cores can't have, so settings that move power from one to the other might lift both kernels. The article believes that extensive autotuning could bring it level with cuBLAS.
+
+Its reading list is short: the lectures *Programming Massively Parallel Processors*, Boehm's blog, the GPU MODE Discord, NVIDIA's Hopper whitepaper, the CUTLASS documentation and the FlashAttention-3 paper.
 
 ## 16. Appendix: Tensor Core instructions
 

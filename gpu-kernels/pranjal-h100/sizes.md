@@ -148,6 +148,8 @@ asm volatile("barrier.cluster.arrive;\n" : :);
 asm volatile("barrier.cluster.wait;\n" : :);
 ```
 
+The two `full` barriers of a pair wait for 98,304 bytes between them, but only 65,536 of those are different: 16,384 of A for each CTA, and one 32,768-byte piece of B that lands in both. The barriers count what arrives, not what is read from memory.
+
 The details of who arrives where are on the {doc}`pipelines <pipelines>` page.
 
 ## What changes with the tile

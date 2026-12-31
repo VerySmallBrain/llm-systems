@@ -59,9 +59,18 @@ auto producer_tile_of = [&](int t) -> int {
 | Warp 4, MMA | no | only the number of steps: its operands arrive through the rings |
 | Warps 0–3, epilogue | `tile_of` | where in C to store |
 
-Because every role walks the same `t` and reads the same table, they agree on the tile without talking. The block-scaled page makes the same point about CUTLASS's per-warp schedulers.
+Every role walks the same `t`, and those that need the tile's place read it from the same table. So they agree on the tile without talking. The block-scaled page makes the same point about CUTLASS's per-warp schedulers.
 
 For 1,024 tiles over 76 clusters, the first 36 clusters do 14 tiles and the other 40 do 13.
+
+One table entry, followed to rows and columns: tile 81 is `81 % 32` = row 17 and `81 / 32` = column 2 of the grid.
+
+| | Rows of A, and of C | Rows of B it loads | Columns of C it stores |
+|---|---|---|---|
+| Even CTA | 4352–4479 | 512–639 | 512–767 |
+| Odd CTA | 4480–4607 | 640–767 | 512–767 |
+
+Each CTA loads half of B's 256 rows, but stores all 256 columns of its own 128 rows of C.
 
 ## The table
 

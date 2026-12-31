@@ -85,11 +85,16 @@ So with 4096 every cluster gets 4 tiles, and the lists start like this:
 | … | | | | |
 | 63 | (0, 7) | (7, 8) | (15, 8) | (15, 0) |
 
-The coordinates are in cluster tiles, so (m, n) covers rows $256m$ to $256m + 255$ and columns $256n$ to $256n + 255$.
+The coordinates are in cluster tiles, so (m, n) covers rows $256m$ to $256m + 255$ and columns $256n$ to $256n + 255$. Cluster 2's second tile, (1, 9), is shared out like this:
+
+| | Rows of C, and of A | Columns of C, and of B |
+|---|---|---|
+| Rank 0 | 256–383 | 2304–2559 |
+| Rank 1 | 384–511 | 2304–2559 |
 
 ![An 8 × 8 Hilbert curve: each quarter fills a 4 × 4 square before moving on](hilbert.svg)
 
-**What the order buys.** At the $s$-th call of `next()`, cluster $c$ is on curve point $64s + c$. So in each round all 64 clusters work on one stretch of 64 consecutive points of the curve. For a $16 \times 16$ grid, a stretch of 64 starting at a multiple of 64 is exactly one $8 \times 8$ quarter of the grid. Round 0 is the quarter at rows 0–7 and columns 0–7, round 1 rows 0–7 and columns 8–15, round 2 rows 8–15 and columns 8–15, and round 3 rows 8–15 and columns 0–7. Inside a round, all the clusters need only 8 strips of A and 8 strips of B, $8 \cdot 256$ rows and columns each, and consecutive rounds share one side of their square.
+**What the order buys.** At the $s$-th call of `next()`, cluster $c$ is on curve point $64s + c$. So in each round all 64 clusters work on one stretch of 64 consecutive points of the curve. For a $16 \times 16$ grid, a stretch of 64 starting at a multiple of 64 is exactly one $8 \times 8$ quarter of the grid. Round 0 is the quarter at rows 0–7 and columns 0–7, round 1 rows 0–7 and columns 8–15, round 2 rows 8–15 and columns 8–15, and round 3 rows 8–15 and columns 0–7. Inside a round, all the clusters need only 8 strips of A and 8 strips of B, $8 \cdot 256$ rows and columns each, and consecutive rounds share one side of their square. A round is a way of counting, not a step the clusters take together. Nothing synchronises them, so one cluster can start round 2 while a slower one is still in round 1.
 
 ## How a cluster reads its list
 

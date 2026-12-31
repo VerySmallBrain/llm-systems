@@ -2,7 +2,31 @@
 
 This page follows the tensors of NVIDIA's `dense_gemm_persistent.py`: A and B from global to shared memory, the multiply from shared into tensor memory, and C out again through the epilogue. A is traced in full, with B beside it. The shapes are for NVIDIA's example settings: a 256 × 128 tile over a pair of CTAs, `bK` = 64, FP16. They come from running the file's own tensor code, for one CTA of the pair.
 
-The names say two things. The small letter just before the last capital is the memory: `g` for global, `s` for shared, `t` for tensor memory, `r` for registers. In `tCrA` and `tCrB` the `r` stands for descriptors instead, because the multiply never brings A or B into registers. The letters in front say what the tensor was cut up for: `tC` for the `tcgen05.mma` instruction, `tA` and `tB` for the TMA copies of A and B. So `tCgA` is A in global memory, cut up for the multiply, and `tAgA` is the same data, cut up for its TMA copy.
+The names say two things. The small letter just before the last capital is the memory: `g` for global, `s` for shared, `t` for tensor memory, `r` for registers. In `tCrA` and `tCrB` the `r` stands for descriptors instead, because the multiply never brings A or B into registers. The letters in front say what the tensor was cut up for: `tC` for the `tcgen05.mma` instruction, `tA` and `tB` for the TMA copies of A and B. So `tCgA` is A in global memory, cut up for the multiply, and `tAgA` is the same data, cut up for its TMA copy. The epilogue adds three more: `tTR` for the copy from tensor memory to registers, `tRS` for registers to shared memory, and `bSG` for shared to global memory.
+
+## Two objects that divide the work
+
+Two objects decide which part of each tensor a CTA gets, so they come first. The tiled MMA describes the multiply, and gives each CTA of the pair its half:
+
+| `tiled_mma` | In NVIDIA's example |
+|---|---|
+| `shape_mnk`, one multiply | 256 × 128 × 16 |
+| `thr_id`, the CTAs that share it | 2 |
+
+One multiply covers the whole tile in M and N, so nothing has to be repeated along those. `tiled_mma.get_slice(0)` or `get_slice(1)` is one CTA's half.
+
+The cluster layout, `cluster_layout_vmnk`, says where a CTA is in its cluster, as (V, M, N, K). V is the CTA's place in its pair, and M and N are the pair's place in the cluster:
+
+| CTA in the cluster | 2 × 1 cluster: (V, M, N, K) | 4 × 2 cluster |
+|---|---|---|
+| 0 | (0, 0, 0, 0) | (0, 0, 0, 0) |
+| 1 | (1, 0, 0, 0) | (1, 0, 0, 0) |
+| 2 | | (0, 1, 0, 0) |
+| 3 | | (1, 1, 0, 0) |
+| 4 | | (0, 0, 1, 0) |
+| 5 to 7 | | (1, 0, 1, 0), (0, 1, 1, 0), (1, 1, 1, 0) |
+
+So `block_in_cluster_coord_vmnk[2]`, the N place, is what splits a shared load of A, and `[1]`, the M place, is what splits a shared load of B. In NVIDIA's example both are always 0: there is only one pair, and nothing to share outside it.
 
 ## Main loop I: A and B from global to shared memory
 
@@ -409,6 +433,59 @@ else:
 
 One thread per lane is why the epilogue takes four warps: 128 lanes, 32 threads to a warp.
 
+This file makes what the helper is given: the host makes the TMA store for one piece, and each CTA allocates `sC` with all its stages. The shapes below come from running the helper's own functions on these inputs, and the names in the left column are the ones it uses.
+
+### Copy I: tCtAcc_base → tTR_tAcc_base → tTR_tAcc → tTR_rAcc
+
+:::{table}
+:widths: 48 52
+:class: tensor-table
+
+| Tensor name := layout | Description |
+|---|---|
+| `tCtAcc_base`<br>`:= (MMA, MMA_M, MMA_N, STAGE)`<br>((128, 128), 1, 1, 2) | TMEM tensor of both accumulators, as the multiply left them. |
+| `tCtAcc`<br>`:= ((rows), (columns), STAGE)`<br>((128, 1), (128, 1), 2) | TMEM view of `tCtAcc_base`, with its modes regrouped so that it can be cut into pieces of rows × columns. The helper reuses the name: this `tCtAcc` still holds both accumulators, unlike the one in the main loop. |
+| `tTR_tAcc_base`<br>`:= (T2R, T2R_M, T2R_N, EPI_M, EPI_N, STAGE)`<br>(((32, 32), 1), 1, 1, 1, 4, 2)<br>`T2R` = 32 columns × 32 lanes, one warp's load<br>next piece: 32 columns on<br>next accumulator: 128 columns on | TMEM view of `tCtAcc`. Cut into pieces of 128 × 32, then partitioned according to the `tcgen05.ld` atom. |
+| `tTR_tAcc`<br>`:= (T2R, T2R_M, T2R_N, EPI_MN)`<br>(((32, 32), 1), 1, 1, (1, 4))<br>`subtile_cnt` = 4 | TMEM view of `tTR_tAcc_base`. Selected by `acc_consumer_state.index`, the current accumulator, with the two piece modes joined into one. |
+| `tTR_tAcc[(None, None, None, subtile_idx)]`<br>`:= (T2R, T2R_M, T2R_N)`<br>(((32, 32), 1), 1, 1) | One piece. Selected by `subtile_idx`. **Source of the copy.** |
+| `tTR_rAcc`<br>`:= (T2R, T2R_M, T2R_N)`<br>((32, 1), 1, 1) | Registers of one thread: its lane's 32 columns, FP32. Its shape comes from C, cut the same way. **Destination of the copy.** |
+:::
+
+### Copy II: tTR_rAcc → tTR_rC → tRS_rC, and sC → tRS_sC
+
+:::{table}
+:widths: 48 52
+:class: tensor-table
+
+| Tensor name := layout | Description |
+|---|---|
+| `tTR_rC`<br>((32, 1), 1, 1), FP16 | A second set of registers, the same shape as `tTR_rAcc`. The values are converted into it. |
+| `tRS_rC`<br>`:= (R2S, R2S_M, R2S_N)`<br>((1, 32), 1, 1)<br>one row × 32 columns | The same registers as `tTR_rC`, partitioned according to the store into shared memory. **Source of the copy.** |
+| `sC`<br>`:= (EPI_TILE_M, EPI_TILE_N, STAGE)`<br>shape ((8, 16), (32, 1), (1, 4))<br>stride ((32, 256), (1, 0), (0, 4096)), in values<br>next row: 32 values, 64 bytes on<br>next stage: 4,096 values, 8,192 bytes on | SMEM tensor of C. Swizzled in rows of 64 bytes, `S<2,4,3>`, because a row of a piece is 32 values of 2 bytes. |
+| `tRS_sC`<br>`:= (R2S, R2S_M, R2S_N, STAGE)`<br>((1, 32), 1, 1, (1, 4)) | SMEM view of `sC`. Each thread's own row of each stage. |
+| `tRS_sC[(None, None, None, c_buffer)]` | One stage. Selected by `c_buffer`, which keeps counting from tile to tile. **Destination of the copy.** |
+:::
+
+### Copy III: sC → bSG_sC, and c → tCgC → bSG_gC
+
+:::{table}
+:widths: 48 52
+:class: tensor-table
+
+| Tensor name := layout | Description |
+|---|---|
+| `bSG_sC`<br>`:= ((ATOM_V, REST_V), STAGE)`<br>((4096, 1), (1, 4))<br>4,096 = 128 rows × 32 columns, one piece | SMEM view of `sC`, the same memory as `tRS_sC`. Partitioned by `tma_partition()` according to the TMA store atom. |
+| `bSG_sC[(None, c_buffer)]` | One stage. **Source of the copy.** |
+| `tma_tensor_c` = `mC_mnl`<br>`:= (M, N, L)`<br>(8192, 8192, 1) | GMEM view of `c`, TMA-compatible. |
+| `gC_mnl`<br>`:= (bM, bN, RestM, RestN, RestL)`<br>(256, 128, 32, 64, 1) | GMEM view of `mC_mnl`. Tiled by `local_tile()` into the pair's output tiles. |
+| `tCgC`<br>`:= (MMA, MMA_M, MMA_N, RestM, RestN, RestL)`<br>((128, 128), 1, 1, 32, 64, 1) | GMEM view of `gC_mnl`. Partitioned by `thr_mma.partition_C()`, which keeps this CTA's half of `bM`. |
+| `bSG_gC_partitioned`<br>`:= ((ATOM_V, REST_V), EPI_M, EPI_N, RestM, RestN, RestL)`<br>(((32, 128), 1), 1, 4, 32, 64, 1)<br>next piece: 32 columns on<br>next tile along N: 128 columns on | GMEM view of `tCgC`. Cut into pieces of 128 × 32, then partitioned according to the TMA store atom. |
+| `bSG_gC`<br>`:= ((ATOM_V, REST_V), EPI_MN)`<br>(((32, 128), 1), (1, 4)) | GMEM view of `bSG_gC_partitioned`. Selected by `mma_tile_coord_mnl`, with the piece modes joined. |
+| `bSG_gC[(None, subtile_idx)]`<br>(((32, 128), 1)) | One piece of C. Selected by `subtile_idx`. **Destination of the copy.** |
+:::
+
+`c_buffer` and `subtile_idx` are two different numbers, like `handle.index` and `handle.count` in the main loop. One picks the buffer in shared memory, the other the place in C.
+
 The direct path has no second copy: registers go straight to global memory. It matches gau-nernst's v6, which converts 8 values to BF16 and stores 16 bytes per thread straight to global memory.
 
 ## What the block-scaled kernel adds
@@ -418,6 +495,6 @@ The {doc}`block-scaled trace <../block-scaled/tensor_trace>` takes the same rout
 - **Two more loads.** The scale factors, SFA and SFB, come from global to shared memory beside A and B, each with its own TMA atom.
 - **One more copy in the main loop.** `tcgen05.cp` moves the scale factors from shared to tensor memory before each step's multiplies. A and B never make that trip, so this kernel has no such stage at all.
 - **Two more arguments to the multiply.** The scale factors' addresses in tensor memory go in through `tcgen05.Field.SFA` and `tcgen05.Field.SFB`. Here the multiply is `cute.gemm` alone.
-- **An epilogue in the open.** That file writes its three copies out itself, so its page can trace them tensor by tensor.
+- **An epilogue in the open.** That file writes its three copies out itself, where this one calls a library helper. The tensors are the same kind, in the same order.
 
 It also names the K count and the stage differently. It keeps an explicit pipeline state, with `ab_producer_state.count`, `ab_producer_state.index` and `ab_producer_state.reset_count()`, where this file has `handle.count`, `handle.index` and `ab_producer.reset()`.

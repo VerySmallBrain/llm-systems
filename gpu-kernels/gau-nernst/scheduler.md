@@ -13,7 +13,7 @@ It names only a place in C. The inputs follow from that: the tile's row says whi
 The scheduler numbers the tiles of C down each column, then moves on to the next column. Here a cluster is one pair, so each number is one pair's tile. The rest is three rules ([`static_persistent_tile_scheduler.py`](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/python/CuTeDSL/cutlass/utils/static_persistent_tile_scheduler.py) in the CUTLASS library):
 
 - **Start:** a cluster begins at its own number in the grid.
-- **Next:** it jumps ahead by the number of clusters that are running.
+- **Next:** it jumps ahead by the number of clusters that were launched. That number is fixed at launch, so a cluster that finishes early doesn't change it.
 - **Stop:** it ends when its number goes past the last tile.
 
 Take a C of 768 × 512 with 256 × 128 tiles. That is 3 rows and 4 columns, so 12 tiles. With five clusters:
@@ -29,6 +29,15 @@ Take a C of 768 × 512 with 256 × 128 tiles. That is 3 rows and 4 columns, so 1
 No cluster ever asks which tiles are free. Each one can work out its whole list from its own number, so nothing has to be shared between them, but a fast cluster can't take a tile from a slow one either.
 
 NVIDIA's example is larger. C is 8192 × 8192, which is 32 rows × 64 columns, so 2,048 tiles. A B200 has 148 SMs, room for 74 pairs, so 50 of them do 28 tiles and the other 24 do 27.
+
+One step of that, followed to actual rows and columns: cluster 5 starts at number 5, and its second tile is 5 + 74 = 79. 79 = 2 × 32 + 15, so that is row 15 and column 2 of the pair tiles.
+
+| | Row of the CTA tiles | Rows of C, and of A | Columns of C, and rows of B in the tile |
+|---|---|---|---|
+| Leader | 30 | 3840–3967 | 256–383 |
+| The other CTA | 31 | 3968–4095 | 256–383 |
+
+Both CTAs work on columns 256–383, but each loads only 64 of those 128 rows of B.
 
 ## The grid
 
@@ -203,7 +212,7 @@ So the two kernels walk C in different directions:
 
 | | Order of the tiles | Step |
 |---|---|---|
-| NVIDIA's scheduler | down each column of C, one cluster's tile at a time | the number of clusters running |
+| NVIDIA's scheduler | down each column of C, one cluster's tile at a time | the number of clusters launched |
 | gau-nernst's v6 | across each pair of rows of C, one pair's tile at a time | 148 CTAs, which is 74 pairs |
 
 For 4096 × 4096 with v6's 128 × 256 tile per CTA, C has 32 × 16 = 512 CTA tiles. 148 × 3 = 444, so 68 CTAs, 34 pairs, do 4 tiles and the other 80 do 3. The last round keeps fewer than half of the SMs busy. NVIDIA's scheduler splits the same 256 pair tiles over 74 clusters in the same proportion, because both are static: the order is fixed before the first tile starts, whichever direction it runs.

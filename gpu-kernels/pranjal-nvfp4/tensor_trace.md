@@ -243,7 +243,7 @@ static __device__ __forceinline__ void cp_sf_buffer(
 }
 ```
 
-Each `tcgen05.cp.cta_group::2.32x128b.warpx4` takes one 512-byte tile and fills 4 columns of all 128 lanes. The source descriptor has no swizzle, an SBO of 128 and an LBO of 16 (line 290).
+Each `tcgen05.cp.cta_group::2.32x128b.warpx4` takes one 512-byte tile and fills 4 columns of all 128 lanes. The tile itself is only 32 lanes × 16 bytes. `warpx4` writes the same 512 bytes into each of the four groups of 32 lanes. The source descriptor has no swizzle, an SBO of 128 and an LBO of 16 (line 290).
 
 ### From tensor memory to the MMA
 
@@ -266,7 +266,16 @@ const uint32_t w1_id_bits =
 
 ## Main loop III: the multiply
 
-`mma_cell` issues one `tcgen05.mma.cta_group::2.kind::mxf4nvf4.block_scale.scale_vec::4X` with seven operands: the accumulator's tensor memory address, the A and B descriptors, the instruction descriptor, the two scale addresses and whether to add to the accumulator. The accumulator's address is the only one that depends on the tile:
+`mma_cell` issues one `tcgen05.mma.cta_group::2.kind::mxf4nvf4.block_scale.scale_vec::4X` with seven operands: the accumulator's tensor memory address, the A and B descriptors, the instruction descriptor, the two scale addresses and whether to add to the accumulator. What picks each one, and how often it changes:
+
+| Operand | Picked by | Changes |
+|---|---|---|
+| Accumulator | `d_parity`, 0 or 1 | once per tile |
+| A and B descriptors | the slot, and the atom the step starts at | every multiply |
+| Scale addresses | word 0 or word 1 of the fixed 36 columns | every multiply; the data behind them, every two |
+| Add or overwrite | `acc_pred` | overwrite for the tile's first multiply, add for the rest |
+
+The accumulator's address is the only one that depends on the tile:
 
 [`gemm9.cuh`, lines 674–676](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm9.cuh#L674-L676). Comments marked `>>` are added here.
 
