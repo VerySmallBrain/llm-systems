@@ -12,7 +12,7 @@ The names on the left are from [CUDA-GEMM-Optimization](https://github.com/leima
 | `m` | `M` |
 | `n` | `N` |
 | `k` | `K` |
-| `NUM_THREADS` | removed |
+| `NUM_THREADS` | removed in the vectorized loader, kept in the plain loader |
 | `num_thread_block_tiles` | `NK` |
 | `thread_block_tile_idx` | `NK_iter` |
 | `A_thread_block_tile` | `BMBK_shared` |
@@ -32,10 +32,10 @@ The names on the left are from [CUDA-GEMM-Optimization](https://github.com/leima
 | `C_row_vector_vals` | `MN_vec_cache` |
 | `C_thread_results_row_vector_vals` | `TMTN_vec_cache` |
 | `thread_linear_idx` | `cuda_block_linear_thread_idx` |
-| `A_thread_block_tile_row_idx` | removed |
-| `A_thread_block_tile_col_idx` | removed |
-| `B_thread_block_tile_row_idx` | removed |
-| `B_thread_block_tile_col_idx` | removed |
+| `A_thread_block_tile_row_idx`, in the kernel | removed |
+| `A_thread_block_tile_col_idx`, in the kernel | removed |
+| `B_thread_block_tile_row_idx`, in the kernel | removed |
+| `B_thread_block_tile_col_idx`, in the kernel | removed |
 
 | Lei Mao | Notes |
 |---|---|

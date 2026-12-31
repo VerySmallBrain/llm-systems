@@ -120,7 +120,9 @@ __device__ void load_data_to_shared_memory_transposed_vectorized(
 <details class="toggle">
 <summary>Main code: <code>gemm_v05_vectorized</code></summary>
 
-Lei Mao's original: [`05_2d_block_tiling_2d_thread_tiling_matrix_transpose_vectorized_memory_access.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/05_2d_block_tiling_2d_thread_tiling_matrix_transpose_vectorized_memory_access.cu#L9-L207)
+Lei Mao's original: [`05_2d_block_tiling_2d_thread_tiling_matrix_transpose_vectorized_memory_access.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/05_2d_block_tiling_2d_thread_tiling_matrix_transpose_vectorized_memory_access.cu#L9-L208)
+
+This version also loads `TM_reg_cache` from `BKBM_shared` in vectors, as his v06 does. His v05 still loads A one value at a time, and his comment there says that read can't be vectorized.
 
 ```cuda
 // GEMM kernel v05.
@@ -223,8 +225,9 @@ __global__ void gemm_v05_vectorized(
                     beta * reinterpret_cast<T const*>(&MN_vec_cache)[i];
             }
             if (MN_row_idx < M && MN_col_idx < N) {
-                // No masking is needed because each C row is aligned
-                // sufficiently for the vectorized access.
+                // No masking is needed because ldc is padded to a whole
+                // number of vectors: a vector that starts before N ends
+                // inside the row, and the columns past N land in the padding.
                 *reinterpret_cast<int4*>(&C[MN_row_idx * ldc + MN_col_idx]) =
                     MN_vec_cache;
             }
@@ -271,6 +274,16 @@ Lei Mao's loader can write outside its own buffer. When a matrix ends more than 
 For example, with `N = 120` and `BN = 128`, the last vector of B starts at column `124`. That gives `124 + 4 - 120 = 8` invalid elements, but the buffer only holds 4. What is missing is a check that the vector starts inside the matrix: `MK_col_idx < K` for A, and `KN_col_idx < N` for B.
 
 The code on this page still has the bug. It never shows when the matrix sizes are multiples of the block tile.
+
+Found by Claude.
+:::
+
+:::{admonition} Bug
+:class: bug
+
+A small bug: the kernel reads C before it checks the row. `MN_vec_cache` is loaded from C for every row of the block tile, and only the write is inside `if (MN_row_idx < M && MN_col_idx < N)`. When `M` isn't a multiple of `BM`, the threads whose rows are past `M` read past the end of C. With `M = 120` and `BM = 128`, rows `120` to `127` are read.
+
+The results are still right, because the write is checked and the values read are thrown away. The only fault is the out-of-range read. His v06 swaps the two steps, reading C inside the check, which fixes it.
 
 Found by Claude.
 :::
@@ -459,7 +472,7 @@ __device__ void load_data_to_shared_memory(
 <details class="toggle">
 <summary>Main code: <code>gemm_v04</code></summary>
 
-Lei Mao's original: [`04_2d_block_tiling_2d_thread_tiling.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/04_2d_block_tiling_2d_thread_tiling.cu#L9-L178)
+Lei Mao's original: [`04_2d_block_tiling_2d_thread_tiling.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/04_2d_block_tiling_2d_thread_tiling.cu#L9-L179)
 
 ```cuda
 #include <cuda_fp16.h>
@@ -757,7 +770,7 @@ __device__ void load_data_to_shared_memory(
 <details class="toggle">
 <summary>Main code: <code>gemm_v03</code></summary>
 
-Lei Mao's original: [`03_2d_block_tiling_1d_thread_tiling.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/03_2d_block_tiling_1d_thread_tiling.cu#L9-L123)
+Lei Mao's original: [`03_2d_block_tiling_1d_thread_tiling.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/03_2d_block_tiling_1d_thread_tiling.cu#L9-L124)
 
 ```cuda
 #include <cuda_fp16.h>
@@ -1015,7 +1028,7 @@ __device__ void load_data_to_shared_memory(
 <details class="toggle">
 <summary>Main code: <code>gemm_v02</code></summary>
 
-Lei Mao's original: [`02_2d_block_tiling.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/02_2d_block_tiling.cu#L9-L91)
+Lei Mao's original: [`02_2d_block_tiling.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/02_2d_block_tiling.cu#L9-L92)
 
 ```cuda
 template <typename T, size_t BN, size_t BM, size_t BK>
