@@ -2,6 +2,19 @@
 
 Source: Lei Mao, [CUDA Matrix Multiplication Optimization](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/). The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit [`747e49b`](https://github.com/leimao/CUDA-GEMM-Optimization/tree/747e49b418bca18557581969c78333443055fd43), copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
 
+**Sizes used in the examples.** The examples on this page use the tile sizes from each kernel's own launch code. {doc}`Simon Boehm's kernels <../boehm>` go through the same steps, mostly with the same sizes. The differences are in bold.
+
+| Kernel | Lei Mao | Simon Boehm |
+|---|---|---|
+| 2D block tiling | `BM = BN = 32`, `BK = 32`, 1 output per thread, 1,024 threads | the same |
+| 1D thread tiling | `BM = BN = 64`, `BK = 8`, `8 × 1` outputs per thread, 512 threads | the same |
+| 2D thread tiling, and vectorized | `BM = BN = 128`, **`BK = 16`**, `8 × 8` outputs per thread, 256 threads | the same, but **`BK = 8`** |
+| Warp tiling, which is {doc}`the final version <rung-5>` | `BM = BN = 128`, `BK = 16`, warp tile **`64 × 32`**, thread tile **`8 × 8`** in **1 layer**, **256 threads** | the same block tile, warp tile **`64 × 64`**, thread tile **`8 × 4`** in **4 layers**, **128 threads** |
+
+Only the examples on the final version's page use Boehm's sizes. With Lei Mao's there is just one layer, so they couldn't show how the layers are indexed.
+
+`M`, `N` and `K` don't change what a thread loads or computes within its block, unless the block sticks out past the edge of the matrix. They set how many blocks there are (`NB_PER_M * NB_PER_N`) and how many K tiles (`NK`). An example that counts those says which size it uses, for instance `4096`.
+
 ## Implementation with 2D Block Tiling and 2D Thread Tiling and Vectorized Memory Access
 
 <details class="toggle">
@@ -342,7 +355,7 @@ For the A tile, the total number of vectors is `BM * NV_PER_BK` because there ar
 
 Therefore, the number of vector-load rounds per thread is: `(BM * NV_PER_BK + cuda_block_size - 1U) / cuda_block_size`. Likewise, for the B tile, there are `BK` rows and `NV_PER_BN` vector positions per row, giving a total of `BK * NV_PER_BN` vectors. Hence each thread performs: `(BK * NV_PER_BN + cuda_block_size - 1U) / cuda_block_size` load rounds.
 
-The addition of `cuda_block_size - 1U` implements **ceiling division**, ensuring that enough rounds are performed even when the number of vectors is not an exact multiple of the number of threads. The launch code uses `BM = BN = 128` and `BK = 16`, with `4` values in a vector. So the A tile has `BM * NV_PER_BK = 128 * 4 = 512` vectors and the B tile has `BK * NV_PER_BN = 16 * 32 = 512`. Each thread computes `8 × 8` outputs, so the block has `(128 / 8) * (128 / 8) = 256` threads, and each one does two rounds for each tile. Thread `101` loads vectors `101` and `357` of each.
+The addition of `cuda_block_size - 1U` implements **ceiling division**, ensuring that enough rounds are performed even when the number of vectors is not an exact multiple of the number of threads. The launch code uses `BM = BN = 128`, `BK = 16` and `TM = TN = 8`, with `4` values in a vector. So the A tile has `BM * NV_PER_BK = 128 * 4 = 512` vectors and the B tile has `BK * NV_PER_BN = 16 * 32 = 512`. Each thread computes `TM × TN = 8 × 8` outputs, so the block has `(128 / 8) * (128 / 8) = 256` threads, and each one does two rounds for each tile. Thread `101` loads vectors `101` and `357` of each.
 
 ```{image} load-rounds.svg
 :alt: The A tile is 128 rows of 4 vectors and the B tile is 16 rows of 32 vectors. In round 1 the 256 threads load vectors 0 to 255 of each tile, which are the top half. In round 2 they load vectors 256 to 511, the bottom half. Thread 101 loads vectors 101 and 357. Zoomed in, vector 101 of A is columns 4 to 7 of row 25.
