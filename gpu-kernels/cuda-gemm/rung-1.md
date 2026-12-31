@@ -1,6 +1,10 @@
-# 1 Coalesced global memory access
+# Naive Implementation with Coalesced Memory Access
 
-The kernel from Lei Mao's [`01_coalesced_global_memory_access.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/01_coalesced_global_memory_access.cu#L8-L30), unchanged. Article section: [Naive Implementation with Coalesced Memory Access](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/).
+Article: Lei Mao, [CUDA Matrix Multiplication Optimization](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/).
+
+The kernel from Lei Mao's [`01_coalesced_global_memory_access.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/01_coalesced_global_memory_access.cu#L8-L30), unchanged. Article section: [Naive Implementation with Coalesced Memory Access](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/#Naive-Implementation-with-Coalesced-Memory-Access).
+
+The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
 
 ```cuda
 template <typename T>
@@ -28,6 +32,4 @@ __global__ void gemm_v01(size_t m, size_t n, size_t k, T alpha, T const* A,
 }
 ```
 
-To fix the memory coalescing in 0, simply swap which thread index is fastest.
-
-The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
+To fix the memory coalescing in {doc}`0 <rung-0>`, simply swap which thread index is fastest.

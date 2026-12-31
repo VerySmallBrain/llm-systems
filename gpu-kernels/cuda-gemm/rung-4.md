@@ -1,6 +1,10 @@
-# 4 2D block tiling 2D thread tiling
+# Implementation with 2D Block Tiling and 2D Thread Tiling
 
-Lei Mao's [`04_2d_block_tiling_2d_thread_tiling.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/04_2d_block_tiling_2d_thread_tiling.cu#L9-L178), with the names from {doc}`Variable name changes <names>`. It uses the loader from [`cuda_gemm_utils.cuh`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/include/cuda_gemm_utils.cuh#L8-L97). Article section: [Implementation with 2D Block Tiling and 2D Thread Tiling](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/).
+Article: Lei Mao, [CUDA Matrix Multiplication Optimization](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/).
+
+Lei Mao's [`04_2d_block_tiling_2d_thread_tiling.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/04_2d_block_tiling_2d_thread_tiling.cu#L9-L178), with the names from {doc}`Variable name changes <names>`. It uses the loader from [`cuda_gemm_utils.cuh`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/include/cuda_gemm_utils.cuh#L8-L97). Article section: [Implementation with 2D Block Tiling and 2D Thread Tiling](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/#Implementation-with-2D-Block-Tiling-and-2D-Thread-Tiling).
+
+The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
 
 ```cuda
 #include <cuda_fp16.h>
@@ -230,5 +234,3 @@ No. Each output element belongs to exactly one thread. That thread accumulates e
 
 Because every output element is owned exclusively by a single thread. All contributions across every `NK_iter` and `k_i` iteration are accumulated by that thread alone. Since no other thread updates the same output element, the running sum can remain entirely in registers until the final value is written once to global memory.
 :::
-
-The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).

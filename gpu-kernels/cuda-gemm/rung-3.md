@@ -1,6 +1,10 @@
-# 3 2D block tiling 1D thread tiling
+# Implementation with 2D Block Tiling and 1D Thread Tiling
 
-Lei Mao's [`03_2d_block_tiling_1d_thread_tiling.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/03_2d_block_tiling_1d_thread_tiling.cu#L9-L123), rewritten in the notes with shorter names. It uses the loader from [`cuda_gemm_utils.cuh`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/include/cuda_gemm_utils.cuh#L8-L97). Article section: [Implementation with 2D Block Tiling and 1D Thread Tiling](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/).
+Article: Lei Mao, [CUDA Matrix Multiplication Optimization](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/).
+
+Lei Mao's [`03_2d_block_tiling_1d_thread_tiling.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/03_2d_block_tiling_1d_thread_tiling.cu#L9-L123), rewritten in the notes with shorter names. It uses the loader from [`cuda_gemm_utils.cuh`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/include/cuda_gemm_utils.cuh#L8-L97). Article section: [Implementation with 2D Block Tiling and 1D Thread Tiling](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/#Implementation-with-2D-Block-Tiling-and-1D-Thread-Tiling).
+
+The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
 
 ```cuda
 #include <cuda_fp16.h>
@@ -167,5 +171,3 @@ The only difference introduced by **1D register tiling** is that each thread own
 
 The mathematical algorithm is unchanged—the register tiling only changes **how the work is assigned to threads and how the row indices are generated**, not the dot-product computation itself.
 :::
-
-The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).

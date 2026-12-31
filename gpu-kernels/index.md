@@ -92,13 +92,13 @@ Course plan <self>
 :caption: Lei Mao: CUDA GEMM Optimization
 
 Variable name changes <cuda-gemm/names>
-0 Non-coalesced global memory access <cuda-gemm/rung-0>
-1 Coalesced global memory access <cuda-gemm/rung-1>
-2 2D block tiling <cuda-gemm/rung-2>
-3 2D block tiling 1D thread tiling <cuda-gemm/rung-3>
-4 2D block tiling 2D thread tiling <cuda-gemm/rung-4>
+Naive Implementation with Non-Coalesced Memory Access <cuda-gemm/rung-0>
+Naive Implementation with Coalesced Memory Access <cuda-gemm/rung-1>
+Implementation with 2D Block Tiling <cuda-gemm/rung-2>
+Implementation with 2D Block Tiling and 1D Thread Tiling <cuda-gemm/rung-3>
+Implementation with 2D Block Tiling and 2D Thread Tiling <cuda-gemm/rung-4>
 4* 2D block tiling 2D thread tiling vectorised <cuda-gemm/rung-4-vectorised>
-4** 2D block tiling 2D thread tiling vectorised and transposed <cuda-gemm/rung-4-transposed>
+Implementation with 2D Block Tiling and 2D Thread Tiling and Vectorized Memory Access <cuda-gemm/rung-4-transposed>
 Implementation with 2D Block Tiling and 2D Warp Tiling and 2D Thread Tiling and Vectorized Memory Access <cuda-gemm/rung-5>
 ```
 ```{toctree}

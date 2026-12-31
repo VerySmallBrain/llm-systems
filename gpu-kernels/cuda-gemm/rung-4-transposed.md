@@ -1,6 +1,10 @@
-# 4\*\* 2D block tiling 2D thread tiling vectorised and transposed
+# Implementation with 2D Block Tiling and 2D Thread Tiling and Vectorized Memory Access
 
-Lei Mao's [`05_2d_block_tiling_2d_thread_tiling_matrix_transpose_vectorized_memory_access.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/05_2d_block_tiling_2d_thread_tiling_matrix_transpose_vectorized_memory_access.cu#L9-L207) and its loader, `load_data_from_global_memory_to_shared_memory_transposed_vectorized` in [`cuda_gemm_utils.cuh`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/include/cuda_gemm_utils.cuh#L338-L484), with the names from {doc}`Variable name changes <names>`. Two changes from Lei Mao's code: the loader takes the block size from `blockDim` at run time in place of the `NUM_THREADS` template argument, and the kernel also reads A from shared memory in vectors. Article section: [Implementation with 2D Block Tiling and 2D Thread Tiling and Vectorized Memory Access](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/).
+Article: Lei Mao, [CUDA Matrix Multiplication Optimization](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/).
+
+Lei Mao's [`05_2d_block_tiling_2d_thread_tiling_matrix_transpose_vectorized_memory_access.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/05_2d_block_tiling_2d_thread_tiling_matrix_transpose_vectorized_memory_access.cu#L9-L207) and its loader, `load_data_from_global_memory_to_shared_memory_transposed_vectorized` in [`cuda_gemm_utils.cuh`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/include/cuda_gemm_utils.cuh#L338-L484), with the names from {doc}`Variable name changes <names>`. Two changes from Lei Mao's code: the loader takes the block size from `blockDim` at run time in place of the `NUM_THREADS` template argument, and the kernel also reads A from shared memory in vectors. Article section: [Implementation with 2D Block Tiling and 2D Thread Tiling and Vectorized Memory Access](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/#Implementation-with-2D-Block-Tiling-and-2D-Thread-Tiling-and-Vectorized-Memory-Access).
+
+The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
 
 ## 1 of 2 Load helper function
 
@@ -467,5 +471,3 @@ For each `BK_iter`, the thread loads: `BKBM_shared[BK_iter][cuda_block_row_idx +
 
 Using `NV_PER_BK` would incorrectly assume that each thread loads the entire `BK` row of the transposed shared-memory tile, whereas that row is cooperatively partitioned across all threads in the block. Each thread is responsible only for its own `TM`-element slice.
 :::
-
-The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).

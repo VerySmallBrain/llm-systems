@@ -1,6 +1,10 @@
-# 0 Non-coalesced global memory access
+# Naive Implementation with Non-Coalesced Memory Access
 
-Lei Mao's [`00_non_coalesced_global_memory_access.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/00_non_coalesced_global_memory_access.cu), with comments from the notes. Article section: [Naive Implementation with Non-Coalesced Memory Access](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/).
+Article: Lei Mao, [CUDA Matrix Multiplication Optimization](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/).
+
+Lei Mao's [`00_non_coalesced_global_memory_access.cu`](https://github.com/leimao/CUDA-GEMM-Optimization/blob/747e49b418bca18557581969c78333443055fd43/src/00_non_coalesced_global_memory_access.cu), with comments from the notes. Article section: [Naive Implementation with Non-Coalesced Memory Access](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/#Naive-Implementation-with-Non-Coalesced-Memory-Access).
+
+The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
 
 ```cuda
 #include <cuda_fp16.h>
@@ -75,5 +79,3 @@ template void launch_gemm_kernel_v00<__half>(size_t m, size_t n, size_t k,
 “The major problem with this implementation is that `threadIdx.x`, the fastest-changing thread index within a warp, is mapped to the matrix row rather than the column. Consequently, threads in the same warp access different rows of `A` and `C` while keeping the column fixed. Since the matrices use row-major storage, these addresses are separated by the leading dimension and are therefore non-consecutive and poorly coalesced. By contrast, every thread in the warp reads the same element of `B` during each iteration, producing a broadcast access that is not negatively affected by this mapping.” (ChatGPT)
 
 Accesses to A are not memory coalesced, nor after accesses to C. This is because thread.x is the fastest changing dimension, and this indexes rows. So threads in a warp access elements in the same column of memory, as opposed to row, hence the accesses aren’t contiguous. The accesses to B are constantly requesting the same memory address per column of output.
-
-The code on this page is from [CUDA-GEMM-Optimization](https://github.com/leimao/CUDA-GEMM-Optimization) at commit `747e49b`, copyright (c) 2023 Lei Mao, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-leimao).
