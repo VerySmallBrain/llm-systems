@@ -1176,21 +1176,11 @@ Once all threads have finished loading and synchronize using `__syncthreads()`, 
 :::{admonition} My question
 :class: my-q plain
 
-**Assuming the CUDA thread block dimensions equal the output tile dimensions (i.e. `blockDim.x = B_X` and `blockDim.y = B_Y`), how does the K-tile size determine the number of cooperative loads each thread performs?**
-
-In this kernel, each thread computes one output element, so the number of threads in a block is $B_Y B_X$.
-
-The A tile has dimensions $B_YB_K$, sharing its row dimension with the thread block, while the B tile has dimensions $B_KB_X$, sharing its column dimension with the thread block. Assuming the A and B tile sizes are exact multiples of `NUM_THREADS`, the cooperative loads performed by each thread are $\frac{B_YB_K}{B_YB_X}=\frac{B_K}{B_X}$ for $A$ and $\frac{B_KB_X}{B_YB_X}=\frac{B_K}{B_Y}$ for $B$.
-
-Therefore, **the number of cooperative loads each thread performs increases linearly with the K-tile size**. For the A tile, the loads per thread are inversely proportional to the output tile width $B_X$; for the B tile, they are inversely proportional to the output tile height $B_Y$. This relationship directly explains how increasing $B_K$ redistributes the loading work among the threads while leaving the number of output threads unchanged.
-:::
-
-:::{admonition} My question
-:class: my-q plain
-
 **When the number of elements in an A tile exceeds the number of threads in a CUDA block, how are the additional loads distributed among the threads? Does the loader assign the "right-hand extension" of the tile to specific threads?**
 
 No. The loader does **not** assign loads based on the geometric layout of the tile. Instead, it first **flattens the A tile into a row-major 1D sequence** and partitions that sequence into consecutive chunks of `NUM_THREADS` elements. During loading round `load_idx`, thread `t` is assigned the flattened tile element `linear_tile_idx=t+load_idx*NUM_THREADS` which is then converted back into a `(row, column)` coordinate within the A tile. Consequently, if the tile contains an exact multiple of `NUM_THREADS` elements, every thread performs the same number of loads. If the final chunk is incomplete (in the general case with boundary checks), only the first `remaining_elements` threads perform an additional valid load, while the remaining threads are inactive during that loading round. Thus, extra loads are assigned according to **row-major linear order**, not according to the visual right-hand extension of the tile.
+
+**The number of cooperative loads each thread performs increases linearly with the K-tile size.** If the tile had fewer values than the block has threads, the spare threads would get a row past the end of the tile. The check that would make them skip the store is commented out, because it slows the kernel down. The `static_assert` replaces it by refusing to compile those sizes.
 :::
 
 :::{admonition} My question
