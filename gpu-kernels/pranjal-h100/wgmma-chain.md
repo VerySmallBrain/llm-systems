@@ -123,6 +123,18 @@ His block tile is `BM × BN = 128 × 256` with `BK = 64`. That is page 1's diagr
 :alt: The index chain for a 128 by 256 block tile with BK = 64, in 6 steps. On the left, CUDA C++ follows thread 229 through the block tile, the K tile it helps to load, its warp, layer, register tile and row. On the right, TMA loads the whole K tile, and 2 warpgroups issue 4 wgmma each, one for every 16 values of K.
 :target: ../../_images/tma-chain.svg
 ```
+
+**How many threads load the K tile in CUDA C++?**
+
+Start from page 1, where one warpgroup of 128 threads covers a 64 × 256 block tile. Here M has doubled, so there are 2 warpgroups, which is 8 warps, or 256 threads. `BK` has gone up 4 times, but that adds more passes, not more threads.
+
+You can also get there from the sizes. The block tile has $128 \times 256 = 2^{15}$ outputs. The register tile is $8 \times 4 = 2^5$, but each thread holds 4 layers of it, so that's $2^7$ outputs per thread. $2^{15} / 2^7 = 2^8 = 256$ threads.
+
+**What does each thread load?**
+
+The A tile has $128 \times 64 = 8192$ values. Shared between 256 threads, that's 32 values each, or 8 vectors of 4. In each round, every thread loads one vector, so a thread's next vector is 256 vectors further on. That's 1024 values, or 16 rows down the A tile.
+
+The B tile is twice as big, so each thread loads 16 vectors.
 :::
 
 This time the loading is replaced too. In both blocks below, blue is the loading and pink is the multiplying.
