@@ -1,6 +1,6 @@
 # From CUDA C++ to `wgmma`
 
-:::{page} How do you go from CUDA C++ to `wgmma`?
+:::{page} One warpgroup: from CUDA C++ to `wgmma`
 :number: 1
 
 ```{image} wgmma-chain.svg
