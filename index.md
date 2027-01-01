@@ -1,5 +1,7 @@
 # LLM Systems
 
+A chess grandmaster knows around ten thousand games by heart, each one playable forwards and backwards. Not the rules of how a bishop moves, but whole games. This site is my attempt to build that library for AI. Each game is one complete idea: the mathematics of RoPE is a game, and RoPE in code is another. Each one becomes a document of its own, with the questions it answers attached, so the whole collection can be searched like a player recalls a position. The field is young, and most of its games are still locked inside companies. Open source is the part anyone can study, and this is my annotated collection of it.
+
 Working notes on how language models are trained, served and run on GPUs, organised as separate courses. Each chapter starts from a question, derives the maths, then shows the code with the tensor shapes written out.
 
 ## Courses
