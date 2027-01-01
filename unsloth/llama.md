@@ -8,49 +8,9 @@
 - Each layer's forward pass runs a second time during the backward pass, so its intermediate results needn't be kept.
 :::
 
-Source files: [models/llama.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/llama.py), [models/_utils.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/_utils.py) and [models/loader.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/loader.py). At 897 lines, `llama.py` is too long to print in full, so this chapter shows its functions one at a time, in the order they run.
+Source file: [models/llama.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/llama.py). At 897 lines, `llama.py` is too long to print in full here, so this chapter shows its functions one at a time, in the order they run. The whole file is on {ref}`the source page <unsloth-models-llama-py>`.
 
-## The running example
-
-Every chapter in this course follows one training example, P. It has five token IDs, $T_0$ to $T_4$. The first two are the prompt and the last three are the answer the model should learn to give.
-
-The model is Llama-2-7B, the default in this file, with its weights stored in 4 bits.
-
-| Parameter | Symbol | Value |
-| --- | --- | --- |
-| Hidden dimension | $H$ | $4096$ |
-| MLP intermediate dimension | $I$ | $11008$ |
-| Query heads, and key and value heads | $h_q$, $h_{kv}$ | $32$ each |
-| Head dimension | $d$ | $128$ |
-| Decoder layers | $L$ | $32$ |
-| Vocabulary dimension | $V$ | $32000$ |
-| LoRA rank | $r$ | $16$ |
-| LoRA scale, `lora_alpha / r` | $s$ | $1$ |
-| Rows in P's batch | $N$ | $5$ |
-
-**Which way round are the weights?** The nano-vLLM chapters write a weight output by input, as PyTorch stores it. Unsloth's comments write it input by output, so that a layer reads $XW$. This course follows Unsloth. The gate weight $G$ has shape $(4096,11008)$ in the equations, and `gate_proj.weight` stores its transpose.
-
-A training script looks like this. The trainer comes from Hugging Face and knows nothing about Unsloth.
-
-```python
-# Training script
-model, tokenizer = FastLanguageModel.from_pretrained(
-    model_name = "unsloth/llama-2-7b-bnb-4bit",
-    max_seq_length = 2048,
-    load_in_4bit = True,
-)
-model = FastLanguageModel.get_peft_model(model, r = 16, lora_alpha = 16)
-trainer = SFTTrainer(model = model, ...)
-trainer.train()
-```
-
-The first two calls run once. The third calls the model's forward pass on every step.
-
-| Call | What it leaves behind |
-| --- | --- |
-| `from_pretrained()` | A model with 4-bit weights and new `forward` methods |
-| `get_peft_model()` | Frozen weights, trainable adapters, and LoRA functions on every layer |
-| `trainer.train()` | On each step, a loss and then its gradients |
+This chapter continues from {doc}`loader.py <loader>`, which introduces the running example, P, and hands the training script's first call to `FastLlamaModel.from_pretrained()`.
 
 ## Replace the forward pass
 
@@ -59,43 +19,6 @@ The first two calls run once. The third calls the model's forward pass on every 
 
 The model comes from Transformers, the adapters from PEFT and the training loop from a trainer. Given that Unsloth edits none of them, how does it change what all three compute?
 :::
-
-### Choose the model class
-
-`FastLanguageModel.from_pretrained()` reads the checkpoint's configuration before it loads any weights.
-
-```python
-# loader.py — FastLanguageModel.from_pretrained()
-# model_name = "unsloth/llama-2-7b-bnb-4bit"
-# Transformers before 4.37 can't read
-# 4-bit checkpoints.
-# If so, load the 16-bit one and round
-# it on arrival.
-if not SUPPORTS_FOURBIT and model_name in FOURBIT_MAPPER:
-    model_name = FOURBIT_MAPPER[model_name]
-    # ... a warning
-
-model_config = AutoConfig.from_pretrained(model_name)
-# "llama"
-model_type = model_config.model_type
-
-# dispatch_model holds a class, not an instance.
-if   model_type == "llama":   dispatch_model = FastLlamaModel
-elif model_type == "mistral": dispatch_model = FastMistralModel
-else:
-    # Qwen3 would stop here.
-    raise NotImplementedError(
-    # ...
-
-# FastLlamaModel.from_pretrained(),
-# the same arguments.
-return dispatch_model.from_pretrained(
-    model_name = model_name,
-    max_seq_length = max_seq_length,
-    # ...
-```
-
-`FastMistralModel` inherits from `FastLlamaModel`. It replaces the attention and causal-LM functions to add Mistral's sliding window, and reuses the rest.
 
 ### Replace methods on the classes
 
@@ -201,7 +124,7 @@ def original_apply_qkv(self, X):
 
 They exist so that `get_peft_model()` can later exchange them for the LoRA versions, one layer at a time.
 
-`patch_tokenizer()` gives the tokenizer a padding token if it has none, using the unknown token when there is one. `check_tokenizer()` looks up every special token and raises an error if its ID lies beyond the end of the embedding table. Without that check, such a token would read memory that doesn't belong to the table.
+`patch_tokenizer()` and `check_tokenizer()` come from {doc}`_utils.py <_utils>`, which explains both.
 
 ### Correct the format of the expanded weights
 
@@ -284,28 +207,23 @@ model = _get_peft_model(model, lora_config)
 
 **Why must dropout be zero?** {doc}`fast_lora.py <fast_lora>` writes the gradient out by hand, and its equations have no term for randomly removed features.
 
+**What does `get_peft_model()` check before that?** Its first line is an assertion on an argument whose comment says it is no longer used.
+
 ```python
-# _utils.py — prepare_model_for_kbit_training()
-# Every parameter,
-# including the norms and the LM head.
-for param in model.parameters():
-    param.requires_grad_(False)
-
-if use_gradient_checkpointing:
-    model.gradient_checkpointing_enable()
-
-# If use_reentrant = True which is the Pytorch default, we just make the input requires_grad.
-if use_reentrant:
-    if hasattr(model, "enable_input_require_grads"):
-        # Explained under "Make sure
-        # the gradient has a path".
-        model.enable_input_require_grads()
+# llama.py — FastLlamaModel.get_peft_model()
+def get_peft_model(
+    model,
     # ...
-
-return model
+    max_seq_length = 2048, # not used anymore
+    **kwargs,
+):
+    # 2048 <= 2048 for P's script.
+    assert(max_seq_length <= model.max_seq_length)
 ```
 
-PEFT has a function with the same name. Its version also converts every remaining 16-bit parameter, such as the norms and the LM head, to 32 bits. Unsloth's version leaves them in 16 bits. This looks like the first step in Unsloth's benchmark, "reduce data upcasting". It cut the training time by 21.7%, the largest saving of any step.
+The value is compared and then never read again. P's script loads with `max_seq_length = 2048`, so the default passes. A script that loads with a shorter limit, say 1024, and then calls `get_peft_model(model, r = 16, lora_alpha = 16)` as P's script does, stops with an `AssertionError` that has no message. The small model used to check this course was loaded with a limit of 32, and the call failed in exactly this way until `max_seq_length = 32` was passed to it as well.
+
+`prepare_model_for_kbit_training()` freezes every parameter, switches on checkpointing by default, and makes the output of the embeddings require a gradient. {doc}`_utils.py <_utils>` shows it, and how it differs from PEFT's function of the same name.
 
 PEFT then replaces each of the seven projections in every layer with a LoRA layer. The original becomes `base_layer`, beside two new trainable weights.
 
@@ -562,7 +480,7 @@ attn_weights = None
 return attn_output, attn_weights, past_key_value
 ```
 
-**Which attention library runs?** `HAS_FLASH_ATTENTION` is set once, when Unsloth is imported. It is true if the GPU is recent enough and the `flash_attn` package is installed. Otherwise xFormers runs. The third branch can never run, because `HAS_FLASH_ATTENTION` is either true or false and the first two branches cover both.
+**Which attention library runs?** `HAS_FLASH_ATTENTION` is set once, when Unsloth is imported, in {doc}`_utils.py <_utils>`. It is true if the GPU is recent enough and the `flash_attn` package is installed. Otherwise xFormers runs. The third branch can never run, because `HAS_FLASH_ATTENTION` is either true or false and the first two branches cover both.
 
 **What if there are fewer key and value heads than query heads?** Llama-2-7B has 32 of each. Mistral 7B has 32 query heads and eight key and value heads, so four query heads share each pair, as in {doc}`qwen3.py <../nano-vllm/qwen3>`. FlashAttention handles this itself. xFormers can only do it in the forward direction. During training, Unsloth therefore repeats each key and value head four times before calling it.
 
@@ -692,7 +610,7 @@ The price is time. Every layer's forward pass runs twice, once for the loss and 
 
 ### Make sure the gradient has a path
 
-**The embeddings are frozen. Why does Unsloth make their output require a gradient?** `prepare_model_for_kbit_training()` called `model.enable_input_require_grads()`. It registers a hook that sets `requires_grad` on the output of the embedding layer, although no gradient is ever needed there.
+**The embeddings are frozen. Why does Unsloth make their output require a gradient?** `prepare_model_for_kbit_training()`, in {doc}`_utils.py <_utils>`, called `model.enable_input_require_grads()`. It registers a hook that sets `requires_grad` on the output of the embedding layer, although no gradient is ever needed there.
 
 The reason lies in `checkpoint()`. With `use_reentrant=True`, it looks only at its inputs to decide whether the layer's output needs a gradient, and it can't see the adapters inside the layer. With a frozen embedding, the first layer's input wouldn't require one. Its output wouldn't either, and the adapters in that layer would never be trained.
 
@@ -779,4 +697,4 @@ if use_cache and past_key_value is not None and q_len == 1:
 
 The inference function doesn't receive `Q`, `K` and `V`. It receives `hidden_states` and projects them again. The output is correct, and the first projection is wasted. Moving the test above the projection would avoid it. That is a suggestion and not part of Unsloth.
 
-With the model in place, {doc}`utils.py <utils>` explains what happens each time one of its 4-bit weights is used.
+With the model in place, {doc}`_utils.py <_utils>` shows the helpers this file imports, and {doc}`utils.py <utils>` explains what happens each time one of its 4-bit weights is used.

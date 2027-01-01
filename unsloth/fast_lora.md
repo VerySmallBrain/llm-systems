@@ -10,7 +10,7 @@
 
 Source file: [kernels/fast_lora.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/kernels/fast_lora.py).
 
-The chapter follows the first decoder layer as it processes P, the five-token example from {doc}`llama.py <llama>`. The layer's MLP comes first, because it contains every step. Attention then repeats those steps with a different number of projections.
+The chapter follows the first decoder layer as it processes P, the five-token example from {doc}`loader.py <loader>`. The layer's MLP comes first, because it contains every step. Attention then repeats those steps with a different number of projections.
 
 ## Model parameters and notation
 
@@ -127,6 +127,40 @@ $$
 $$
 
 The weight $W$ itself is frozen and needs no gradient. The adapters $A$ and $B$ do, and they are part of $\widehat W=W+s\,AB$. Treat $AB$ as another matrix product and apply the same two rules to it, with $d\widehat W$ as the gradient of its output.
+
+Element by element, in the form of the {doc}`FlashAttention notes <papers>`. Let $q\in\{0,\ldots,15\}$ denote the rank index. One entry of the effective weight is
+
+$$
+\widehat W_{kj}=W_{kj}+s\sum_{q=0}^{15}A_{kq}B_{qj}.
+$$
+
+Fix one entry $A_{kq}$ and ask which entries of $\widehat W$ it reaches. Row $k$ only, but every column $j$ of that row. So the chain rule sums over $j$.
+
+$$
+\frac{\partial C}{\partial A_{kq}}
+=\sum_j\frac{\partial C}{\partial\widehat W_{kj}}\frac{\partial\widehat W_{kj}}{\partial A_{kq}}
+=s\sum_j(d\widehat W)_{kj}B_{qj}
+=s\sum_j(d\widehat W)_{kj}(B^\top)_{jq}
+=s\,(d\widehat W\,B^\top)_{kq}
+$$
+
+Fix one entry $B_{qj}$ instead. It reaches column $j$ only, in every row $k$, so the sum runs over $k$.
+
+$$
+\frac{\partial C}{\partial B_{qj}}
+=\sum_k\frac{\partial C}{\partial\widehat W_{kj}}\frac{\partial\widehat W_{kj}}{\partial B_{qj}}
+=s\sum_k(d\widehat W)_{kj}A_{kq}
+=s\sum_k(A^\top)_{qk}(d\widehat W)_{kj}
+=s\,(A^\top d\widehat W)_{qj}
+$$
+
+From the element-wise equalities,
+
+$$
+\boxed{dA=s\,d\widehat W\,B^\top}\qquad\boxed{dB=s\,A^\top d\widehat W}
+$$
+
+Substituting $d\widehat W=h^\top dY$ from above gives the two products below. The order in which they are evaluated is the subject of Section 1.2 again: $dY\,B^\top$ first, so that the large $h^\top dY$ is never formed.
 
 $$
 \begin{aligned}
@@ -1197,3 +1231,15 @@ This is Section 2.1 with nothing around it, which makes it the shortest place to
 **Why does this version allocate new memory for $dX$?** The source gives no reason. Its comments say that these tensors may not be contiguous, and in that case `reshape()` returns a copy, so writing over `X` would no longer reuse the original memory.
 
 `LoRA_W` returns $dX$ to attention. The attention library produces $dQ$, $dK$ and $dV$ from it, {doc}`rope_embedding.py <rope_embedding>` rotates the first two back, and `LoRA_QKV` receives all three. {doc}`The trace <trace_training_step>` follows that route with its values.
+
+#### Check by running
+
+`LoRA_MLP` at commit `808211931` ran unchanged on a CPU, with Triton's interpreter for the SwiGLU kernels, against the same MLP written as plain PyTorch operations and differentiated by autograd. Every adapter matrix was random, so that none of the six adapter gradients was zero by construction.
+
+| Tokens | $H$ | $I$ | Rank | $s$ | Largest gradient difference, relative to the largest gradient |
+| --- | --- | --- | --- | --- | --- |
+| 5 | 4096 | 11008 | 16 | 1 | $5.3\times10^{-7}$ |
+| 1 | 8 | 12 | 1 | 2 | $2.8\times10^{-7}$ |
+| 3 | 64 | 172 | 16 | 0.5 | $3.8\times10^{-7}$ |
+
+The comparison covers $dX$ and all six adapter gradients, in 32 bits. The frozen weights were ordinary tensors, because bitsandbytes needs an NVIDIA GPU, so `fast_dequantize()` returned them unchanged. `LoRA_QKV` and `LoRA_W` were checked inside a whole training step, described in {doc}`the attention chapter <attention>`, where all 28 adapter gradients of a two-layer model matched Hugging Face and PEFT to within $6\times10^{-8}$.

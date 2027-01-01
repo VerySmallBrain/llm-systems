@@ -2,12 +2,44 @@
 
 How a small library fine-tunes a language model quickly on one GPU, file by file. The examples train Llama-2-7B in 4 bits, with LoRA adapters of rank 16.
 
-| Part | Question it answers |
-|---|---|
-| {doc}`Model <llama>` | How does Unsloth replace the forward pass without changing the training loop, and how does it use weights stored in 4 bits? |
-| {doc}`LoRA <fast_lora>` | How are the gradients of the adapters worked out by hand, and what does that save? |
-| {doc}`Kernels <rms_layernorm>` | How are the normalisation, the rotation and the loss run forwards and backwards on the GPU? |
-| {doc}`Trace <trace_training_step>` | What happens to one example in every function of a training step? |
+| Part | Chapters | Question it answers |
+|---|---|---|
+| {doc}`Loading the model <loader>` | `loader.py`, `llama.py`, `_utils.py` | How does Unsloth replace the forward pass without changing the training loop, and what has to be frozen and checked first? |
+| {doc}`One decoder layer <rms_layernorm>` | `rms_layernorm.py`, `utils.py`, `fast_lora.py`, `rope_embedding.py`, attention, `swiglu.py` | What happens to a token inside one layer, forwards and backwards, in the order the layer runs it? |
+| {doc}`The loss <cross_entropy_loss>` | `cross_entropy_loss.py` | How do the logits become a loss and their own gradient? |
+| {doc}`Trace <trace_training_step>` | All of the above | What happens to one example in every function of a training step? |
+
+{doc}`The FlashAttention notes <papers>` derive attention's backward pass element by element, and the derivations in every chapter follow their form. {doc}`The complete source <source>` prints every file of the version explained here.
+
+## The thread through the files
+
+The chapters follow the path that one training step takes through the code, not the order of the files. That path was recorded by running one step of Unsloth's unmodified code at this commit on a small Llama model, and writing down every Unsloth function as it was first entered.
+
+| Stage | Function, in the order it first runs | File and lines | Chapter |
+| --- | --- | --- | --- |
+| Load | `FastLanguageModel.from_pretrained()` | `models/loader.py`, 38 to 79 | {doc}`loader.py <loader>` |
+| | `FastLlamaModel.from_pretrained()`, then `pre_patch()` | `models/llama.py`, 625 to 718 and 612 to 620 | {doc}`llama.py <llama>` |
+| | `patch_tokenizer()` | `models/_utils.py`, 97 to 114 | {doc}`_utils.py <_utils>` |
+| | `FastLlamaModel.post_patch()` | `models/llama.py`, 723 to 762 | {doc}`llama.py <llama>` |
+| | `check_tokenizer()` | `models/_utils.py`, 118 to 137 | {doc}`_utils.py <_utils>` |
+| Adapters | `FastLlamaModel.get_peft_model()` | `models/llama.py`, 767 to 895 | {doc}`llama.py <llama>` |
+| | `prepare_model_for_kbit_training()` | `models/_utils.py`, 57 to 93 | {doc}`_utils.py <_utils>` |
+| Forward | `PeftModelForCausalLM_fast_forward()`, `LlamaForCausalLM_fast_forward()`, `LlamaModel_fast_forward()`, `LlamaDecoderLayer_fast_forward()` | `models/llama.py`, 582, 511, 337 and 276 | {doc}`llama.py <llama>` |
+| | `fast_rms_layernorm()` and its kernel | `kernels/rms_layernorm.py` | {doc}`rms_layernorm.py <rms_layernorm>` |
+| | `LlamaAttention_fast_forward()` | `models/llama.py`, 162 to 271 | {doc}`llama.py <llama>`, {doc}`attention <attention>` |
+| | `apply_lora_qkv()`, `get_lora_parameters()`, `LoRA_QKV.forward()`, `matmul_lora()` | `kernels/fast_lora.py` | {doc}`fast_lora.py <fast_lora>` |
+| | `QUANT_STATE()`, `fast_dequantize()` | `kernels/utils.py` | {doc}`utils.py <utils>` |
+| | `fast_rope_embedding()` and its kernel | `kernels/rope_embedding.py` | {doc}`rope_embedding.py <rope_embedding>` |
+| | xFormers' `memory_efficient_attention()`, or `flash_attn_func()` | outside Unsloth | {doc}`attention <attention>` |
+| | `apply_lora_o()`, `LoRA_W.forward()` | `kernels/fast_lora.py` | {doc}`fast_lora.py <fast_lora>` |
+| | `apply_lora_mlp()`, `LoRA_MLP.forward()`, `swiglu_fg_kernel()` | `kernels/fast_lora.py`, `kernels/swiglu.py` | {doc}`fast_lora.py <fast_lora>`, {doc}`swiglu.py <swiglu>` |
+| | `fast_cross_entropy_loss()` and its kernel | `kernels/cross_entropy_loss.py` | {doc}`cross_entropy_loss.py <cross_entropy_loss>` |
+| Backward | `Fast_CrossEntropyLoss.backward()`, the final norm's backward, then each layer run again and differentiated | all of the above, in reverse | {doc}`Trace <trace_training_step>` |
+| Update | `optimizer.step()` | outside Unsloth | {doc}`Trace <trace_training_step>` |
+
+The recorded counts for a model with 2 layers show the shape of the step. The norm ran 5 times in the forward pass, twice per layer and once at the end, and 4 more times in the backward pass, when each layer was run again from its stored input. Attention ran 4 times: twice in the forward pass, and twice more when the backward pass ran each layer again. The optimiser's step entered no Unsloth function at all.
+
+**Why not one chapter per file, in the order of the file table?** Three files are used at several points of the step, and following the step keeps each chapter next to the one that feeds it. The norm comes first because it is the first thing a layer does. `utils.py` comes before `fast_lora.py` because the first projection expands a 4-bit weight before it multiplies anything. Attention gets a chapter of its own although Unsloth doesn't implement it, because it is the one step of the layer that Unsloth hands to a library.
 
 ## The version explained here
 
@@ -29,7 +61,7 @@ git checkout 808211931
 | 5 Jan 2024 | 2,773 | 350 | Derivations removed |
 | 19 Jan 2024 | 4,031 | 456 | A much larger release |
 
-Use this version for reading and the current one for training. This one supports Llama and Mistral models only. Two files have no chapter. `models/mistral.py` repeats `llama.py` with a sliding window added, and `models/dpo.py` only changes how a notebook shows progress.
+Use this version for reading and the current one for training. This one supports Llama and Mistral models only. Six files have no chapter. `pyproject.toml` lists the dependencies, `unsloth/__init__.py` picks GPU 0 and checks PyTorch, bitsandbytes and Triton, and the other two `__init__.py` files only export names. `models/mistral.py` repeats `llama.py` with a sliding window added, and `models/dpo.py` only changes how a notebook shows progress. {doc}`The attention chapter <attention>` uses `pyproject.toml` to find out which attention library is installed.
 
 ## How the chapters were checked
 
@@ -40,6 +72,16 @@ Unsloth needs an NVIDIA GPU. For these chapters its unmodified code was run on a
 - **The attention library** was replaced by PyTorch's own attention.
 
 On a small Llama model with random weights, the loss matched Hugging Face and PEFT, and all 28 adapter gradients agreed to within $10^{-7}$. The shapes, memory addresses and saved tensors in the chapters come from one Llama layer at full size. Speeds weren't measured. The ones quoted are Unsloth's own.
+
+**The revision of 1 January 2027** repeated those checks from the start, with the code at this commit run again rather than taken from the earlier runs.
+
+- **Quoted code:** every line inside a code block that names a file was looked up in that file at this commit. None was missing.
+- **A whole step:** Unsloth's unmodified code ran one training step on a Llama model with 2 layers, a hidden size of 64 and 4 heads, with the adapters' second matrices set to random values so that no gradient was zero by construction. The loss matched Hugging Face and PEFT exactly, and the largest difference in the 28 adapter gradients was $6\times10^{-8}$. With 2 key and value heads instead of 4, it was $4.5\times10^{-8}$.
+- **The check can fail:** with one sign reversed in the norm's backward kernel, the largest difference rose to 0.064.
+- **Each kernel:** the norm, the rotation, SwiGLU, the loss and `LoRA_MLP` were run on their own against PyTorch, at P's shapes and at edge shapes such as one token or a row that isn't a power of two. Each chapter ends with the results.
+- **The FlashAttention algorithm:** its tiled forward pass and recomputing backward pass were written out and compared with autograd at uneven block sizes. The libraries themselves need an NVIDIA GPU and weren't run.
+
+These runs corrected a memory figure in the norm chapter and the overflow threshold of `float16`. They also found behaviour of the code that no chapter described: `check_tokenizer()` skips special tokens stored as a list, `patch_tokenizer()` has a fallback that can't run and gives the model a different padding ID from the tokenizer, `get_peft_model()` asserts on an argument marked as unused, `loader.py` reads the configuration without the access token, the loss is NaN when every label is ignored, and only some install options bring FlashAttention.
 
 ## Where it fits
 
@@ -52,6 +94,16 @@ On a small Llama model with random weights, the loss matched Hugging Face and PE
 | How a compiler writes them | {doc}`Compilers for GPU kernels <../gpu-compilers/index>` |
 
 A model trained with LoRA has to be merged before nano-vLLM can serve it, because {doc}`loader.py <../nano-vllm/loader>` loads only complete weights. In the notation of these chapters, $W_{\text{new}}=W+s\,AB$.
+
+**Is Unsloth an add-on to nano-vLLM?** In what each one does, yes. Unsloth trains and nano-vLLM serves, they share no code, and the hand-over between them is a file of merged weights. Three things in the code at these two commits qualify that.
+
+| Question | What the code says |
+| --- | --- |
+| Is there a model both can run? | No. nano-vLLM at `bb823b3` builds `Qwen3ForCausalLM` for every checkpoint, in `model_runner.py` line 31. Unsloth at `808211931` accepts only Llama and Mistral, and `loader.py` raises `NotImplementedError` for anything else. |
+| Does Unsloth write the merged weights? | Not at this commit. `llama.py` has no merge or save function. Merging is left to PEFT, and a 4-bit base weight has to be expanded to 16 bits first. |
+| Do they overlap anywhere? | A little. Both compute RMSNorm and RoPE, and Unsloth has its own generation path with a KV cache, `LlamaAttention_fast_forward_inference()`, which {doc}`llama.py <llama>` compares with nano-vLLM's. |
+
+So the two courses fit together as the stages of one pipeline, but with these versions a model trained by Unsloth can't be served by nano-vLLM without changes to one of them.
 
 ## Further reading
 
@@ -68,26 +120,29 @@ Complete source at 808211931 <source>
 
 ```{toctree}
 :hidden:
-:caption: Part I, Model
+:caption: Part I, Loading the model
 
+loader.py: choosing the model <loader>
 llama.py: taking over the model <llama>
-utils.py: 4-bit weights <utils>
+_utils.py: freezing the model <_utils>
 ```
 
 ```{toctree}
 :hidden:
-:caption: Part II, LoRA
+:caption: Part II, One decoder layer
 
+rms_layernorm.py: RMSNorm <rms_layernorm>
+utils.py: 4-bit weights <utils>
 fast_lora.py: gradients by hand <fast_lora>
+rope_embedding.py: RoPE <rope_embedding>
+Attention: xFormers and FlashAttention <attention>
 swiglu.py: gated activation <swiglu>
 ```
 
 ```{toctree}
 :hidden:
-:caption: Part III, Kernels
+:caption: Part III, The loss
 
-rms_layernorm.py: RMSNorm <rms_layernorm>
-rope_embedding.py: RoPE <rope_embedding>
 cross_entropy_loss.py: loss <cross_entropy_loss>
 ```
 

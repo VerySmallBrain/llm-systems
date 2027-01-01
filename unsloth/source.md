@@ -31,9 +31,9 @@ The 14 Python files have 2,772 lines. `pyproject.toml` adds 126 more.
 | {ref}`pyproject.toml <pyproject-toml>` | 126 | Package settings and dependencies |
 | {ref}`unsloth/__init__.py <unsloth---init---py>` | 85 | Picks GPU 0 and checks PyTorch, bitsandbytes and Triton on import |
 | {ref}`unsloth/models/__init__.py <unsloth-models---init---py>` | 18 | Exports the model classes and `PatchDPOTrainer` |
-| {ref}`unsloth/models/loader.py <unsloth-models-loader-py>` | 81 | {doc}`llama.py <llama>` |
+| {ref}`unsloth/models/loader.py <unsloth-models-loader-py>` | 81 | {doc}`loader.py <loader>` |
 | {ref}`unsloth/models/llama.py <unsloth-models-llama-py>` | 897 | {doc}`llama.py <llama>` |
-| {ref}`unsloth/models/_utils.py <unsloth-models--utils-py>` | 138 | {doc}`llama.py <llama>` |
+| {ref}`unsloth/models/_utils.py <unsloth-models--utils-py>` | 138 | {doc}`_utils.py <_utils>` |
 | {ref}`unsloth/models/mistral.py <unsloth-models-mistral-py>` | 344 | `llama.py` with a sliding window added |
 | {ref}`unsloth/models/dpo.py <unsloth-models-dpo-py>` | 74 | Changes how a notebook shows DPO training progress |
 | {ref}`unsloth/kernels/__init__.py <unsloth-kernels---init---py>` | 24 | Exports the kernels and `fast_dequantize` |

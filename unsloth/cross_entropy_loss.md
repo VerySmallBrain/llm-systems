@@ -71,6 +71,26 @@ The second equation recovers any one probability from its own logit and the log-
 
 The log-sum-exp is $2.417$, so the loss is $2.417-2=0.417$. Training moves against the gradient. It raises the logit of the correct token and lowers the others in proportion to the probability they were given. The three gradients add up to zero.
 
+**The same result through the softmax.** The {doc}`FlashAttention notes <papers>` differentiate a softmax in general. For one row, with $dp$ the gradient of the probabilities,
+
+$$
+dx_v=p_v\,(dp_v-D),\qquad D=\sum_u p_u\,dp_u.
+$$
+
+Here the loss reads only one probability, $\ell=-\log p_y$. So $dp_v=-1/p_y$ for $v=y$, and $dp_v=0$ for every other token. The shared number is
+
+$$
+D=p_y\cdot\Big(-\frac1{p_y}\Big)=-1,
+$$
+
+and substituting,
+
+$$
+dx_v=p_v\Big(-\frac{\mathbf 1_{\{v=y\}}}{p_y}+1\Big)=p_v-\mathbf 1_{\{v=y\}}.
+$$
+
+The two routes agree. The direct one is what the kernel uses, because it never forms $dp$ or a division by $p_y$, which could be a very small number.
+
 ### 1.4 Average over the tokens that count
 
 P has three supervised rows. With $\ell_i$ denoting the loss of row $i$, the final loss is
@@ -508,3 +528,18 @@ if d > MAX_FUSED_SIZE:
 ```
 
 One program has to hold a whole row, because it adds up the whole row. Llama's 32000 tokens fit. Qwen3 has 151936, which is over the limit, so a model with that vocabulary would use PyTorch's own loss. The answer is the same, and the 32-bit copy of the logits comes back.
+
+#### Check by running
+
+The file at commit `808211931` ran unchanged on a CPU, with Triton's interpreter, against PyTorch's `cross_entropy()`, with the first row of each case labelled $-100$.
+
+| Rows | Vocabulary | Path | Largest difference, loss | Largest difference, gradient |
+| --- | --- | --- | --- | --- |
+| 5 | 32000, P's | Kernel | $9.5\times10^{-7}$ | $1.9\times10^{-10}$ |
+| 3 | 7 | Kernel | $0$ | $3.0\times10^{-8}$ |
+| 4 | 65536, the largest block | Kernel | $9.5\times10^{-7}$ | $2.6\times10^{-10}$ |
+| 2 | 65537 | PyTorch, with the warning | – | – |
+
+The three-token row of Section 1.3 gave a loss of 0.417 and the gradient $(-0.341,\ 0.242,\ 0.099)$. The logits $(1000,999)$ with token 1 correct gave $1000.313-999=1.313$, with no overflow.
+
+**What if every label in the batch is $-100$?** Then `n_items` is 0, and `loss.sum() / n_items` is $0/0$. The run returned a loss of NaN, and so did PyTorch's own loss for the same batch. The gradients were all zero, because the backward kernel multiplies every ignored row by 0 before `dlosses` is used. A trainer that logs the loss shows NaN for such a step even though the weights don't change. It can happen when the prompt fills the whole example, so that no answer token is left after truncation.

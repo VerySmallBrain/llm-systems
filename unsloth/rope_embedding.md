@@ -67,6 +67,31 @@ $$
 
 **The gradient is turned through the same angle in the opposite direction.**
 
+The same result, element by element over a whole head, in the form of the {doc}`FlashAttention notes <papers>`. Write one head of one token as $q\in\mathbb R^{128}$ and its rotated version as $q'$. For $j\in\{0,\ldots,63\}$,
+
+$$
+q'_j=q_j\cos\phi_j-q_{j+64}\sin\phi_j,\qquad
+q'_{j+64}=q_j\sin\phi_j+q_{j+64}\cos\phi_j.
+$$
+
+Fix one input feature, $q_j$ with $j<64$, and ask which outputs it reaches. Only two: $q'_j$ and $q'_{j+64}$. The chain rule therefore sums over those two and no others.
+
+$$
+\frac{\partial\phi}{\partial q_j}
+=\frac{\partial\phi}{\partial q'_j}\frac{\partial q'_j}{\partial q_j}
++\frac{\partial\phi}{\partial q'_{j+64}}\frac{\partial q'_{j+64}}{\partial q_j}
+=\cos\phi_j\,(dq')_j+\sin\phi_j\,(dq')_{j+64}
+$$
+
+and for the second feature of the pair,
+
+$$
+\frac{\partial\phi}{\partial q_{j+64}}
+=-\sin\phi_j\,(dq')_j+\cos\phi_j\,(dq')_{j+64}.
+$$
+
+The loss here is written $\phi$, as in those notes, and the angle of pair $j$ is $\phi_j$. Each pair is independent of the other 63, so the Jacobian of one head is a $128\times128$ matrix with only $4\times64=256$ entries that aren't zero, in 64 blocks of $2\times2$.
+
 **Why does undoing a rotation give the gradient?** The backward pass always needs the transpose of the matrix, and for most matrices the transpose and the inverse are different. A rotation is a special case where the two are equal, because it changes no lengths.
 
 ### 1.3 Follow one pair with real numbers
@@ -513,3 +538,22 @@ RH_dY = torch.cat((dY[..., half:], -dY[..., :half]), dim = -1)
 ```
 
 This version is slower than the kernel, and it needs one extra tensor for `RH_Q`. It still updates `Q` in place.
+
+**Is it right to multiply by `sin` after moving the halves?** In `forward()`, `RH_Q` is built first and then multiplied by `sin`, so the sine of position $j$ multiplies what came from feature $j+64$. That matches Section 1.1 only because the two halves of each row of `sin` are equal. Transformers 4.36 builds the tables as `torch.cat((freqs, freqs), dim=-1)`, so column $j$ and column $j+64$ hold the same angle. The backward function relies on the same fact.
+
+**Does `backward()` keep the gradient it is given?** No. `dY *= cos` and `dY += RH_dY` write into the tensor that PyTorch passed in, as the kernel does in the fast path. The check below found the incoming gradient changed after the call.
+
+#### Check by running
+
+The file at commit `808211931` ran unchanged on a CPU, with Triton's interpreter, against Hugging Face's rotation, `q * cos + rotate_half(q) * sin`, differentiated by autograd.
+
+| Queries and keys, $(B,N,H,d)$ | Forward | $dQ$ | $dK$ |
+| --- | --- | --- | --- |
+| $(1,5,32,128)$, P's shape | $0$ | $0$ | $0$ |
+| $(2,3,4,16)$, two examples | $0$ | $0$ | $0$ |
+| $(1,1,1,8)$, one token and one head | $0$ | $0$ | $0$ |
+| $(1,7,3,128)$, an odd number of heads | $0$ | $0$ | $0$ |
+
+The differences are exactly zero because the kernel performs the same multiplications in the same order. The example of Section 1.3, the pair $(1,0)$ of $T_2$ with $j=0$, came out as $(-0.416,\ 0.909)$. `Slow_RoPE_Embedding` at position 5 also matched exactly, forwards and backwards.
+
+**What does the kernel require of its input?** The strides shown earlier. The same test passed a tensor that had been created as $(B,H,N,d)$ directly, instead of as a transposed $(B,N,H,d)$. `Q.view(batch*seq_len, n_heads*head_dim)` then failed with "view size is not compatible with input tensor's size and stride". `LlamaAttention_fast_forward()` always produces the transposed layout, so this never happens inside Unsloth.

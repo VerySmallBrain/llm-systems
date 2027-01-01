@@ -70,6 +70,20 @@ $$
 h=fg,\qquad dg=D\,f,\qquad de=D\,f'(e)\,g.
 $$
 
+Written element by element, in the form of the {doc}`FlashAttention notes <papers>`: fix one gate value $e_{ik}$ and ask which outputs it reaches. Only $h_{ik}$. So the chain rule has a single term, and no index is left to sum over.
+
+$$
+\frac{\partial\phi}{\partial e_{ik}}
+=\frac{\partial\phi}{\partial h_{ik}}\frac{\partial h_{ik}}{\partial e_{ik}}
+=D_{ik}\,f'(e_{ik})\,g_{ik},
+\qquad
+\frac{\partial\phi}{\partial g_{ik}}
+=\frac{\partial\phi}{\partial h_{ik}}\frac{\partial h_{ik}}{\partial g_{ik}}
+=D_{ik}\,f_{ik}.
+$$
+
+This is the opposite of {doc}`rms_layernorm.py <rms_layernorm>`, where one input reaches all 4096 outputs of its token, and of the softmax, where one score reaches every probability in its row. Here the Jacobian of the whole activation is diagonal, and the backward pass is as cheap as the forward pass.
+
 Substituting $f'(e)$ into the last one lets $h$ do part of the work.
 
 $$
@@ -332,3 +346,15 @@ The three comment lines that begin with `DW_dfg` belong to the source. They are 
 Execution returns to `LoRA_MLP.backward()`, which gives the three tensors new names. {doc}`fast_lora.py <fast_lora>` continues from there.
 
 **Do later versions differ?** The release of 19 January 2024 dropped the 32-bit conversion of `e` in the backward kernel. A [fix on 28 January](https://github.com/unslothai/unsloth/commit/e2bbd3819) put it back. The version in this course already has it.
+
+#### Check by running
+
+Both kernels at commit `808211931` ran unchanged on a CPU, with Triton's interpreter, against PyTorch's `silu(e) * g` differentiated by autograd.
+
+| Shape | Elements | Largest difference in $h$, $dg$ and $de$ |
+| --- | --- | --- |
+| $(1,5,11008)$, P's shape | 55040, in 54 programs | $9.5\times10^{-7}$ |
+| $(2,3,7)$ | 42, one program, mostly masked | $1.2\times10^{-7}$ |
+| $(1,1,1)$ | 1 | $1.2\times10^{-10}$ |
+
+The feature of Section 1.3, with $D=0.5$, $e=1$ and $g=2$, gave $h=1.4621$, $dg=0.3655$ and $de=0.9277$. The kernel returned them in the memory of $D$, $e$ and $g$, in that order, as Section 2.1 says.

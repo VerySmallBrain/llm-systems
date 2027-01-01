@@ -251,6 +251,8 @@ attn_output = self.apply_o(self, attn_output)
 
 The tensors that `LoRA_QKV` returned now hold rotated queries and keys. The unrotated ones are gone, and nothing in the backward pass asks for them. The decoder layer adds the result to the residual, normalises it into M2 and calls the MLP.
 
+The call to `flash_attn_func()` assumes that `flash-attn` is installed and the GPU is an Ampere or newer. Otherwise the same three tensors go to xFormers' `memory_efficient_attention()`, with the causal mask passed as an object. {doc}`The attention chapter <attention>` follows both, and which install options bring each library.
+
 ### Run the MLP
 
 ```python

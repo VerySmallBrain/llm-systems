@@ -43,9 +43,60 @@ $$
 \frac{\partial a}{\partial x_i}=-\frac{a^3x_i}{H}.
 $$
 
+The steps are short. Write the mean of the squares as $s=\frac1H\sum_j x_j^2$, so that $a=(s+\epsilon)^{-1/2}$. Only one term of the sum contains $x_i$, so $\partial s/\partial x_i=2x_i/H$. Then
+
+$$
+\frac{\partial a}{\partial x_i}
+=-\tfrac12(s+\epsilon)^{-3/2}\cdot\frac{2x_i}{H}
+=-\frac{a^3x_i}{H},
+$$
+
+because $(s+\epsilon)^{-3/2}=a^3$.
+
 The minus sign says that a larger input raises the root mean square, so every output is divided by more.
 
 ### 1.3 Add the two paths
+
+This is the same kind of derivation as the {doc}`FlashAttention notes <papers>`, element by element. Fix one input feature $x_i$ and ask which outputs it reaches. Through $a$ it reaches every output $y_j$, so the index that stays free, and that the chain rule sums over, is $j$.
+
+$$
+y_j=a\,x_j\,w_j
+$$
+
+Apply the chain rule
+
+$$
+\frac{\partial\phi}{\partial x_i}
+=
+\sum_j
+\frac{\partial\phi}{\partial y_j}
+\frac{\partial y_j}{\partial x_i}
+$$
+
+Both $a$ and $x_j$ can depend on $x_i$, so the product rule gives two terms. $x_j$ depends on $x_i$ only when $j=i$.
+
+$$
+\frac{\partial y_j}{\partial x_i}
+=w_j\Big(a\,\mathbf 1_{\{j=i\}}+x_j\frac{\partial a}{\partial x_i}\Big)
+=w_j\Big(a\,\mathbf 1_{\{j=i\}}-\frac{a^3x_ix_j}{H}\Big)
+$$
+
+Rewrite, with $dy_j=\partial\phi/\partial y_j$ and $dx_i=\partial\phi/\partial x_i$
+
+$$
+dx_i
+=\sum_j dy_j\,w_j\,a\,\mathbf 1_{\{j=i\}}-\sum_j dy_j\,w_j\frac{a^3x_ix_j}{H}
+=a\,w_i\,dy_i-\frac{a^3x_i}{H}\sum_j x_jw_j\,dy_j
+$$
+
+The first sum keeps only its $j=i$ term. The second can't be simplified, because every output passes back through $a$. In matrix form, the Jacobian of one token is
+
+$$
+J=\frac{\partial y}{\partial x}=a\operatorname{diag}(w)-\frac{a^3}{H}\,(w\circ x)\,x^T,
+\qquad dx=J^Tdy,
+$$
+
+a diagonal matrix minus a matrix of rank one. The softmax Jacobian in the FlashAttention notes has the same shape, $\operatorname{diag}(P_i)-P_iP_i^T$, and the same thing happens to it: the rank-one part collapses to one shared number per row.
 
 Let $dy\in\mathbb R^{4096}$ be the gradient that arrives at the token's output. The direct path contributes $a\,w_i\,dy_i$. The path through the scale collects the effect of $a$ on every output $j$.
 
@@ -336,14 +387,16 @@ def _rms_layernorm_forward(
 
 `tl.sum(..., axis = 0)` reduces the 4096 squares held by this program to one number. The names of the next two values are a little misleading. `row_var` is a mean square and not a variance, because no mean is subtracted. `inv_var` is the reciprocal of its square root, which is $a$.
 
-**What would go wrong if this were done in 16 bits?** The largest `float16` value is 65,504, so the square of any feature above 255 would become infinite. `bfloat16` can hold the squares, but it keeps only two or three significant digits. Adding 4096 of them would lose the small ones.
+**What would go wrong if this were done in 16 bits?** The largest `float16` value is 65,504, so the square of a feature of about 256 or more would become infinite. $255.9^2=65484$ still fits, and $256^2=65536$ doesn't. `bfloat16` can hold the squares, but it keeps only two or three significant digits. Adding 4096 of them would lose the small ones.
 
 `X` stays in 16 bits in memory, and the 32-bit copy exists only inside the program. Hugging Face converts the whole tensor to 32 bits and works on that. This is what each version keeps for the backward pass, for one token.
 
 | | Hugging Face | `Fast_RMS_Layernorm` |
 | --- | --- | --- |
-| Token features | Two 32-bit copies, 32,768 bytes | One 16-bit copy, 8,192 bytes |
+| Token features | One 32-bit copy, 16,384 bytes | One 16-bit copy, 8,192 bytes |
 | Scale | 4 bytes | 4 bytes |
+
+These numbers were measured, not worked out. PyTorch can report every tensor that autograd saves for the backward pass, and Transformers 4.36.2's `LlamaRMSNorm` and Unsloth's function were each run on two tokens of 4096 features in `bfloat16`, with the norm weight frozen. Hugging Face saved one 32-bit tensor of 32,768 bytes, the two tokens converted to 32 bits, which its squaring and its multiplication by $a$ share, plus 8 bytes of scales. Unsloth saved the 16-bit input, 16,384 bytes, and the same 8 bytes. Both also keep a reference to the norm weight, which is not a copy. So Unsloth keeps half as much for each token.
 
 #### 1.3 Compute the gradient
 
@@ -429,3 +482,18 @@ $$
 **Why is there no gradient for `W`?** The norm weights are frozen, so the second returned value is `None`. An earlier design may have trained them. The kernel still accepts a `dW` argument, and `backward()` passes `X` in its place because nothing reads it.
 
 The returned gradient belongs to the norm's input, which is the residual stream. {doc}`The trace <trace_training_step>` shows where it is added to the gradient that skipped the block.
+
+#### Check by running
+
+The file at commit `808211931` ran unchanged on a CPU, with Triton's interpreter executing each program, and was compared with a plain PyTorch norm differentiated by autograd.
+
+| Input | Type | Largest difference, output | Largest difference, gradient |
+| --- | --- | --- | --- |
+| $(1,5,4096)$, P's shape | 32-bit | $0$ | $9.5\times10^{-7}$ |
+| $(2,3,37)$, a row that isn't a power of two | 32-bit | $4.8\times10^{-7}$ | $3.0\times10^{-7}$ |
+| $(1,1,1)$, one feature | 32-bit | $0$ | $1.3\times10^{-7}$ |
+| $(1,5,4096)$ | `bfloat16` | $0.0625$ | $0.031$ |
+
+The `bfloat16` differences are one or two steps of that format at these magnitudes. The two-feature token of Section 1.4 gave $\hat x=(0.849,1.131)$ and $dx=(0.181,-0.136)$, and $x\cdot dx$ came out as exactly 0. With $\epsilon=10^{-6}$ it came out as $1.2\times10^{-7}$, nearly but not exactly 0.
+
+The same run confirmed the in-place write. After `backward()`, the gradient tensor that PyTorch had passed in held $dX$, and the input's `.grad` was the same memory.

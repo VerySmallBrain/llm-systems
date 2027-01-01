@@ -24,7 +24,7 @@ Four bits can represent only 16 different values. How can they stand in for the 
 
 ### 1.1 Choose the nearest of 16 levels
 
-The format is called **NF4**. It has 16 fixed levels, $c_0$ to $c_{15}$, between $-1$ and $1$.
+The format is called **NF4**. It has 16 fixed levels, $c_0$ to $c_{15}$, between $-1$ and $1$. These are the values of `get_4bit_type('nf4')` in bitsandbytes 0.41.3, rounded to three decimal places.
 
 $$
 \begin{array}{rrrr}
@@ -91,6 +91,22 @@ For the $(4096,4096)$ query projection, the stored parts are
 | 32-bit scales of the scales, one per 256 blocks | $1024$ | $4096$ |
 
 That is $8654848$ bytes, or $4.13$ bits for each weight. In 16 bits the same matrix takes $33554432$.
+
+Two small parts are left out of the table: the table $C$ itself, 256 values in 32 bits, which is 1,024 bytes, and the average $\mu$, 4 bytes. They don't change the 4.13.
+
+**Where do these sizes come from?** From `quantize_4bit()` in bitsandbytes 0.41.3, which the weights pass through when Transformers loads the model. Its `blocksize` defaults to 64. Transformers 4.36 creates each 4-bit layer with `compress_statistics = quantization_config.bnb_4bit_use_double_quant`, and {doc}`llama.py <llama>` sets that to `True`. The compression step then reads
+
+```python
+# bitsandbytes/functional.py, version 0.41.3, quantize_4bit()
+if compress_statistics:
+    # mu, the average of all the scales.
+    offset = absmax.mean()
+    absmax -= offset
+    # The differences, 256 at a time, in 8 bits.
+    qabsmax, state2 = quantize_blockwise(absmax, blocksize=256)
+```
+
+**Is there a gradient to derive?** Not for the 4-bit weights. They are frozen, so nothing is differentiated with respect to $k$, $m$ or $q$. The backward pass only multiplies by the expanded matrix again, as {doc}`fast_lora.py <fast_lora>` shows, so the rounding affects the gradients exactly as it affects the outputs: through $\hat w$ in place of $w$.
 
 One layer's seven projections hold $4\times4096\times4096+3\times4096\times11008=202375168$ weights. Across 32 layers, the 4-bit indices take 3.02 GiB. The same weights in 16 bits take 12.06 GiB.
 
@@ -398,3 +414,18 @@ A **warp** is a group of 32 GPU threads that run together. Longer rows are given
 | Qwen3's vocabulary | $151936$ | $262144$ | Error |
 
 Qwen3's vocabulary is over the limit of 65536. {doc}`cross_entropy_loss.py <cross_entropy_loss>` tests for this before launching anything and falls back to PyTorch. The fourth kernel file, {doc}`swiglu.py <swiglu>`, never needs a whole row and always uses 1024.
+
+#### Check by running
+
+bitsandbytes' expansion runs only on an NVIDIA GPU, so the format was rebuilt from the table and block sizes above in PyTorch and applied to a $(4096,4096)$ matrix of random weights with a standard deviation of 0.02.
+
+| Quantity | Chapter | Rebuilt |
+| --- | --- | --- |
+| Indices for the four-value block of Section 1.2 | $13,\ 0,\ 9,\ 15$ | $13,\ 0,\ 9,\ 15$ |
+| Scales, one per 64 weights | $262144$ | $262144$ |
+| Scales of the scales, one per 256 blocks | $1024$ | $1024$ |
+| Bytes, without $C$ and $\mu$ | $8654848$ | $8654848$ |
+| Bits per weight | $4.13$ | $4.127$ |
+| Gaps between levels near zero, and at the two ends | about 0.09, about 0.3 | 0.08 to 0.091, 0.304 and 0.277 |
+
+On that matrix, the average size of the rounding error was 9.1% of the average size of a weight. That figure is for the 4-bit step alone. It doesn't include the 8-bit rounding of the scales, and it depends on the weights: trained weights aren't exactly normal.
