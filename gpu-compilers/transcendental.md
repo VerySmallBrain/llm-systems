@@ -200,6 +200,28 @@ All 33,410 `bfloat16` values from $-12$ to 12 were put through SiLU on a CPU and
 
 At $x=-4$ the exact value is $-0.0719448$. The nearest `bfloat16` is $-0.0717773$, which PyTorch gives, and tinygrad gives $-0.0712891$. nano-vLLM calls `F.silu()`, so a `bfloat16` Qwen3 in tinygrad needs the conversion in the last row to match it. {doc}`The Qwen3 chapter <qwen3>` runs the model that way.
 
+:::{admonition} Bug
+:class: bug
+
+**Missing conversion to 32 bits.** In tinygrad v0.15.0, `sigmoid()` calculates its exponential in the type of its input. With a `bfloat16` or `float16` input, that means a rounded exponent. `silu()`, `tanh()` and `quick_gelu()` are built on `sigmoid()`, so they have it too. Nothing warns about it.
+
+```python
+# mixin/elementwise.py
+# exp(): x is converted to 32 bits before EXP2.
+return self.cast(least_upper_dtype(self.dtype, dtypes.float32)).mul(1/math.log(2)).exp2().cast(self.dtype)
+# sigmoid(): no conversion before EXP2.
+return (1 + (self * (-1/math.log(2))).exp2()).reciprocal()
+```
+
+**When it shows:** most for negative inputs. At $x=-11.8125$, SiLU in `bfloat16` returns $-0.0000825$ where $-0.0000877$ is right, an error of 6.0%. Values that far down are close to 0, so the model hardly notices. In the two-layer Qwen3 of {doc}`the next comparison <qwen3>`, the mean error of the logits is 0.0332 with the bug and 0.0323 without it, and the next token is the same at all five positions.
+
+**Fix in your own code:** `x.float().silu().cast(x.dtype)`. All 33,410 values are then right. In tinygrad itself, the cast of `exp()` in `sigmoid()` brings the largest error down from 6.0% to 0.8%. The rest is the last product of SiLU, which is still rounded on its own.
+
+**How sure is this?** The numbers are certain, because every value was tested. That it is a bug and not a choice is a judgement: `exp()` and `cos()` convert, `sigmoid()` doesn't, and no comment gives a reason. tinygrad's tests of single functions in 16 bits include `exp()` and `cos()`, but not `sigmoid()`. Versions after v0.15.0 were not checked.
+
+Found by Claude.
+:::
+
 ### Replace an operation the device doesn't have
 
 :::{admonition} Question

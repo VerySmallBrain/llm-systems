@@ -314,6 +314,8 @@ for (int Lidx0 = 0; Lidx0 < 3; Lidx0++) {
 }
 ```
 
+**A NaN is lost here.** `val3<alu1` is false when one of the two is "not a number", so the cell keeps the value it had. {doc}`The decoding chapter <qwen3_decode>` has a box on what that does to the next token.
+
 ## Edge case 2: a sum that needs no loop
 
 Reading row `ids[p]` of a table is the first thing a language model does. tinygrad has no operation for "the row whose number is in another array". It writes the lookup as a sum over all rows $r$ of the table $T$:

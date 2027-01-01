@@ -103,6 +103,38 @@ Qwen3 is published in bfloat16, so nano-vLLM doesn't meet this problem in normal
 
 The tinygrad version can't make this mistake. `x * ...` {doc}`creates a new node <uop>`, and `residual` still names the old one.
 
+:::{admonition} Bug
+:class: bug
+
+**An in-place update changes a tensor that someone else still uses.** In nano-vLLM, RMSNorm overwrites the residual when the model runs in 32 bits. There is no error message, and the logits are wrong.
+
+```python
+# nano-vLLM, layers/layernorm.py — RMSNorm.add_rms_forward()
+# In 32 bits, float() and to() return the same tensor and not a copy.
+x = x.float().add_(residual.float())
+residual = x.to(orig_dtype)
+# ...
+# So this line changes residual too.
+x.mul_(torch.rsqrt(var + self.eps))
+```
+
+`rms_forward()`, for the first layer, has the same line and the same problem.
+
+**When it shows:** only when the weights are in `float32`. In `bfloat16`, `float16` and `float64`, both conversions make a copy. Qwen3 is published in `bfloat16`, but nano-vLLM takes the type from the model's configuration, so a Qwen3 that was saved in 32 bits would hit it. In the two-layer model of the next section, the logits are then wrong by up to 16.2, where the largest logit is 14.6, and the next token is wrong at all five positions.
+
+**Fix:** make a new tensor in both functions.
+
+```python
+x = x * torch.rsqrt(var + self.eps)
+```
+
+With this line, the largest error in 32 bits falls from 16.2 to 0.000008. In `bfloat16` nothing changes.
+
+**How sure is this?** Certain. It was reproduced with nano-vLLM's own class, with and without `torch.compile`, and the fix was tested on the whole small model.
+
+Found by Claude.
+:::
+
 ### In bfloat16, the type that Qwen3 is published in
 
 The comparison above uses 32 and 64 bits. nano-vLLM normally runs Qwen3 in `bfloat16`, which keeps 8 bits of each number where a 32-bit float keeps 24. Rounding is then large enough to see, so it matters *where* each version rounds.

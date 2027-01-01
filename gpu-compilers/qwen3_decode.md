@@ -197,6 +197,54 @@ def step(tok, pos):
 jit_step = TinyJit(step)
 ```
 
+### When the logits are not numbers
+
+`argmax()` in this line picks the next token. It is written with the operations of this book: find the maximum $M$ of the $n$ logits, mark every logit that is equal to it, and give each marked position $i$ the weight $n-i$. The largest weight belongs to the first maximum.
+
+$$
+\operatorname{argmax}(\ell)=n-\max_i\bigl[\ell_i=M\bigr]\,(n-i),\qquad M=\max_i\ell_i
+$$
+
+If a logit is NaN, "not a number", this breaks, because NaN is equal to nothing, not even to itself.
+
+:::{admonition} Bug
+:class: bug
+
+**NaN becomes a token that doesn't exist.** When no logit is equal to the maximum, every weight is 0, and tinygrad's `argmax()` returns $n-0=n$. Valid token ids end at $n-1$.
+
+```python
+# mixin/op.py — argmax()
+m = self.eq(self.max(axis=axis, keepdim=True))
+idx = m * self.arange(self.shape[axis], 0, -1).reshape(self.shape[axis], *[1]*(self.ndim-axis-1))
+return (self.shape[axis] - idx.max(axis=axis, keepdim=keepdim)).cast(dtypes.int32)
+```
+
+**When it shows:** one NaN is enough. With a single NaN in one weight of the small Qwen3, all 128 logits became NaN, and the next token was 128. The valid ids are 0 to 127. The next step then looks up row 128 of the embedding table. tinygrad returns zeros for a row that isn't there, so the program goes on without an error. PyTorch's `argmax()` returns 0 here, which is no better as a token, but it does exist.
+
+With only some NaN logits, the answer depends on how the kernel was optimised:
+
+| `argmax` of | tinygrad | tinygrad, `NOOPT=1` | PyTorch |
+|---|---|---|---|
+| NaN, 1, 2 | 3, which doesn't exist | 2 | 0 |
+| 1, NaN, 2 | 2 | 2 | 1 |
+| 1, 2, NaN | 1 | 1 | 2 |
+| NaN, NaN, NaN | 3, which doesn't exist | 3, which doesn't exist | 0 |
+
+The reason is the comparison inside {doc}`the maximum <lowering>`, `(a<b)?b:a`. It is false when one side is NaN, so it keeps `a`, and which number is `a` depends on the order of the calculation.
+
+**Fix in your own code:** replace NaN before the `argmax()`. This gives PyTorch's answer in all four rows:
+
+```python
+logits.isnan().where(float("inf"), logits).argmax()
+```
+
+It only keeps the id in range. To find the cause, check `logits.isnan().any().item()` after a step and stop there.
+
+**How sure is this?** The behaviour is certain. tinygrad's authors know about it: their tests call a maximum with NaN undefined, list `argmax()` with NaN as an expected failure, and say that an index out of range is not an error. So it may stay as it is. Versions after v0.15.0 were not checked.
+
+Found by Claude.
+:::
+
 ## What this chapter leaves out
 
 tinygrad's own decode loop in `llm/` also uses a Variable for the number of new tokens, so that one prefill kernel serves prompts of different lengths, and `function()`, which compiles a whole model as one call. The times are from one CPU, with the kernels compiled by clang, and a replayed step still runs 38 kernels. On a GPU the times would be different. The CUDA kernels of the Variable version were run on a CPU by {doc}`the emulator of the GPU chapter <qwen3_gpu>`, and they gave the same eight tokens.

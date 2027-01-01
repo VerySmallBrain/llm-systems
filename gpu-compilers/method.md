@@ -165,7 +165,7 @@ How much of the book can a program check?
 
 | Check | Result |
 |---|---|
-| Is each quoted line of Python in the file that it names, at that commit? | 583 of 583 |
+| Is each quoted line of Python in the file that it names, at that commit? | 591 of 591 |
 | Does each printed line of a graph or of C appear in a recording? | 819 of 819, without 27 lines of C that were written by hand as explanations |
 | Is each written-out sum correct? | no errors found |
 | Does each link lead to a page, and does the site build without warnings? | yes |
