@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 64 64" role="img" aria-label="A bishop on a light square">
+  <rect x="1" y="1" width="62" height="62" rx="12" fill="#e3d7bf" stroke="#e3d7bf" stroke-width="2"/>
+  <g fill="#191919">
+    <circle cx="32" cy="12.5" r="4.5"/>
+    <path d="M32 17.5C24.5 23 20 29.5 22 35.5C23.5 39.5 27 41 32 41C37 41 40.5 39.5 42 35.5C44 29.5 39.5 23 32 17.5Z"/>
+    <rect x="24" y="42.5" width="16" height="4" rx="2"/>
+    <path d="M25 48H39C42.5 48 45.5 50.5 46 54H18C18.5 50.5 21.5 48 25 48Z"/>
+    <rect x="15" y="53" width="34" height="4.5" rx="2.25"/>
+  </g>
+  <path d="M36.5 24.5L29.5 32" stroke="#e3d7bf" stroke-width="3" stroke-linecap="round"/>
+</svg>

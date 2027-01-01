@@ -129,6 +129,8 @@ html[data-theme="dark"] { --side: #202020; --side-row: #9b9b9b; --side-label: #8
 .bd-sidebar-primary nav.bd-links { margin-right: 0; }
 .bd-sidebar-primary, .bd-sidebar-secondary, .bd-sidebar-primary nav.bd-links { font-size: 14px; }
 .bd-sidebar-primary .navbar-brand { align-items: flex-start; justify-content: flex-start; height: auto; margin: 0; padding: 4px 8px; }
+.bd-sidebar-primary .navbar-brand { flex-direction: row; align-items: center; gap: 8px; }
+.bd-sidebar-primary .navbar-brand .logo__image { width: 22px; height: 22px; flex-shrink: 0; }
 .bd-sidebar-primary .navbar-brand .title { font-size: 14px; font-weight: 600; line-height: 21px; }
 .bd-sidebar-primary .search-button-field { width: 100%; min-height: 30px; padding: 4px 8px; border: 0; border-radius: 6px; background: none; color: var(--side-row); font-size: 14px; line-height: 21px; }
 .bd-sidebar-primary .search-button-field:hover { background: var(--hover); color: var(--pst-color-text-base); }

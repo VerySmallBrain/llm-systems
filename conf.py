@@ -24,6 +24,8 @@ html_theme_options = {
     "navbar_persistent": [],
     "use_download_button": False,
     "use_fullscreen_button": False,
+    # Sidebar logo: a bishop on a light square, beside the site name
+    "logo": {"image_light": "_static/logo-light.svg", "image_dark": "_static/logo-dark.svg", "text": project},
     # GitHub buttons
     "repository_url": "https://github.com/VerySmallBrain/llm-systems",
     "repository_branch": "main",
