@@ -6,6 +6,7 @@
 - Every operation has a small rule: given the gradient of its output, return the gradients of its inputs.
 - Applying these rules from the loss back to the weights builds a second graph out of ordinary operations.
 - The backward graph is compiled by the same steps as the forward graph.
+- The chapter ends with a full trace from $L=Y_{1,5}$ to the kernel that writes its gradient, and with two cases where a value is used more than once.
 :::
 
 Source file: [mixin/gradient.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/mixin/gradient.py).
@@ -255,3 +256,141 @@ The same as with any other graph. For the loss "sum of all of $Y$", the gradient
 It contains reshapes, permutes, one multiplication and one sum. {doc}`rangeify.py <rangeify>` pushes indices through it, and the kernel adds $X_{0,k}+X_{1,k}$ for each entry of $W$: $1+4=5$, $2+5=7$ and $3+6=9$.
 
 A framework with a hand-written kernel for each operation also needs a hand-written backward kernel for each. Here the backward pass needs only the small rules above. The compiler creates the kernels.
+
+## Full trace: the gradient of one output
+
+The loss is $L=Y_{1,5}$, written as `((X @ W) * mask).sum()`, and only the gradient of $W$ is asked for. Each step shows the whole graph that exists at that moment, and the value that matters for $W_{2,5}$.
+
+### 1. The forward graph
+
+```text
+%0 = buffer 6                 # X
+%1 = reshape %0 [2 3]
+%2 = reshape %1 [2 1 3]       # X'[1, 0, 2] = 6
+%3 = buffer 24                # W
+%4 = reshape %3 [3 8]         # W[2, 5] = 1
+%5 = reshape %4 [1 3 8]
+%6 = permute %5 [0 2 1]       # W'[0, 5, 2] = 1
+%7 = mul %2 %6                # [1, 5, 2]: 6 * 1 = 6
+%8 = permute %7 [2 0 1]       # [2, 1, 5] = 6
+%9 = reduce %8 op=add pop=1   # [1, 5]: 12 - 10 + 6 = 8
+%10 = buffer 16               # the mask
+%11 = reshape %10 [2 8]       # [1, 5] = 1
+%12 = mul %9 %11              # [1, 5]: 8 * 1 = 8
+%13 = reduce %12 op=add pop=2 # the loss, 8
+```
+
+### 2. Mark what leads to W
+
+The walk starts at `%4`, the node that Python calls `W`, and marks every node that reads a marked one: `%5`, `%6`, `%7`, `%8`, `%9`, `%12` and `%13`. Not marked are $X$ and the mask.
+
+### 3. Go backwards through the marked nodes
+
+| Node | Gradient in | Rule | Gradient out | For $W_{2,5}$ |
+|---|---|---|---|---|
+| `%13` sum of all | $()$, the number 1 | copy | $(2,8)$, all 1 | 1 at $(1,5)$ |
+| `%12` times mask | $(2,8)$ | $\bar a=\bar c\,b$ | $(2,8)$, equal to the mask | $1\times1=1$ |
+| `%9` sum over $k$ | $(2,8)$ | copy | $(3,2,8)$ | 1 at $(2,1,5)$ |
+| `%8` permute | $(3,2,8)$ | reverse permute | $(2,8,3)$ | 1 at $(1,5,2)$ |
+| `%7` $X'\times W'$ | $(2,8,3)$ | $\bar b=\bar c\,a$ | $(2,8,3)$ | $1\times6=6$ at $(1,5,2)$ |
+| `%6` shape is smaller | $(2,8,3)$ | add over the 2 tokens | $(1,8,3)$ | $0\times3+1\times6=6$ |
+| `%6` permute | $(1,8,3)$ | reverse permute | $(1,3,8)$ | 6 at $(0,2,5)$ |
+| `%5` reshape | $(1,3,8)$ | reshape back | $(3,8)$ | 6 at $(2,5)$ |
+
+The rule for a multiplication always returns two gradients. At `%12` the one for the mask is thrown away, and at `%7` the one for $X'$, because neither was marked.
+
+**Why is there a sum at `%6`, when no rule for a sum ran?** $W'$ has length 1 on the token axis, and the multiplication repeated it over both tokens. That is the copy of section 1.5. Token 0 contributes $0\times3$, because its output is not part of the loss.
+
+### 4. The backward graph
+
+```text
+%0 = buffer 6
+%1 = reshape %0 [2 3]
+%2 = reshape %1 [2 1 3]       # X', shared with the forward graph
+%3 = buffer 16
+%4 = reshape %3 [2 8]         # the mask
+%5 = cast 1.0                 # the gradient of L with respect to L
+%6 = expand %5 [2 8]
+%7 = mul %4 %6                # [1, 5] = 1
+%8 = expand %7 3              # 3 copies
+%9 = permute %8 [1 2 0]       # [1, 5, 2] = 1
+%10 = mul %2 %9               # [1, 5, 2]: 6 * 1 = 6
+%11 = reduce %10 op=add pop=1 # [5, 2]: 0 + 6 = 6
+%12 = reshape %11 [1 8 3]
+%13 = permute %12 [0 2 1]
+%14 = reshape %13 [3 8]       # [2, 5] = 6
+```
+
+$W$ isn't in it. The product is linear in $W$, so its slope doesn't depend on the value of $W$.
+
+### 5. The kernel
+
+{doc}`rangeify.py <rangeify>` and {doc}`the lowering steps <lowering>` turn this graph into one kernel. The multiplication by 1, the copies and the permutes have become part of the two index calculations.
+
+```c
+void r_3_8_2(unsigned char* restrict args_24) {
+  float buf0[1];
+  unsigned long val0 = (*(((unsigned long*)(args_24))+0));
+  unsigned long val1 = (*(((unsigned long*)(args_24))+1));
+  unsigned long val2 = (*(((unsigned long*)(args_24))+2));
+  for (int Lidx1 = 0; Lidx1 < 3; Lidx1++) {
+    for (int Lidx2 = 0; Lidx2 < 8; Lidx2++) {
+      *(buf0+0) = 0.0f;
+      for (int Lidx0 = 0; Lidx0 < 2; Lidx0++) {
+        float val3 = (*(((float*)(val1))+((Lidx0*3)+Lidx1)));
+        float val4 = (*(((float*)(val2))+((Lidx0<<3)+Lidx2)));
+        *(buf0+0) = ((*(buf0+0))+(val3*val4));
+      }
+      *(((float*)(val0))+((Lidx1<<3)+Lidx2)) = (*(buf0+0));
+    }
+  }
+}
+```
+
+For $W_{2,5}$, `Lidx1` is 2 and `Lidx2` is 5:
+
+| `Lidx0`, the token | `val3`, from $X$ | `val4`, from the mask | Total |
+|---|---|---|---|
+| 0 | position $0\times3+2=2$, value 3 | position $0\times8+5=5$, value 0 | 0 |
+| 1 | position $1\times3+2=5$, value 6 | position $1\times8+5=13$, value 1 | 6 |
+
+It writes 6 to position $2\times8+5=21$. The forward product looped over the 2 tokens and 8 columns and added over the 3 features. Its backward pass loops over the 3 features and 8 columns and adds over the 2 tokens.
+
+### Edge case: one node, twice in the same operation
+
+$c=t\times t$ at $t=3$. Both sources of the multiplication are one node, and the rule returns two gradients for it:
+
+```text
+%0 = buffer 1                 # t = 3
+%1 = cast 1.0
+%2 = reshape %1 1
+%3 = mul %0 %2                # 3 * 1 = 3, for the first source and for the second
+%4 = add %3 %3                # 3 + 3 = 6
+```
+
+The two gradients are equal nodes, so they are {doc}`one object <uop>`, and the `add` reads it twice. If the code stored the gradient with `grads[k] = v`, without the addition, the answer would be 3, which is half of the true slope $2t=6$.
+
+### Edge case: one value, used along two paths
+
+Multiply each number by the sum of its row, and add everything: $L=\sum_r S_r\sum_cx_{r,c}$, with $S_r=\sum_cx_{r,c}$. For $x=\begin{bmatrix}1&2\\3&4\end{bmatrix}$ this is $3\times3+7\times7=58$. $x$ reaches the loss directly, and through the sum.
+
+```text
+%0 = buffer 4
+%1 = reshape %0 [2 2]          # x
+%2 = permute %1 [1 0]
+%3 = reduce %2 op=add pop=1
+%4 = reshape %3 [2 1]          # the sums of the rows, 3 and 7
+%5 = cast 1.0
+%6 = expand %5 [2 2]
+%7 = mul %4 %6                 # the direct path: 3 or 7
+%8 = mul %1 %6                 # the gradient for the sum, still 2 x 2
+%9 = permute %8 [1 0]
+%10 = reduce %9 op=add pop=1   # each sum was used by 2 columns: 1 + 2 and 3 + 4
+%11 = reshape %10 [2 1]
+%12 = reshape %11 2
+%13 = expand %12 2
+%14 = permute %13 [1 0]        # the path through the sum: 3 or 7
+%15 = add %7 %14               # 6, 6 and 14, 14
+```
+
+By hand, $L=S_0^2+S_1^2$, so each number of row $r$ has the slope $2S_r$: 6 and 14. The addition `%15` can only be made after both paths have arrived. This is why section 2.1 insists on the order. The multiplication is handled first and gives the direct part, then the sum gives the other part, and only then does the walk reach $x$.

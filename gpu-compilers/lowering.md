@@ -6,11 +6,34 @@
 - A processor has no "add along an axis". A sum becomes one memory cell, a first value of 0 and an addition inside the loop.
 - `after` nodes say when the cell is reset and when its final value may be read.
 - Reads become visible: an index is an address, and a separate load fetches the number stored there.
+- The chapter ends with full traces: the sum of the multiplication, and two edge cases, a maximum and a table lookup, whose sum needs no loop at all.
 :::
 
 Source file: [codegen/\_\_init\_\_.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/codegen/__init__.py).
 
 `full_rewrite_to_sink()` takes one kernel from {doc}`rangeify.py <rangeify>` and applies about thirty passes to it. Two of them do most of the work for our product, and this chapter explains those two. A table at the end says what the others are for.
+
+## The idea in equations
+
+A sum over $n$ terms is the last number of a sequence $t_0,t_1,\ldots,t_n$, where each number comes from the one before:
+
+$$
+t_0=0,\qquad t_{k+1}=t_k+p_k,\qquad \sum_{k=0}^{n-1}p_k=t_n
+$$
+
+The left sides are different numbers, but only the newest one is ever needed. So one place in memory is enough. It holds $t_0$ before the loop, step $k$ replaces $t_k$ by $t_{k+1}$, and $t_n$ is left at the end.
+
+The same works for any operation $\circ$ that combines numbers, if it starts from a value $e$ that changes nothing, $e\circ p=p$:
+
+| Reduce | $\circ$ | $e$ |
+|---|---|---|
+| sum | $+$ | 0 |
+| product | $\times$ | 1 |
+| maximum | $\max$ | $-\infty$, or the smallest whole number of the type |
+
+One memory cell brings a new problem. An equation is true at any time, but the content of a cell depends on *when* it is read. So the compiler has to state three orders that the equations took for granted: $t_0$ is written before the first step, every step reads what the step before it wrote, and the result is read after the last step. A kernel has one such sequence for each output $(i,j)$, so the cell must also be set back to $t_0$ for each of them.
+
+## The kernel so far
 
 At the start, the kernel for $Y=XW$ still has a sum in it.
 
@@ -88,7 +111,7 @@ def lower_reduce(ctx:itertools.count, r:UOp):
 %25 = load %24                 # the finished total
 ```
 
-**Why start at 0?** Because adding 0 changes nothing. A reduce with another operation needs another first value: 1 for a product, and $-\infty$ for a maximum. `identity_element()` returns it.
+**Why start at 0?** Because adding 0 changes nothing. A reduce with another operation needs another first value: 1 for a product, and $-\infty$ for a maximum. `identity_element()` returns it, and the first edge case at the end of this chapter shows what a wrong one would do.
 
 ## Orders that the graph must state
 
@@ -163,7 +186,7 @@ The kernel now has everything that the C needs. These passes also run. For our p
 
 | Pass | What it does | In the example |
 |---|---|---|
-| `load collapse` | replaces a loop that searches for one index by a direct read | nothing to do |
+| `load collapse` | replaces a loop that searches for one index by a direct read, see the second edge case below | nothing to do |
 | `split ranges` | splits a range to remove a division, see {doc}`indexing.py <indexing>` | nothing to do |
 | `apply_opts` | chooses faster loops, see {doc}`postrange.py <postrange>` | switched off in this chapter |
 | `expander` | writes out the copies for unrolled loops | nothing to do |
@@ -177,4 +200,193 @@ The kernel now has everything that the C needs. These passes also run. For our p
 
 **Why are products replaced by shifts?** Moving the bits of a whole number three places to the left multiplies it by $2^3=8$. A shift is never slower than a multiplication, and on some processors it is faster. $3i$ stays a multiplication, because 3 is not a power of 2.
 
-All of these are lists of rules for the {doc}`rewrite engine <rewrite>`. {doc}`Trace 1 <trace_projection>` shows the graph after each one that changes something.
+All of these are lists of rules for the {doc}`rewrite engine <rewrite>`. {doc}`The full trace <trace_projection>` shows the graph after each one that changes something.
+
+## Full trace: the sum for $Y_{1,5}$
+
+This is the whole kernel after the loads have been added, with the value of every line for $i=1$ and $j=5$. Lines inside the loop over $k$ have three values, for $k=0,1,2$.
+
+```ini
+# memory for Y, 16 numbers
+%0 = param 16
+# i = 1
+%1 = range 2
+# 1*8 = 8
+%2 = mul %1 8
+# j = 5
+%3 = range 8
+# 8+5 = 13
+%4 = add %2 %3
+# the place Y[13]
+%5 = index %0 %4
+# the cell for the total
+%6 = buffer 1 addrspace=REG
+# the cell, now that i and j are known
+%7 = after %6 %1 %3
+%8 = reshape %7 []
+# t0 = 0
+%9 = store %8 0.0
+# k = 0, 1, 2
+%10 = range 3
+# the cell, after the reset and in step k
+%11 = after %6 %9 %10
+%12 = reshape %11 []
+# the total so far: 0, 12, 2
+%13 = load %12
+# memory for X
+%14 = param 6
+# 1*3 = 3
+%15 = mul %1 3
+# 3, 4, 5
+%16 = add %15 %10
+# the places X[3], X[4], X[5]
+%17 = index %14 %16
+# 4, 5, 6
+%18 = load %17
+# memory for W
+%19 = param 24
+# 0, 8, 16
+%20 = mul %10 8
+# 5, 13, 21
+%21 = add %20 %3
+# the places W[5], W[13], W[21]
+%22 = index %19 %21
+# 3, -2, 1
+%23 = load %22
+# 12, -10, 6
+%24 = mul %18 %23
+# 0+12, 12-10, 2+6 = 12, 2, 8
+%25 = add %13 %24
+# the cell becomes 12, 2, 8
+%26 = store %12 %25
+# close the loop over k
+%27 = end %26 %10
+# the cell, after that loop
+%28 = after %6 %27
+%29 = reshape %28 []
+# the finished total, 8
+%30 = load %29
+# Y[13] = 8
+%31 = store %5 %30
+# close the loops over i and j
+%32 = end %31 %1 %3
+%33 = sink %32
+```
+
+There are four loads and three stores. The cell `%6` is named once and reached through three different `after` nodes, `%7`, `%11` and `%28`, which are the three orders of the section above. Each load of the cell returns something different, 0 then 12 then 2 in the loop and 8 after it, although every one of them reads the same place.
+
+## Edge case 1: a maximum
+
+`X.max(1)` takes the largest number of each row. To see the first value matter, the signs are turned around first: `(X * -1).max(1)`, whose rows are $-1,-2,-3$ and $-4,-5,-6$. Only the lines that differ from the sum are shown, with the values for row 1.
+
+```ini
+# t0 = -infinity
+%6 = store %5 -inf
+...
+# the largest so far: -infinity, -4, -4
+%10 = load %9
+...
+# 4, 5, 6
+%15 = load %14
+# -4, -5, -6
+%16 = mul %15 -1.0
+# the larger of the two: -4, -4, -4
+%17 = max %10 %16
+# the cell becomes -4, -4, -4
+%18 = store %9 %17
+...
+# -4
+%22 = load %21
+```
+
+The result is `[-1, -4]`. With a first value of 0, as in a sum, every row would give 0, a number that isn't in the row at all. The sum and the maximum are the same code in `lower_reduce()`. Only the operation and the value from `identity_element()` change.
+
+C has no operator for a maximum, so the late passes turn `max` into a comparison and a choice. The total is then used twice, and {doc}`the renderer <cstyle>` gives it a line of its own:
+
+```c
+*(buf0+0) = ((float)(-__builtin_inff()));
+for (int Lidx0 = 0; Lidx0 < 3; Lidx0++) {
+  float val2 = (*(((float*)(val1))+((Lidx1*3)+Lidx0)));
+  float val3 = (*(buf0+0));
+  float alu1 = (-val2);
+  float alu2 = ((val3<alu1)?alu1:val3);
+  *(buf0+0) = alu2;
+}
+```
+
+## Edge case 2: a sum that needs no loop
+
+Reading row `ids[p]` of a table is the first thing a language model does. tinygrad has no operation for "the row whose number is in another array". It writes the lookup as a sum over all rows $r$ of the table $T$:
+
+$$
+\text{out}_{p,c}=\sum_{r=0}^{3}\begin{cases}T_{r,c}&\text{if }r=\text{ids}_p\\0&\text{otherwise}\end{cases}
+$$
+
+Exactly one term is not zero, so the sum is that row. Done as a loop it would be terribly slow: for Qwen3-0.6B's embedding, 151,936 steps for each feature of each token. The pass `load collapse` removes the loop before {doc}`the splits are chosen <postrange>` and before the sum above is lowered.
+
+```python
+# codegen/simplify.py — a rule of pm_reduce_load_collapse
+# sum over r of (idx == r ? expr : 0)
+(UPat.var("idx", dtypes.wints).eq(UPat(Ops.RANGE, name="r").or_casted("rc")).where(UPat.var("expr"), 0)
+ .reduce(UPat.var("r"), arg=Ops.ADD),
+ # expr with idx in place of r, if idx is a row of the table. Otherwise 0.
+ lambda r,rc,idx,expr: None if r.overflows(rc.dtype) else
+ (v:=(idx.cast(r.dtype) >= 0) & (idx.cast(r.dtype) < r.src[0])).where(expr.substitute({r:idx.cast(r.dtype).valid(v)}),0)),
+```
+
+The trace uses a table with the rows $(10,11),(20,21),(30,31),(40,41)$ and `ids` $=(2,0,3)$. Before the pass, for $p=0$ and $c=1$:
+
+```ini
+# the token's row number, ids[0] = 2
+%10 = where %8 %9 %7
+# r = 0, 1, 2, 3
+%11 = range 4
+%12 = cast %11
+# 2 = r? no, no, yes, no
+%13 = cmpeq %10 %12
+# memory for the table
+%14 = param 8
+# 0, 2, 4, 6
+%15 = mul %11 2
+# 1, 3, 5, 7
+%16 = add %15 %3
+# T[1], T[3], T[5], T[7] = 11, 21, 31, 41
+%17 = index %14 %16
+# 0, 0, 31, 0
+%18 = where %13 %17 0.0
+# 31
+%19 = reduce %18 %11 op=add
+```
+
+After it, no range over $r$ and no `reduce` are left. The row number itself goes into the position:
+
+```ini
+# ids[0] = 2
+%11 = cast %10
+# 2 < 0? no
+%12 = cmplt %11 0
+# so it is at least 0: yes
+%13 = cmpeq %12 false
+# 2 < 4? yes
+%14 = cmplt %11 4
+# a row of the table: yes
+%15 = and %13 %14
+# memory for the table
+%16 = param 8
+# 2*2 = 4
+%17 = mul %11 2
+# 1+4 = 5
+%18 = add %3 %17
+# 5
+%19 = where %15 %18 invalid
+# T[5] = 31
+%20 = index %16 %19
+# 31
+%21 = where %15 %20 0.0
+```
+
+One read has replaced four, and it would be one read for a table of any size. The price is the check: the compiler doesn't know what `ids` will contain, so it can't prove that the row exists.
+
+**What does the check do with a bad row number?** With `ids` $=(2,-1,7)$ the result is $(30,31),(40,41),(0,0)$. A negative number counts from the end, as in Python, so $-1$ is the last row. Row 7 doesn't exist, and it gives zeros without an error, because no term of the sum matches.
+
+`Tensor.arange()` is a sum of this kind too, of ones. Its loop also disappears, which is why {doc}`the causal mask of Qwen3 <qwen3>` is one comparison and no table.

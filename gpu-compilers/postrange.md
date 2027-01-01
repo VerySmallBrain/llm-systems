@@ -6,11 +6,25 @@
 - One loop can be split into an outer loop and a small inner loop without changing any result.
 - The small loop is then written out, so that one instruction works on four numbers at once.
 - tinygrad picks the splits with rules of thumb, or by compiling several versions and timing them.
+- The chapter ends with full traces: one split followed through the multiplication, and two edge cases, a size that nothing divides and 16-bit numbers.
 :::
 
 Source files: [codegen/opt/postrange.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/codegen/opt/postrange.py) and [codegen/opt/heuristic.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/codegen/opt/heuristic.py).
 
 The kernels so far were compiled with `NOOPT=1`, which switches this step off. It runs early, before {doc}`the sum is lowered <lowering>`, while the kernel is still a small graph.
+
+## The idea in equations
+
+Write the column as $j=4m+l$, with $l=0,1,2,3$. The four outputs that share an $m$ are neighbours in memory, and so are the four weights they need:
+
+$$
+\begin{pmatrix}Y_{i,4m}\\Y_{i,4m+1}\\Y_{i,4m+2}\\Y_{i,4m+3}\end{pmatrix}
+=\sum_{k}X_{i,k}\begin{pmatrix}W_{k,4m}\\W_{k,4m+1}\\W_{k,4m+2}\\W_{k,4m+3}\end{pmatrix}
+$$
+
+Nothing about the sum has changed. But one step over $k$ now needs one number from $X$ and four neighbours from $W$, and it updates four totals in the same way. That is the shape of work that one instruction can do: read four numbers, multiply them all by the same number, add them to four totals. Without the split, the same step would be four steps in four different places of the loop over $j$, and $X_{i,k}$ would be read four times.
+
+The rest of the chapter is about making this change safely, and about choosing where to make it.
 
 ## Where the time goes
 
@@ -120,7 +134,7 @@ for (int Lidx2 = 0; Lidx2 < 2; Lidx2++) {         // m
   }
 ```
 
-`val3` is read once and used four times. `val4` holds four numbers from one read. The C compiler can turn the four additions into one instruction, because they are the same operation on four neighbours.
+`val3` is read once and used four times. `val4` holds four numbers from one read. The C compiler can turn the four additions into one instruction, because they are the same operation on four neighbours. It does: the machine code that clang wrote for this kernel has 12 `vfmadd132ps` instructions, each of which multiplies four pairs and adds them to four totals. $12\times4=48$, all the multiplications of the product.
 
 For $Y_{1,5}$, look at `buf0+1` with `Lidx1` = 1 and `Lidx2` = 1. Its total goes 0, 12, 2, 8, exactly as before.
 
@@ -142,9 +156,11 @@ The best choice depends on the sizes, the number of registers and the caches. No
 
 **Rules of thumb.** `hand_coded_optimizations()` runs by default. For a simple product on a CPU, three of its rules matter:
 
-1. While there are at least 1,024 outputs and fewer than 32 copies, split an output range by 3 or 4. It must be a range that one of the arrays doesn't use, as $X$ doesn't use $j$. Among those, prefer the one with the smallest steps through memory.
-2. Write out the summed range completely if it has at most 32 steps. Otherwise split it by 4.
+1. While there are at least 1,024 outputs and fewer than 32 copies, split an output range by 3 or 4. It must be a range that one of the arrays doesn't use, as $X$ doesn't use $j$. Among those, prefer the one that the fewest arrays use, the result included, and then the one with the smallest steps through memory.
+2. Write out the summed range completely if it has at most 32 steps. Otherwise split it by 4. If the sum runs over two ranges and both have at most 3 steps, write out both.
 3. If nothing was written out so far, split the last output range by 4.
+
+Each of these splits happens only if the size can be divided. Two more rules don't apply here: one writes out a short range that decides a condition, as padding does, and one for GPUs splits outputs and sums between threads.
 
 | | $2\times3$ times $3\times8$ | $256\times256$ times $256\times256$ |
 |---|---|---|
@@ -153,6 +169,15 @@ The best choice depends on the sizes, the number of registers and the caches. No
 | Running totals | none | 16 |
 
 In the large kernel, one pass through the innermost loop reads 4 blocks of 4 numbers from each matrix and does $4\times4\times4=64$ multiplications.
+
+`DEBUG=4` prints the list that rule 1 sorts. For the $256\times256$ product it is
+
+```text
+more upcast axis : [(2, 2, 1, 4), (2, 512, 0, 4)]
+more upcast axis : [(2, 512, 0, 4)]
+```
+
+Each entry holds the number of arrays that use the range, the sum of its steps through memory, the number of the range, and the size of the split. Range 1 is $j$: the result $Y[256i+j]$ and $W[256k+j]$ use it, each with a step of 1, so $(2,\ 1+1)$. Range 0 is $i$: $Y$ and $X[256i+k]$ use it with steps of 256, so $(2,\ 256+256)$. Python sorts such lists by the first number, then the second, so $j$ wins with $2<512$. In the second round $j$ is already split and $i$ is the only choice. A split by 3 never appears, because 3 doesn't divide 256.
 
 **Search.** With `BEAM=2`, tinygrad compiles several versions of the kernel, runs each one and continues from the 2 fastest. This takes much longer to compile, and it finds choices that nobody has written a rule for.
 
@@ -180,6 +205,58 @@ elif not NOOPT and ki.applied_opts == ():
 
 A bad choice can make a kernel slow, but not wrong. The options in this chapter are all made of one safe step, the split of a range.
 
+**Is the result the same to the last bit?** That depends on the order of the additions, because a float is rounded after each one. Splitting an output range never changes the order inside a sum. Writing out the summed range keeps it too: `((total + p0) + p1) + p2` adds from left to right, as the loop did. For two random $256\times256$ matrices, the plain loops and the default kernel gave the same bits in all 65,536 outputs. {doc}`Sharing a sum between GPU threads <qwen3_gpu>` does change the order, because each thread first adds its own part, and so can tensor cores. Such results agree only up to rounding.
+
+## Full trace: four columns at once
+
+This is the kernel above, with $j$ split by 4, for token 1 and $m=1$. The four totals belong to columns 4, 5, 6 and 7.
+
+| `Lidx0` $=k$ | `val3`, from $X[3+k]$ | `val4`, from $W[8k+4]$ to $W[8k+7]$ | products | `buf0` after the step |
+|---|---|---|---|---|
+| start | | | | 0, 0, 0, 0 |
+| 0 | 4 | 0, **3**, 1, 2 | 0, **12**, 4, 8 | 0, **12**, 4, 8 |
+| 1 | 5 | 1, **−2**, 3, −2 | 5, **−10**, 15, −10 | 5, **2**, 19, −2 |
+| 2 | 6 | −1, **1**, 2, 0 | −6, **6**, 12, 0 | −1, **8**, 31, −2 |
+
+Then one store writes all four to $Y[12]$, $Y[13]$, $Y[14]$ and $Y[15]$. The bold column is $Y_{1,5}$, with the running total 0, 12, 2, 8 that every other chapter shows. The split kept it, and three more totals ran beside it.
+
+**What was saved.** For these four outputs, the plain kernel reads $X$ 12 times and $W$ 12 times, one number at a time. This one reads $X$ 3 times and $W$ 3 times, four numbers at a time.
+
+## Edge case 1: a size that nothing divides
+
+Every split needs a divisor. 257 is a prime number, so for a $257\times257$ product neither 3 nor 4 divides any range, and a summed range of 257 is too long to write out. All three rules do nothing, and the kernel is three plain loops.
+
+| Size | Kernel | Splits | Best time |
+|---|---|---|---|
+| $255\times255$ | `r_85_85_3_3_255` | $j$ by 3, $i$ by 3 | 2.2 ms |
+| $256\times256$ | `r_64_64_4_4_64_4` | $j$ by 4, $i$ by 4, $k$ by 4 | 1.2 ms |
+| $257\times257$ | `r_257_257_257` | none | 12.2 ms |
+
+One more row and column makes the product ten times slower. The names show why: each number is the size of one range, and a split adds a number. In the first line, 255 isn't divisible by 4, so rule 1 uses 3 and rule 2 leaves the sum alone.
+
+The same happens inside a sum. These are the kernels for adding up each of two rows of $n$ numbers.
+
+| $n$ | Kernel | What the loop does |
+|---|---|---|
+| 32 | `r_2_32` | no loop over $n$: 32 terms on one line |
+| 33 | `r_2_33` | 33 steps, one number each |
+| 36 | `r_2_9_4` | 9 steps, four neighbours each |
+
+33 is just above the limit for writing out, and 4 doesn't divide it. A library would do 32 numbers quickly and the last one separately. tinygrad's default rules don't split off a rest like that. `PADTO` could make the range longer instead, but search tries that only for tensor cores, or when `BEAM_PADTO=1` is set.
+
+## Edge case 2: 16-bit numbers
+
+In 32 bits, all of these choices give the same result up to rounding in the last digits. In `bfloat16`, one choice changes more than that. A kernel that multiplies one pair at a time rounds every product to 16 bits before it adds it. A tensor core kernel doesn't.
+
+For one entry of a $64\times64$ product, the exact value is $-1.50227$:
+
+| Kernel | Result | |
+|---|---|---|
+| threads and loops | $-1.5234375$ | products rounded, then added in 32 bits |
+| tensor cores | $-1.5$ | the nearest `bfloat16` to the exact value |
+
+Of all 4,096 entries, 1,694 differ from the nearest `bfloat16` in the first kernel and none in the second. {doc}`The Qwen3 chapter <qwen3>` explains where the rounding comes from and how to avoid it.
+
 ## What this chapter leaves out
 
-`PADTO` makes a range longer so that it can be split, and skips the extra steps. `SWAP` exchanges two loops. `TC` uses tensor cores, special units on newer GPUs that multiply small matrices in one instruction. They need a GPU to try out, and this book was written without one.
+`PADTO` makes a range longer so that it can be split, and skips the extra steps. `SWAP` exchanges two loops. `TC` uses tensor cores, special units on newer GPUs that multiply small matrices in one instruction. {doc}`The first page <motivation>` shows a kernel that uses them, and {doc}`the GPU chapter <qwen3_gpu>` says when Qwen3 gets them.

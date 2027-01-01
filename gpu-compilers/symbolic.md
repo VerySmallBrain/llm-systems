@@ -6,6 +6,7 @@
 - Identities such as $x+0=x$ clean up the arithmetic that other passes leave behind.
 - Every node knows its smallest and largest possible value. That is enough to prove that many remainders, divisions and comparisons do nothing.
 - Rules that are only true for whole numbers are never applied to floats.
+- The chapter ends with two full traces: a position that is split into a row and a column, and the same position when the column can run past the end of its row.
 :::
 
 Source files: [uop/symbolic.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/uop/symbolic.py) and [uop/divandmod.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/uop/divandmod.py).
@@ -241,3 +242,57 @@ if self.op is Ops.CMPLT: return (s0_vmax<s1_vmin and not dtypes.is_float(dt), s0
 ```
 
 **Why can a float comparison never be proved true?** A float can be "not a number", which compares as false with everything, even when its limits suggest otherwise.
+
+## Full trace: split a position into row and column
+
+Flatten a (2, 8) tensor into 16 numbers and split it again. The position is $p=8i+j$, with $i$ from 0 to 1 and $j$ from 0 to 7. The split asks for the row, $p\ //\ 8$, and for the column, $p\bmod8$. The last column puts in $i=1$ and $j=5$, which is position 13.
+
+| Step | The row | The column | At position 13 |
+|---|---|---|---|
+| Start | $(8i+j)\ //\ 8$ | $(8i+j)\bmod8$ | $13\ //\ 8$ and $13\bmod8$ |
+| Limits of $p$ | 0 to 15 | 0 to 15 | 13 |
+| Limits of $p\ //\ 8$ | 0 to 1, so section 2.2 can't remove it | the same | 1 |
+| Factors 8 and 1, divided by 8 | remainders 0 and 1 | the same | |
+| Limits of $0\times i+1\times j$ | 0 to 7, which is always quotient 0 | the same | 5 |
+| Rule of section 2.3 | $1\times i+0\times j+0+0$ | $0\times i+1\times j+0+0$ | $1$ and $5$ |
+| `x * 1`, `x * 0`, `x + 0` | $i$ | $j$ | 1 and 5 |
+
+The whole division and the whole remainder are gone. One rule did the proof, and the small rules of sections 1.1 and 1.2 only cleaned up after it. In the recorded run that was five of them for the row and seven for the column.
+
+**Why is the proof done on $j$ and not on $p$?** The position crosses a multiple of 8 when $i$ changes, so the limits of $p$ prove nothing. But $8i$ is always a multiple of 8. Taken modulo 8 it disappears, and what remains can't cross.
+
+### Edge case: a column that can reach 8
+
+Now let $j$ run from 0 to 8, one step more. This happens when a window reads one number past its row. The same steps give a different end.
+
+| Step | The row | The column | At $i=1$, $j=8$ |
+|---|---|---|---|
+| Start | $(8i+j)\ //\ 8$ | $(8i+j)\bmod8$ | $16\ //\ 8$ and $16\bmod8$ |
+| Limits of $0\times i+1\times j$ | 0 to 8, which is quotient 0 or 1 | the same | 8 |
+| Section 2.3 | not proved, go on | not proved, go on | |
+| Take out the multiples of 8 | $j\ //\ 8+i$ | $j\bmod8$ | $1+1$ and $0$ |
+| End | $j\ //\ 8+i$ | $j\bmod8$ | 2 and 0 |
+
+The answer $i$ would have been wrong here: position 16 is in row 2. So a division and a remainder stay in the kernel, but they are smaller than before. The rule that did this is the last one in `fold_divmod_general()`:
+
+```python
+# uop/divandmod.py — fold_divmod_general()
+# factor_remainder: (d*x+y)//d -> x+y//d
+if y.vmin<0 or x.vmin<0: return None
+quo, rem = [], []
+for u in all_uops:
+  # i * 8 is an exact multiple of 8: i goes to quo. j is not: it goes to rem.
+  if (q:=u.divide_exact(y)) is not None: quo.append(q)
+  # ...
+  else: rem.append(u)
+
+if not quo: return None
+new_x = sum(rem)+x.const_like(0)
+if new_x.vmin<0: return None
+# MOD: (j + 0) % 8. DIV: (j + 0) // 8 + (0 + i).
+return new_x%y if d.op is Ops.MOD else new_x//y+sum(quo)
+```
+
+It needs no limit on how far $j$ goes, because $(8i+j)\ //\ 8=i+j\ //\ 8$ holds wherever $j$ ends. The code only asks that nothing is negative.
+
+The other side of the same coin is a comparison. With $j$ up to 7, $8i+j<16$ becomes `True`, and the check on the end of the tensor is gone. With $j$ up to 8, it stays.

@@ -6,9 +6,22 @@
 - C is a list of lines. The linearizer turns the graph into a list in which everything comes after what it needs.
 - Many orders satisfy the graph. Sorting by loop depth keeps each line in the outermost loop where it can be.
 - Loops that don't depend on each other get their nesting from `add_control_flow()`.
+- The chapter ends with full traces: the choices for the multiplication, one by one, and an edge case with two loops side by side.
 :::
 
 Source file: [codegen/late/linearizer.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/codegen/late/linearizer.py).
+
+## The rule in short
+
+A graph says what each node needs. A list also needs an order, so the linearizer has to answer one question for every two nodes that don't need each other: which comes first? It uses three rules.
+
+1. **Sources first.** If $v$ is a source of $u$, then $v$ comes before $u$. Breaking this rule gives a program that uses a number before it exists.
+2. **Outer before inner.** Let $n(u)$ be the number of loops that $u$ is inside. Of two nodes that are free to go in either order, the one with the smaller $n$ comes first, so it lands outside the other's loop.
+3. **Ties by kind.** With equal $n$, open memory and loads come early, and stores and the openings of loops come late. If even the kind is equal, the contents of the two nodes are compared, so the same graph always gives the same list.
+
+Together they give every node a key, $(n,\ \text{kind})$, and the list is the order closest to the sorted keys that still keeps rule 1. A node in the wrong place by rule 2 costs time if it only calculates, as it then runs in every step of a loop it doesn't need. If it writes to memory, it gives a wrong result, as the last section shows.
+
+One case is missing. Two loops may both be allowed inside each other, as $i$ and $j$ are here. The next section settles that first.
 
 ## Which loop goes inside which
 
@@ -166,6 +179,87 @@ for (int Lidx0 = 0; Lidx0 < 3; Lidx0++) {
 The total is set to 0 before each addition, so only the last product survives. $Y_{1,5}$ becomes $6\times1=6$ and not 8.
 
 So the loop number does two jobs. It makes the program fast, by moving lines outwards. It also makes it correct, by keeping a line out of loops that it doesn't use.
+
+## Full trace: the choices for $Y=XW$
+
+The list is built from the end, so the trace starts with the last line of the kernel. Each row takes one node. "Also ready" are the nodes that could have been taken too, because every user of theirs is already in the list. Constants and index arithmetic that stays in place are left out, and so are rows without a choice to make between lines of the C.
+
+| Taken | Key | Also ready | Where it ends up |
+|---|---|---|---|
+| `end` $i$ | (0, −5) | nothing | the last `}` |
+| `end` $j$ | (1, −5) | nothing | `}` |
+| store to $Y$ | (2, 1) | nothing | the last line inside $j$ |
+| load of the total | (2, −1) | $8i$ (1, 0), address of $Y$ (0, 0) | above the store |
+| `end` $k$ | (2, −5) | $8i$, address of $Y$ | `}` |
+| store to the total | (3, 1) | $8i$, address of $Y$ | the last line inside $k$ |
+| load of the total | (3, −1) | reads of $W$ and $X$ (3, −1), $8i$, address of $Y$ | inside $k$ |
+| read of $W$ | (3, −1) | read of $X$ (3, −1), **reset** (2, 1), $8i$, address of $Y$ | inside $k$ |
+| read of $X$ | (3, −1) | **reset** (2, 1), $8i$, addresses of $W$ and $Y$ | above the read of $W$ |
+| `range` $k$ | (3, 5) | **reset** (2, 1), $8i$, $3i$ (1, 0), three addresses | the line that opens the loop |
+| **reset** | (2, 1) | $8i$, $3i$, three addresses | above that loop |
+| `range` $j$ | (2, 5) | $8i$, $3i$, three addresses | opens $j$ |
+| $8i$, then $3i$ | (1, 0) | three addresses | between $i$ and $j$ |
+| `range` $i$ | (1, 5) | three addresses | opens $i$ |
+| three addresses | (0, −1) | `buffer` (0, −18) | above every loop |
+| `buffer`, then `param` | (0, −18), (0, −20) | nothing | the first lines |
+
+**Follow the reset.** It becomes ready as soon as the load of the total inside $k$ is placed, its last user. From then on it waits through three rows. At each of them a node with three loops is also ready, and three is more than the reset's two. When `range` $k$ is taken, the loop is open and nothing with three loops is left. Only then is the reset the latest node, so it lands directly above the loop.
+
+With the loop number replaced by 0, its key would be (0, 1) and the keys of the two reads (0, −1). A store is later than a load, so the reset would be taken before the reads, while the loop is still being filled. That is the broken kernel of the section above.
+
+$8i$ and $3i$ have a place between the loops over $i$ and $j$. In the C they have no line of their own, because {doc}`the renderer <cstyle>` writes a value that is used once inside the line that uses it.
+
+## Edge case: two loops side by side
+
+`X.sum(1) * W[:2].sum(1)` adds up a row of 3 numbers and a row of 8 numbers and multiplies the two sums. Both loops are inside $i$, and neither is inside the other. The graph doesn't say which comes first, and for the result it doesn't matter. But if the list mixed their lines, one loop could open inside the other.
+
+Before `add_control_flow()`, the two inner ranges are `range 3` and `range 8`, and neither mentions the other. It finds that the ends of both belong to the same outer loop, puts them in a row, and links each one to the one before. In this listing the constants are written in place of the nodes that hold them:
+
+```ini
+# the outer loop, i = 0, 1
+%2 = range 2
+# 3, but only after i is open
+%11 = after 3 %2
+# first inner loop
+%12 = range %11
+...
+# close the first inner loop
+%23 = end %22 %12
+...
+# 8, but only after the first inner loop has been closed
+%32 = after 8 %23
+# second inner loop
+%33 = range %32
+...
+%44 = end %43 %33
+```
+
+`%12` waits for the *opening* of $i$, because it is the first loop inside it. `%33` waits for the *end* of `%12`. That is the line `zip([k.src[1]] + order, order)` in the code: the pairs are (range $i$, first end) and (first end, second end).
+
+From then on, everything in the second loop comes after the first loop in every correct order. The C has one after the other:
+
+```c
+for (int Lidx2 = 0; Lidx2 < 2; Lidx2++) {
+  *(buf0+0) = 0.0f;
+  for (int Lidx0 = 0; Lidx0 < 3; Lidx0++) {
+    float val3 = (*(((float*)(val1))+((Lidx2*3)+Lidx0)));
+    *(buf0+0) = ((*(buf0+0))+val3);
+  }
+  *(buf1+0) = 0.0f;
+  for (int Lidx1 = 0; Lidx1 < 8; Lidx1++) {
+    float val4 = (*(((float*)(val2))+((Lidx2<<3)+Lidx1)));
+    *(buf1+0) = ((*(buf1+0))+val4);
+  }
+  *(((float*)(val0))+Lidx2) = ((*(buf0+0))*(*(buf1+0)));
+}
+```
+
+| Row | `buf0` after the first loop | `buf1` after the second | Written |
+|---|---|---|---|
+| 0 | $1+2+3=6$ | $1+0+2-1+0+3+1+2=8$ | 48 |
+| 1 | $4+5+6=15$ | $0+1-1+2+1-2+3-2=2$ | 30 |
+
+`buf0` keeps its 6 while the second loop runs, because the second sum has a cell of its own. Each reset is inside one loop, the one over $i$, and the lines it has to stay away from are inside two. So each lands directly above its own inner loop, as in the first trace.
 
 ## Complete source code
 

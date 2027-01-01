@@ -70,7 +70,7 @@ def match(self:UPat, uop:UOp, store:dict[str, UOp]) -> list[dict[str, UOp]]:
 
 ### Many rules, one node
 
-A `PatternMatcher` is a list of rules. The first one that fits wins, so their order matters. The simplification rules in {doc}`symbolic.py <symbolic>` alone number 125, and trying each of them on every node would be slow. Two shortcuts avoid most of the work.
+A `PatternMatcher` is a list of rules. They are tried in order, and the first one that fits and returns a different node wins, so their order matters. The simplification rules in {doc}`symbolic.py <symbolic>` alone number 125, and trying each of them on every node would be slow. Two shortcuts avoid most of the work.
 
 ```python
 # uop/ops.py — PatternMatcher.rewrite()
@@ -207,4 +207,4 @@ For our product, tinygrad runs 64 named passes, and 31 of them change something.
 
 Rules also combine. `symbolic + pm_simplify_valid` is a new list with the rules of both. A pass that creates clumsy arithmetic adds the simplification rules to its own, and cleans up while it works.
 
-The cost is that you can't follow the program by reading function calls. Running this one product makes more than 70,000 calls to tinygrad's own functions, and very few of them say anything about matrix multiplication. Read the graph before and after a pass instead. Setting `VIZ=1` shows exactly that in a browser.
+The cost is that you can't follow the program by reading function calls. Running this one product makes tens of thousands of calls to tinygrad's own functions, and very few of them say anything about matrix multiplication. Counted with a profiler, it was 49,492 calls with `NOOPT=1` after another kernel had already been compiled, and 95,460 in a fresh process, where the matchers also have to be written. Read the graph before and after a pass instead. Setting `VIZ=1` shows exactly that in a browser.

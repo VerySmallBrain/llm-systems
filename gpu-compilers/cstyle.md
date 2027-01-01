@@ -6,9 +6,24 @@
 - One rule for each kind of node returns a piece of text. The text of a node contains the text of its sources.
 - A value that is used once is written in place. A value that is used more often gets a name and its own line.
 - The languages for CPUs and GPUs are subclasses that replace a few words.
+- The chapter has a full trace of the multiplication's list, line by line, and an edge case with a value that is used twice.
 :::
 
 Source file: [renderer/cstyle.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/renderer/cstyle.py).
+
+## The rule in short
+
+Rendering is one function, $T$, from a node to text. It is defined by the operation and by the texts of the sources:
+
+$$
+\begin{aligned}
+T(a+b)&=\texttt{(}\,T(a)\,\texttt{+}\,T(b)\,\texttt{)}\\
+T(\text{load}(p))&=\texttt{(*}\,T(p)\,\texttt{)}\\
+T(\text{range }n)&=\texttt{Lidx}\ldots,\ \text{and a line }\texttt{for (...) \{}
+\end{aligned}
+$$
+
+Taken alone, this would repeat the text of a shared node at each place where it is used. So there is one exception: a value that is used more than once gets a line of its own, and $T$ of that node is then only its name.
 
 ## From a node to text
 
@@ -78,6 +93,7 @@ Some nodes ignore the count.
 | `load` from an array | always | the line fixes the moment of the read |
 | `load` of the total, used once | no | written as `*(buf0+0)` in the addition |
 | `index` | never | it is only an address, and `load` or `store` completes it |
+| `where`, a choice | always | the code excludes it from the values that stay in place, and gives no reason |
 | constant | never | `3` is shorter than a name |
 | `after` | no text at all | it only stated an order, and the list has one |
 
@@ -106,6 +122,62 @@ else:
 ```
 
 The names count upwards for each kind: `val0`, `val1` for loads, `alu0`, `alu1` for arithmetic, `buf0` for cells. A loop is called `Lidx` and its number.
+
+**Why do the numbers have gaps?** In larger kernels, `alu0` can be followed by `alu19`. Every statement takes a number from the `alu` counter, and that includes stores and the ends of loops. They have no name in the C, so their numbers never show.
+
+### Full trace: from the list to the lines
+
+This is the list for $Y=XW$, in order, without constants. The second column says how many nodes use the value. The third is what the renderer keeps in `r` for later nodes, and the last is the line it writes, if any. The loops over $i$, $j$ and $k$ are `Lidx1`, `Lidx2` and `Lidx0`.
+
+| Node | Used | Text kept in `r` | Line written |
+|---|---|---|---|
+| `param` | 1 | `args_24` | |
+| `buffer` | 3 | `buf0` | `float buf0[1];` |
+| `load` ×3 | 1 | `val0`, `val1`, `val2` | `unsigned long val0 = ...;` and two more |
+| `range` $i$ | 5 | `Lidx1` | `for (int Lidx1 = 0; Lidx1 < 2; Lidx1++) {` |
+| `mul` | 1 | `(Lidx1*3)` | |
+| `shl` | 1 | `(Lidx1<<3)` | |
+| `range` $j$ | 5 | `Lidx2` | `for (int Lidx2 = 0; Lidx2 < 8; Lidx2++) {` |
+| `after` | 1 | `buf0` | |
+| `index` | 1 | `(buf0+0)` | |
+| `store` | | | `*(buf0+0) = 0.0f;` |
+| `range` $k$ | 4 | `Lidx0` | `for (int Lidx0 = 0; Lidx0 < 3; Lidx0++) {` |
+| `add` | 1 | `((Lidx1*3)+Lidx0)` | |
+| `index` | 1 | `(((float*)(val1))+((Lidx1*3)+Lidx0))` | |
+| `load` | 1 | `val3` | `float val3 = (*(((float*)(val1))+((Lidx1*3)+Lidx0)));` |
+| `shl`, `add`, `index` | 1 each | `(((float*)(val2))+((Lidx0<<3)+Lidx2))` | |
+| `load` | 1 | `val4` | `float val4 = (*(((float*)(val2))+((Lidx0<<3)+Lidx2)));` |
+| `after`, `index` | 2 | `(buf0+0)` | |
+| `load` of the total | 1 | `(*(buf0+0))` | |
+| `mul` | 1 | `(val3*val4)` | |
+| `add` | 1 | `((*(buf0+0))+(val3*val4))` | |
+| `store` | | | `*(buf0+0) = ((*(buf0+0))+(val3*val4));` |
+| `end` $k$ | | | `}` |
+| `after`, `index`, `load` | 1 each | `(*(buf0+0))` | |
+| `add`, `index` | 1 each | `(((float*)(val0))+((Lidx1<<3)+Lidx2))` | |
+| `store` | | | `*(((float*)(val0))+((Lidx1<<3)+Lidx2)) = (*(buf0+0));` |
+| `end` $j$, `end` $i$ | | | `}` and `}` |
+
+**The text grows until a statement uses it.** `(Lidx1*3)` is kept after the loop over $i$ opens, goes into the `add`, then into the `index`, and appears on the page only in the line of `val3`. So the multiplication stands in the innermost loop, although {doc}`the linearizer <linearizer>` had placed it outside. Nothing is lost, because the C compiler moves it out again.
+
+**The total is an exception that has to be safe.** A load is normally a line, because its value must be fixed before a later store changes the memory. The total is loaded and stored in the same line, `*(buf0+0) = ((*(buf0+0))+...)`. Nothing can come between, as long as the loaded value is used only once. If it is used twice, as {doc}`a maximum does <lowering>`, it gets a line.
+
+### Edge case: a value used twice
+
+The kernel that divides each row by its sum reads $X[3i+j]$ and writes to the same position. One node, two users:
+
+| Node | Used | Text kept in `r` | Line written |
+|---|---|---|---|
+| `mul` | 1 | `(Lidx0*3)` | |
+| `range` | 2 | `Lidx1` | `for (int Lidx1 = 0; Lidx1 < 3; Lidx1++) {` |
+| `add` | **2** | `alu0` | `int alu0 = ((Lidx0*3)+Lidx1);` |
+| `index` | 1 | `(((float*)(val1))+alu0)` | |
+| `load` | 1 | `val4` | `float val4 = (*(((float*)(val1))+alu0));` |
+| `index` | 1 | `(((float*)(val0))+alu0)` | |
+| `mul` | 1 | `(val4*val3)` | |
+| `store` | | | `*(((float*)(val0))+alu0) = (val4*val3);` |
+
+Only the `add` differs from the trace above. Its text went into a line, and `r` holds the name, so both `index` nodes contain `alu0`. For row 1 and column 2 that line calculates $3+2=5$ once, and the position serves the read of 6 and the write of 0.4.
 
 ### The finished kernel
 

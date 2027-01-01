@@ -6,9 +6,32 @@
 - A node holds an operation, the nodes it reads and one extra value. Nothing else is stored.
 - Two nodes with the same three parts are the same Python object, so repeated work is shared without looking for it.
 - Shape, type and loops are calculated from a node's sources the first time they are needed.
+- The chapter ends with a full trace that builds $3i+k$ twice, and with two cases where an equal calculation does get a second node.
 :::
 
-Source file: [uop/ops.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/uop/ops.py). It is about 1,600 lines long. This chapter covers the node itself, and {doc}`the next one <rewrite>` covers how graphs are changed.
+Source file: [uop/ops.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/uop/ops.py). It is 1,934 lines long. This chapter covers the node itself, and {doc}`the next one <rewrite>` covers how graphs are changed.
+
+## The idea in equations
+
+A node is three things: an operation, a list of nodes, and one extra value.
+
+$$
+n=\bigl(\text{op},\ (s_1,\dots,s_m),\ \text{arg}\bigr)
+$$
+
+Every property $P$ of a node, such as its shape or its limits, is a function of the three parts and of the same property of its sources:
+
+$$
+P(n)=f_{\text{op}}\bigl(P(s_1),\dots,P(s_m),\ \text{arg}\bigr)
+$$
+
+And two nodes with equal parts are one object:
+
+$$
+\text{op}=\text{op}',\quad s_1\text{ is }s_1',\ \dots,\ s_m\text{ is }s_m',\quad\text{arg}=\text{arg}'\quad\Longrightarrow\quad n\text{ is }n'
+$$
+
+The three sections below take these one at a time.
 
 ## One node
 
@@ -97,6 +120,12 @@ This is called **hash consing**. It works from the bottom up. When $2+4$ is buil
 
 Add a number to itself, add the result to itself, and repeat 20 times. Do this to $3i+k$, and the expression written out in full has 8,388,607 nodes. The graph has 26: the original six, and one for each doubling. Each doubling reads the same node twice.
 
+The large number comes from counting a shared node again at each use. Written out, $3i+k$ has 7 nodes, because the 3 appears twice. Each doubling writes everything twice and adds one $+$:
+
+$$
+T_{m+1}=2\,T_m+1,\quad T_0=7\qquad\Longrightarrow\qquad T_{20}=2^{20}\times8-1=8{,}388{,}607
+$$
+
 Sharing also reaches the generated code. The kernel below divides each row by its sum, and reads and writes the same position. Its index is one node, so the C calculates it once.
 
 ```c
@@ -182,7 +211,9 @@ def __get__(self, x:UOp|None, owner=None):
   return x.__dict__[nm]
 ```
 
-**Why not let the function call itself?** Python stops after about 1,000 nested calls. A graph can be much deeper: a chain of 5,000 additions works here, because the waiting nodes are kept in an ordinary list.
+**Why not let the function call itself?** Python normally stops after 1,000 nested calls, and a graph can be much deeper. Here the waiting nodes are kept in an ordinary list, so the depth doesn't matter: the type, the shape and the ranges at the end of a chain of 20,000 additions are found without trouble.
+
+**The smallest and largest value are the exception.** They come from `_min_max`, which is an ordinary cached property. It is also calculated only once, but it does call itself for each source. tinygrad makes room for that by raising Python's limit to 10,000 calls, with `sys.setrecursionlimit(10000)` in `codegen/rangeify.py`. Asked for first at the end of a chain of additions, the limits are found for 4,991 additions, and 4,992 end in a `RecursionError`. The index arithmetic of a real kernel is far shorter than that.
 
 ## Visiting every node
 
@@ -216,3 +247,56 @@ def toposort(self, gate:Callable|None=None, enter_calls=False) -> dict[UOp, None
 ```
 
 This is one valid order out of many. Swapping $k$ and $i\times3$ would be just as correct. For checking or changing a graph, any valid order will do. For the final C program the choice matters, and that is a separate step.
+
+## Full trace: build 3i + k twice
+
+Every call that creates a node was recorded, with its key and with what the dictionary answered. `N0` to `N5` are names given here in the order of creation, and the nodes don't know them. First the expression is built once:
+
+| Python | Key: op, sources, arg | In the dictionary? | Result |
+|---|---|---|---|
+| `i = UOp.range(2, 0)` | `CONST`, (), 2 | no | new node `N0` |
+| | `RANGE`, (`N0`), (`LOOP`, 0) | no | new node `N1` |
+| `k = UOp.range(3, 2)` | `CONST`, (), 3 | no | new node `N2` |
+| | `RANGE`, (`N2`), (`LOOP`, 2) | no | new node `N3` |
+| `m = i * 3` | `CONST`, (), 3 | **yes** | `N2` again |
+| | `MUL`, (`N1`, `N2`), nothing | no | new node `N4` |
+| `e = m + k` | `ADD`, (`N4`, `N3`), nothing | no | new node `N5` |
+
+Seven calls made six nodes. The constant 3 was first the size of $k$'s loop, and the row length then received the same object.
+
+Now another part of the compiler builds the whole expression again, without knowing about the first time:
+
+| Python | Keys | Result |
+|---|---|---|
+| `i2 = UOp.range(2, 0)` | the same two | `N0`, `N1` |
+| `i2 * 3` | the same two | `N2`, `N4` |
+| `UOp.range(3, 2)` | the same two | `N2`, `N3` |
+| the sum | `ADD`, (`N4`, `N3`), nothing | `N5` |
+
+Seven calls, and no new node. Each call compares one operation, a short list of addresses and one small value. The comparison of two whole expressions never takes place, and still `e2 is e` is true.
+
+### Edge case: equal values, but two nodes
+
+Hash consing compares how a value is written, not what it is worth. Three examples with the same nodes:
+
+| Python | Key | Result |
+|---|---|---|
+| `k + m`, the other order | `ADD`, (`N3`, `N4`), nothing | new node `N6` |
+| `UOp.range(3, 7)`, another loop of 3 | `RANGE`, (`N2`), (`LOOP`, 7) | new node `N7` |
+| `UOp.range(3, 2)`, the same loop | `RANGE`, (`N2`), (`LOOP`, 2) | `N3` again |
+
+**`k + m` always equals `m + k`, so this is a missed chance.** {doc}`symbolic.py <symbolic>` repairs it by writing every index sum in one fixed order. After its rules have run on `N6`, the result is `N5`.
+
+**Two loops of 3 must stay different.** They count the same numbers, but not at the same time. If $k$ and another loop of 3 were one node, a double sum would become a walk along the diagonal. That is why a range carries a number of its own, here 2 and 7.
+
+### Edge case: change a node that others use
+
+Suppose that the row length should be 4 and not 3. `N4` can't be edited, because `N5` reads it.
+
+| Python | Key | Result |
+|---|---|---|
+| `UOp.const(4)` | `CONST`, (), 4 | new node `N8` |
+| `m.replace(src=(i, N8))` | `MUL`, (`N1`, `N8`), nothing | new node `N9` |
+| `e.replace(src=(N9, k))` | `ADD`, (`N9`, `N3`), nothing | new node `N10` |
+
+Three new nodes, and `N1` and `N3` are shared by both versions. The old `N5` still means $3i+k$, and its multiplication still reads the 3. In a deep graph every node from the change up to the top has to be created again in this way, and nothing else.
