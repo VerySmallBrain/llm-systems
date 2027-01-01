@@ -445,7 +445,7 @@ What is still needed is a way to know when a stage can be written again. `Pipeli
 
 With the TMA store, the accumulator is released after the store of the last of the four pieces has been issued. It could be released a little earlier: once the last `tcgen05.ld` has finished, everything the epilogue still needs is in registers. That would only save the end of the last piece, its conversion and the issue of its store, and the MMA warp usually has the other accumulator to work on anyway.
 
-With direct stores, [the other helper](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/python/CuTeDSL/cutlass/utils/gemm/sm100.py#L458-L463) does take that saving. It releases the accumulator right after the last load from tensor memory, before it converts the values and stores them.
+With direct stores, [the other helper](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/python/CuTeDSL/cutlass/utils/gemm/sm100.py#L458-L463) does take that saving. It releases the accumulator right after the last load from tensor memory, before it converts the values and stores them. Nothing in it waits for that load to finish first. By NVIDIA's own PTX manual that is a bug: see the box in stage 5 of {doc}`Beside NVIDIA's CuTe DSL <cute-dsl>`.
 
 ## Freeing tensor memory
 

@@ -68,7 +68,7 @@ Two sets of notes sit beside them:
 
 Walkthrough 6 can't quote its own code, because its repository has no licence. Its pages trace NVIDIA's {doc}`dense_gemm_persistent.py <gau-nernst/source>` instead, which has the same design. That file is the plain version of the block-scaled kernel in walkthrough 4.
 
-Walkthrough 4 comes before the other three because it is written in NVIDIA's CuTe DSL: its pages show the library's framework, its layouts, TMA atoms, pipelines and tile scheduler, before the three kernels that do the same by hand. Each of Pranjal's two kernels also has a page that sets it beside NVIDIA's CuTe DSL version, stage by stage: {doc}`the H100 one <pranjal-h100/cute-dsl>` and {doc}`the GB300 one <pranjal-nvfp4/cute-dsl>`.
+Walkthrough 4 comes before the other three because it is written in NVIDIA's CuTe DSL: its pages show the library's framework, its layouts, TMA atoms, pipelines and tile scheduler, before the three kernels that do the same by hand. Each of the three also has a page that sets it beside NVIDIA's CuTe DSL version, stage by stage: {doc}`the H100 one <pranjal-h100/cute-dsl>`, {doc}`gau-nernst's B200 one <gau-nernst/cute-dsl>` and {doc}`the GB300 one <pranjal-nvfp4/cute-dsl>`.
 
 ## Still to settle
 
@@ -155,6 +155,7 @@ Sizes and buffers <gau-nernst/sizes>
 Tensor trace <gau-nernst/tensor_trace>
 Scheduler <gau-nernst/scheduler>
 Pipelines <gau-nernst/pipelines>
+Beside NVIDIA's CuTe DSL <gau-nernst/cute-dsl>
 ```
 ```{toctree}
 :hidden:
