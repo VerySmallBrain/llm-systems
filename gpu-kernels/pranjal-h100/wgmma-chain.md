@@ -216,7 +216,7 @@ for (int block_k_iter = 1; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) 
 
 :::{page} The pipeline: two loops, kept in step by `full` and `empty`
 :number: 6
-:intro: In CUDA C++, the same threads load a K tile and then multiply it, so one loop does both. Pranjal gives the two jobs to different threads, so each job has its own loop, and they run at the same time. Shared memory holds 3 K tiles instead of 1, and each space has two barriers that keep the loops in step.
+:intro: In CUDA C++, the same threads load a K tile and then multiply it, so one loop does both. Pranjal adds a third warpgroup that only loads, so each job has its own loop, and the two run at the same time. Shared memory holds 3 K tiles instead of 1, and each space has two barriers that keep the loops in step.
 
 **Pranjal's kernel** (lines [364–365](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L364-L365), [384–387](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L384-L387) and [423–427](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L423-L427), trimmed)
 
@@ -237,7 +237,9 @@ if (wg_idx == 0) {
 }
 ```
 
-**The thread's number decides its job.** The kernel has 384 threads, which is 3 warpgroups. `wg_idx` says which one a thread is in. Warpgroup 0 does the loading, and only its first thread has anything to do. Warpgroups 1 and 2 do the multiplying. `--wg_idx` turns their 1 and 2 into 0 and 1, which is the `wg_idx` that picks the upper or lower 64 rows on page 5. The two `// ...` are page 5's two loops.
+**Pranjal adds 128 threads on purpose.** The block tile only needs 256. That is 2 warpgroups, one for the upper 64 rows and one for the lower 64, and they already cover every output with the right indices, just as they do in CUDA C++. But Pranjal launches 384 threads per block, with [`NUM_THREADS = 128*3`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L604). The extra warpgroup doesn't compute any outputs. It is there only to load, so that loading can carry on while the other two multiply.
+
+**The `if` sends each warpgroup to its job.** `wg_idx` is the thread's number divided by 128, so now it can be 0, 1 or 2. Warpgroup 0 goes into the first branch and does the loading, and only its first thread has anything to do. Warpgroups 1 and 2 go into the `else` and do the multiplying. Because the loader has taken number 0, their numbers are one too high. `--wg_idx` turns 1 and 2 back into 0 and 1, which is the `wg_idx` that picks the upper or lower 64 rows on page 5. The two `// ...` are page 5's two loops.
 
 **`qidx` picks one of 3 spaces.** In CUDA C++, shared memory holds one K tile, so the next one can't be loaded until every thread has finished with this one. Pranjal keeps room for `QSIZE = 3` of them, and `qidx` says which of the 3 spaces a K tile is in. `sA` is 3 tiles of A in a row, and `sB` is 3 tiles of B. So `qidx * BK * BM` jumps to the right tile of A, and `qidx * BK * BN` to the right tile of B. It is one more jump, in front of the ones on page 5. Each space also has its own two barriers, `full[qidx]` and `empty[qidx]`.
 
