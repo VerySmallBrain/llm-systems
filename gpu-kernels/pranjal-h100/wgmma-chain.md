@@ -113,11 +113,9 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
 
 **How many threads load the K tile in CUDA C++?** Start from page 1, where one warpgroup of 128 threads covers a 64 × 256 block tile. Here M has doubled, so there are 2 warpgroups, which is 8 warps, or 256 threads. `BK` has gone up 4 times, but that adds more passes, not more threads.
 
-You can also get there from the sizes. The block tile has $128 \times 256 = 2^{15}$ outputs. The register tile is $8 \times 4 = 2^5$, but each thread holds 4 layers of it, so that's $2^7$ outputs per thread. $2^{15} / 2^7 = 2^8 = 256$ threads.
+**The sizes give the same answer.** The block tile has $128 \times 256 = 2^{15}$ outputs. The register tile is $8 \times 4 = 2^5$, but each thread holds 4 layers of it, so that's $2^7$ outputs per thread. $2^{15} / 2^7 = 2^8 = 256$ threads.
 
-**What does each thread load?** The A tile has $128 \times 64 = 8192$ values. Shared between 256 threads, that's 32 values each, or 8 vectors of 4. In each round, every thread loads one vector, so a thread's next vector is 256 vectors further on. That's 1024 values, or 16 rows down the A tile.
-
-The B tile is twice as big, so each thread loads 16 vectors.
+**What does each thread load?** The A tile has $128 \times 64 = 8192$ values. Shared between 256 threads, that's 32 values each, or 8 vectors of 4. In each round, every thread loads one vector, so a thread's next vector is 256 vectors further on. That's 1024 values, or 16 rows down the A tile. The B tile is twice as big, so each thread loads 16 vectors.
 :::
 
 :::{page} Two warpgroups in code: TMA loads, 8 `wgmma` multiply
@@ -204,23 +202,20 @@ for (int block_k_iter = 1; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) 
 :target: ../../_images/swizzle-tile.svg
 ```
 
-**What is in one piece?** Pranjal's values are BF16, so each one is 2 bytes. A piece is 8 values next to each other along K, and 8 × 2 = 16 bytes. The swizzle moves whole pieces: the 8 values inside a piece stay together, in the same order.
-
-A row has 64 values, so it has 64 / 8 = 8 pieces, and 8 × 16 = 128 bytes.
+**What is in one piece?** Pranjal's values are BF16, so each one is 2 bytes. A piece is 8 values next to each other along K, and 8 × 2 = 16 bytes. The swizzle moves whole pieces: the 8 values inside a piece stay together, in the same order. A row has 64 values, so it has 64 / 8 = 8 pieces, and 8 × 16 = 128 bytes.
 
 **Why 128 bytes?** Shared memory has 32 banks, each 4 bytes wide, so 32 × 4 = 128 bytes is one full lap of the banks. A row of the tile is also 128 bytes, so every row starts again at bank 0. One piece covers 16 / 4 = 4 banks. Moving a piece to another place moves it to another 4 banks.
 
-The order is different in each of 8 rows. Here are 8 rows of A, one under the other. 8 columns of B look the same, with `n` in place of `m`:
+**The order changes from row to row.** It is different in each of 8 rows, and then the pattern starts again. Here are 8 rows of A, one under the other. 8 columns of B look the same, with `n` in place of `m`:
 
 ```{image} swizzle.svg
 :alt: Two grids of 8 rows by 8 places, with the banks of shared memory along the top. Without the swizzle, piece 0 is in banks 0 to 3 in every row. With it, piece k of row m goes to place k XOR (m % 8), so piece 0 runs down the diagonal and the 8 rows use all 32 banks.
 :target: ../../_images/swizzle.svg
 ```
 
-Nothing in the loops changes, because the swizzle is set in two other places:
+**Nothing in the loops changes.** The swizzle is set in two other places, one for TMA and one for `wgmma`. The two have to agree, so that `wgmma` undoes the shuffle TMA made.
 
-- **For TMA**, it is a setting in the tensor maps, `tensorMapA` and `tensorMapB`. The CPU makes those before the kernel starts, in [`create_tensor_map`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L32-L50), and the setting is `CU_TENSOR_MAP_SWIZZLE_128B`. C's tensor map has `CU_TENSOR_MAP_SWIZZLE_NONE`.
-- **For `wgmma`**, it is one bit in the descriptor, which tells the hardware how a tile is laid out. The `wgmma` function builds that in [`make_smem_desc`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L10-L18), just before it issues the instruction. The line `desc |= 1llu << 62` switches the bit on.
+**For TMA, it is a setting in the tensor maps.** The CPU makes `tensorMapA` and `tensorMapB` before the kernel starts, in [`create_tensor_map`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L32-L50), and the setting is `CU_TENSOR_MAP_SWIZZLE_128B`. C's tensor map has `CU_TENSOR_MAP_SWIZZLE_NONE`.
 
-The two have to agree, so that `wgmma` undoes the shuffle TMA made.
+**For `wgmma`, it is one bit in the descriptor.** The descriptor tells the hardware how a tile is laid out. The `wgmma` function builds it in [`make_smem_desc`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L10-L18), just before it issues the instruction. The line `desc |= 1llu << 62` switches the bit on.
 :::
