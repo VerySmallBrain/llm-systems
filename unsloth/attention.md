@@ -4,7 +4,8 @@
 :class: overview
 
 - Unsloth writes its own normalisation, rotation, projections and loss, but not attention. It passes queries, keys and values to a library and takes back one output per token and head.
-- At commit `808211931` the library is FlashAttention when `flash-attn` is installed and the GPU is an Ampere or newer, and xFormers otherwise. `pyproject.toml` adds `flash-attn` only in its install options whose names end in `_ampere`.
+- At commit `808211931` Unsloth calls `flash-attn` when it is installed and the GPU is an Ampere or newer, and xFormers otherwise. `pyproject.toml` adds `flash-attn` only in its install options whose names end in `_ampere`.
+- On an Ampere or newer GPU, FlashAttention computes the attention either way, because xFormers carries a copy of it and prefers it. xFormers' own kernel runs only on older GPUs.
 - Both libraries compute attention one tile at a time and keep only one number per query row for the backward pass. The backward pass rebuilds the attention weights instead of storing them.
 :::
 
@@ -80,9 +81,37 @@ FlashAttention never builds $P$. It splits the keys and values into blocks of $B
 | --- | --- | --- |
 | $m_i$ | one number per query | The largest score seen so far |
 | $l_i$ | one number per query | The sum of $e^{S_{ij}-m_i}$ over the keys seen so far |
-| $o_i$ | $d$ numbers per query | The output so far, already divided by $l_i$ |
+| $o_i$ | $d$ numbers per query | The sum of $e^{S_{ij}-m_i}v_j$ over the keys seen so far, not yet divided by $l_i$ |
 
-When a new block raises the maximum, everything computed so far is multiplied by $e^{m_{\text{old}}-m_{\text{new}}}$, so that all exponentials stay relative to the same maximum. {doc}`The FlashAttention notes <papers>` follow one query row with four scores through two blocks of two and get the same output as the softmax of all four at once.
+When a new block raises the maximum, both sums are multiplied by $e^{m_{\text{old}}-m_{\text{new}}}$, so that all exponentials stay relative to the same maximum. The new block's terms are then added. After the last block, $o_i$ is divided by $l_i$ once.
+
+**Why do the notes divide after every block?** {doc}`The FlashAttention notes <papers>` follow the first paper, which stores the output already divided by the sum so far. A divided output can't be rescaled by the exponential alone. It has to be multiplied by the old $l$ first, and divided by the new one afterwards.
+
+$$
+o_{\text{new}}=\frac{l_{\text{old}}\,e^{m_{\text{old}}-m_{\text{new}}}\,o_{\text{old}}+\sum_{j\in\text{block}}e^{S_{ij}-m_{\text{new}}}v_j}{l_{\text{new}}}.
+$$
+
+Version 2 of the library, the one that runs here, avoids the repeated multiplication and division by keeping the undivided sum. Take the notes' example, one query row with four scores in two blocks of two.
+
+| After | $m$ | $l$ | $o$, undivided (the library) | $o$, divided (the notes) |
+| --- | --- | --- | --- | --- |
+| Block 1 | $2$ | $1.368$ | $(1,\ 0.368)$ | $(0.731,\ 0.269)$ |
+| Block 2 | $3$ | $1.585$ | $(1.532,\ 1.135)$ | $(0.966,\ 0.716)$ |
+| The last division | | | $(0.966,\ 0.716)$ | Already done |
+
+Both give the softmax of all four scores at once.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** The table said that $o_i$ is already divided by $l_i$, and the text below it multiplied everything by $e^{m_{\text{old}}-m_{\text{new}}}$.
+
+**Corrected:** That factor alone is right only for the undivided sum. With a divided $o$, the example would end at $(0.904,\ 0.693)$ instead of $(0.966,\ 0.716)$.
+
+**The trap:** The paper and the library each have a consistent rule. Taking the table from one and the update from the other reads just as smoothly, and only putting numbers in shows the difference.
+:::
+
+**Which loop is on the outside?** The notes load one key block and pass every query block through it. In version 2.3.2, one group of 128 GPU threads owns one block of queries in one head and goes through the key blocks that those queries can see, so $m$, $l$ and $o$ can stay in registers until the block is finished. On an A100, with a causal mask and heads of 128 features, a tile is 128 queries by 64 keys. P's five tokens fit in a single tile per head, so nothing is ever rescaled. A sequence of 2,048 tokens has $16\times32=512$ tiles per head, and the causal mask leaves $2+4+\dots+32=272$ of them to compute.
 
 At the end, each query row keeps only
 
@@ -194,7 +223,27 @@ from xformers import __version__ as xformers_version
 | `cu118_ampere`, `cu121_ampere`, `cu118_ampere_torch211`, `cu121_ampere_torch211`, `colab_ampere` | Yes | Yes |
 | `kaggle`, `conda` | No | No |
 
-With `kaggle` or `conda`, the environment has to provide xFormers itself, because `_utils.py` imports it in every case and the import fails without it. FlashAttention runs only where `flash-attn` is installed and the GPU has compute capability 8 or more. On a T4 or a V100, xFormers runs even with `flash-attn` installed. `from_pretrained()` prints the choice, as `FA = True` or `FA = False`.
+With `kaggle` or `conda`, the environment has to provide xFormers itself, because `_utils.py` imports it in every case and the import fails without it. Unsloth calls `flash-attn` only where it is installed and the GPU has compute capability 8 or more. On a T4 or a V100, it calls xFormers even with `flash-attn` installed. `from_pretrained()` prints the choice, as `FA = True` or `FA = False`.
+
+**Does `FA = False` mean that FlashAttention doesn't run?** No. `memory_efficient_attention()` is a dispatcher. It holds a list of kernels and uses the first one that accepts the inputs. The version in Unsloth's install options, 0.0.22.post7, ships a compiled copy of FlashAttention 2.3.2 and tries it first. A comment in Unsloth's own xFormers branch, quoted below, says the same: "Also has Flash Attention v2 dispatching".
+
+| GPU | `flash-attn` installed? | Unsloth calls | What computes attention |
+| --- | --- | --- | --- |
+| T4, V100 | Either | xFormers | xFormers' own kernel, CUTLASS |
+| A100, RTX 30xx, RTX 40xx | No | xFormers | FlashAttention 2.3.2, from xFormers |
+| A100, RTX 30xx, RTX 40xx | Yes | `flash_attn_func()` | FlashAttention, from `flash-attn` |
+
+The first two rows come from running xFormers' dispatcher itself on P's shapes, strides and types, with the GPU's capability reported as 7.0, 7.5, 8.0, 8.6 and 8.9. That needs no GPU, because the dispatcher looks only at the description of the inputs. On the older two it chose `cutlassF` forwards and `cutlassB` backwards. On the other three it chose `flshattF@v2.3.2` and `flshattB@v2.3.2`, in `bfloat16` and in `float16`. It also explains a line in [Unsloth's own benchmark](https://www.unsloth.ai/blog/mistral-benchmark), which found no noticeable effect from switching to FlashAttention.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** FlashAttention runs only where `flash-attn` is installed. Otherwise attention runs in xFormers, which is something else.
+
+**Corrected:** `flash-attn` decides which package Unsloth calls. On a recent GPU both packages run FlashAttention.
+
+**The trap:** `HAS_FLASH_ATTENTION` looks like the name of an algorithm and is the name of an import. Unsloth's code can't show what a library does with the call, so this had to be read in xFormers.
+:::
 
 #### Build the causal mask once per step
 
@@ -311,7 +360,7 @@ if n_groups != 1:
 pass
 ```
 
-**Which branch does each run take?** In the first run, gradients are switched off, so the norm's output `hidden_states` doesn't require a gradient and the queries are grouped. In the second run they are switched on, and the keys and values are copied out to one per query head. The comments in the source name the reason: the xFormers version Unsloth targeted could run the grouped layout forwards but not backwards.
+**Which branch does each run take?** In the first run, gradients are switched off, so the norm's output `hidden_states` doesn't require a gradient and the queries are grouped. In the second run they are switched on, and the keys and values are copied out to one per query head. The comments in the source name the reason: the xFormers version Unsloth targeted could run the grouped layout forwards but not backwards. Its dispatcher confirms it. For the grouped layout it found a forward kernel on every GPU above, and no backward kernel on any.
 
 The run on a small model with 4 query heads and 2 key and value heads confirmed both: the first calls received tensors of shape $(1,5,2,2,16)$, the second $(1,5,4,16)$, and the gradients matched Hugging Face's.
 
@@ -328,4 +377,4 @@ Unsloth's unmodified code at this commit ran one training step on a CPU, on a Ll
 
 With one sign in the norm's backward kernel reversed on purpose, the largest difference rose to 0.064, so the comparison can fail.
 
-This checks Unsloth's side of the call: the layout, the mask, the grouping and which run takes which branch. It doesn't check xFormers or FlashAttention themselves. {doc}`The FlashAttention notes <papers>` check the algorithm they implement against autograd.
+This checks Unsloth's side of the call: the layout, the mask, the grouping and which run takes which branch. It doesn't check xFormers or FlashAttention themselves. {doc}`The FlashAttention notes <papers>` check the algorithm they implement against autograd. Their compiled kernels haven't been run, because they need a GPU. What is said above about version 2.3.2 comes from its source, `flash_fwd_kernel.h` and `flash_fwd_launch_template.h`.

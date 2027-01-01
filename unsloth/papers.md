@@ -2,7 +2,7 @@
 
 Raw material for this course: reading notes, transcribed as they were written, with one correction to why **Br** is capped.
 
-**Where this fits in the course.** Unsloth doesn't write attention itself. At commit `808211931` it hands queries, keys and values to a library: xFormers' `memory_efficient_attention` by default, or `flash_attn_func` when the `flash-attn` package is installed and the GPU is an Ampere or newer. {doc}`The attention chapter <attention>` follows that call with P's shapes. Both libraries compute attention tile by tile, as described below, and both bring their own backward pass. The derivations on this page are that backward pass, written out by hand.
+**Where this fits in the course.** Unsloth doesn't write attention itself. At commit `808211931` it hands queries, keys and values to a library: xFormers' `memory_efficient_attention` by default, or `flash_attn_func` when the `flash-attn` package is installed and the GPU is an Ampere or newer. {doc}`The attention chapter <attention>` follows that call with P's shapes. On an Ampere or newer GPU, xFormers runs its own copy of FlashAttention, so the algorithm below is used either way. Both libraries compute attention tile by tile, as described below, and both bring their own backward pass. These notes follow the first paper's loop order and its divided output. The attention chapter shows what version 2 of the library does differently, with the same result. The derivations on this page are that backward pass, written out by hand.
 
 ## FlashAttention
 
