@@ -1,12 +1,42 @@
 # nano-vLLM original draft
 
-This is my first attempt at understanding the repo. I wrote it before I found the technique behind the rest of this course, which is to one-shot the irreducible files first and then build up from them. It also collects all the source files in one place.
+On my first attempt at understanding nano-vLLM, I copied all 21 Python files into Notion. Whenever I got stuck, I asked ChatGPT about the lines I was reading and saved the answer under the corresponding file. I’ve kept those exchanges below because they show how much context I was missing.
 
-**The questions and answers on this page show what to avoid.** They are missing a lot of contextual understanding, because of the way I asked. Each prompt was about one small part of the code on its own, so each answer explains that part without what comes before it or after it. What they show is a weak, intermediate understanding, and the final output should not look like this.
+Take `value.stride(0)`. I could explain what it meant. **I still couldn’t tell you what number nano-vLLM actually passed to the kernel.**
 
-For example, the answer about `value.stride(0)` says that the distance from one token to the next is `256` for a contiguous tensor. In the real kernel, `value` is a slice of a packed tensor that also holds the queries and keys, so with the same sizes the distance is `1024`. That is the reason the stride has to be passed, and the answer never gets to it. The {doc}`attention.py <attention>` chapter does, because it follows the values from the layer before.
+The answer below works through a contiguous tensor. With two value heads of 128 features per token, the next token’s values begin 256 elements later. But was the tensor I was looking at contiguous? I’d asked about the kernel in isolation, so the answer never went back to the code that produced the tensor.
 
-The {doc}`methodology <methodology>` page has the prompt I used instead.
+## Why I started again with the layers
+
+On my second attempt, I realised that the layers were the irreducible parts of the model. So I asked ChatGPT to identify the **irreducible files** in the repo and draft one chapter per file using the source and my earlier questions. I left the wrappers and the scheduling of requests for later.
+
+What did I mean by *irreducible*? I could take one query head of one token and work out how {doc}`rotary_embedding.py <rotary_embedding>` rotates its 128 features without knowing how the scheduler chose that token. Once I understood the rotation, I could go back to {doc}`qwen3.py <qwen3>` to see where the head came from and what happened to it next.
+
+The same approach answered my question about the stride. With Qwen3-0.6B split across four GPUs, each GPU packs 512 query features, 256 key features and 256 value features into one row per token. `split()` creates three views of the same tensor. The values stay in place when the queries and keys are rotated.
+
+Advance 256 elements from the first value of one token and you land on the next token’s **first query feature**. To reach its **first value**, you have to advance 1024 elements. The kernel in {doc}`attention.py <attention>` needs both numbers. It copies 256 values per token with a source stride of 1024.
+
+## How the questions became the chapter structure
+
+I borrowed a habit from writing my RLHF notes. I’d question each step in a derivation and only ask ChatGPT to put the explanation together once I could follow the argument.
+
+I could organise the Qwen3 forward pass around three questions. *How do we construct the attention heads? How do they compute attention? How do we get from the attention output to a score for every token in the vocabulary?*
+
+Each question became a heading. The steps in its mathematical answer became numbered subsections. I asked for the code explanation to follow the same questions and numbering. Sections 2.2–2.4 derive the attention scores, turn them into weights and use the weights to combine the values. In the implementation, `o = self.attn(q, k, v)` covers all three steps.
+
+I actually worked through `qwen3.py` before {doc}`linear.py <linear>`. Qwen showed me which projections I needed to understand. In the course, `linear.py` comes first so that when we encounter those projections in Qwen, we already know how each GPU computes its share.
+
+For {doc}`sequence.py <sequence>`, the questions came straight from the code. How many tokens does the request contain? How many already have keys and values in the cache? How many will the model process next? I saved the task of following those counts through the entire engine for the {doc}`execution traces <trace_ordinary>`.
+
+## What I could generate in one shot
+
+I wanted the first draft of the next chapter to answer the questions I kept having to ask about the last one. So I turned them into instructions. *Show me the tensor before and after the operation. Tell me what each index refers to. Use the same Qwen3 example so I can follow the numbers from one file to the next.*
+
+I also went through {doc}`embed_head.py <embed_head>` section by section with Sol Instant, saving the original passage, the revision I preferred and why. One edit kept the numbers and explained what a “vocabulary row” represented. Each of the four GPUs stores the embeddings for 37984 vocabulary entries. Each vector retains all 1024 features.
+
+For some of the later chapters, I gave GPT Astra the {doc}`one-shot prompt <methodology>`, the full source, the preceding chapters and those examples. I asked it to identify the questions for the new file, check its explanation against the code and make a separate pass over the prose.
+
+**One shot meant a first draft of one chapter.** I still read it against the source, worked through the numbers and asked follow-up questions. If an answer filled a gap, I put it back into the chapter where I’d got stuck. If the same gap kept appearing across chapters, I changed the prompt.
 
 **Source and licence.** All the code on this page is from [nano-vLLM](https://github.com/GeeeekExplorer/nano-vllm) by Xingkai Yu, copyright (c) 2025 Xingkai Yu, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-nano-vllm). These are all 21 of its Python files, unchanged, at commit [`bb823b3`](https://github.com/GeeeekExplorer/nano-vllm/tree/bb823b3e06983d71485a8e1f23715ebd87d98ef8) from 26 April 2026.
 
