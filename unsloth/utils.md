@@ -343,6 +343,35 @@ fx(get_ptr(None), get_ptr(W), ptr_out_absmax, get_ptr(out),
 
 **What if `dtype` is `torch.float32`?** `from_pretrained()` accepts it, but there are only two functions to choose from here, and both write 16-bit values. The `else` branch writes 2-byte numbers into a tensor that expects 4 bytes each. They fill only the first half of its memory, and the second half keeps whatever was there before. So the weights are wrong, and nothing raises an error. Running Unsloth's code with bitsandbytes' kernels and `dtype = torch.float32` showed it: the loss of the same five tokens changed from one run to the next, and in some runs it was NaN. In 4 bits, use one of the two 16-bit formats.
 
+:::{admonition} Bug
+:class: bug
+
+Wrong weights, with no warning, when a 4-bit model is loaded in 32 bits.
+
+**What goes wrong, and when.** It happens with `load_in_4bit = True` and `dtype = torch.float32`, which `from_pretrained()` accepts. `fast_dequantize()` allocates 4 bytes for each weight and then calls a bitsandbytes function that writes 2. Half of the matrix is misread, and the other half is whatever was in memory before. In four runs on the same five tokens, the loss was 4.93, 4.85, NaN and NaN. `bfloat16` and `float16` are not affected.
+
+**The lines at fault.** They are in `fast_dequantize()`, in `kernels/utils.py`. Everything that isn't `float16` is treated as `bfloat16`.
+
+```python
+fx = cdequantize_blockwise_fp16_nf4 if dtype == torch.float16 else \
+     cdequantize_blockwise_bf16_nf4
+```
+
+**The fix.** bitsandbytes also has a function that writes 32-bit values. Load it at the top of the file, beside the other two, and choose it.
+
+```python
+cdequantize_blockwise_fp32_nf4 = bnb.functional.lib.cdequantize_blockwise_fp32_nf4
+
+fx = cdequantize_blockwise_fp16_nf4 if dtype == torch.float16 else \
+     cdequantize_blockwise_fp32_nf4 if dtype == torch.float32 else \
+     cdequantize_blockwise_bf16_nf4
+```
+
+**How sure.** Sure. Unsloth's own code ran with bitsandbytes' own 4-bit kernels, compiled for a CPU. With the fix, the loss was 4.8717 every time, and every adapter's gradient agreed with 64-bit maths to about one part in a million. The current version of Unsloth chooses between the same three functions. It was not run on a GPU, where the leftover memory would hold different values and the loss would be wrong in a different way.
+
+Found by Claude.
+:::
+
 #### Transpose without transposing
 
 **The last line returns either `out` or `out.t()`. How does it decide?**

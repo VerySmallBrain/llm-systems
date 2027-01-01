@@ -63,6 +63,46 @@ git checkout 808211931
 
 Use this version for reading and the current one for training. This one supports Llama and Mistral models only. Six files have no chapter. `pyproject.toml` lists the dependencies, `unsloth/__init__.py` picks GPU 0 and checks PyTorch, bitsandbytes and Triton, and the other two `__init__.py` files only export names. `models/mistral.py` repeats `llama.py` with a sliding window added, and `models/dpo.py` only changes how a notebook shows progress. It is imported every time all the same, and through Transformers it needs IPython, which none of the install options lists. Outside a notebook, `import unsloth` stops with `No module named 'IPython'` until that package is installed. {doc}`The attention chapter <attention>` uses `pyproject.toml` to find out which attention library is installed.
 
+:::{admonition} Bug
+:class: bug
+
+`import unsloth` stops in a plain Python script, because of a file that is only for notebooks.
+
+**What goes wrong, and when.** Without the IPython package, the first import ends with `No module named 'IPython'`. A notebook always has IPython, so the error only shows in a script or on a server. None of Unsloth's install options lists the package.
+
+**The lines at fault.** They are at the top of `models/dpo.py`, which is imported with everything else. The Transformers file they name imports IPython on its first lines.
+
+```python
+from transformers.utils.notebook import (
+    IntervalStrategy,
+    NotebookTrainingTracker,
+    NotebookProgressCallback,
+)
+```
+
+**The fix.** Let the import fail. The names are only used inside a notebook.
+
+```python
+try:
+    from transformers.utils.notebook import (
+        IntervalStrategy,
+        NotebookTrainingTracker,
+        NotebookProgressCallback,
+    )
+    HAS_NOTEBOOK = True
+except ImportError:
+    HAS_NOTEBOOK = False
+```
+
+Without changing the file, `pip install ipython` also works.
+
+**How sure.** Sure. The import failed with IPython blocked and worked with this change. Unsloth made the same change on 3 March 2024.
+
+Found by Claude.
+:::
+
+Three more bugs in this version are boxed on the pages that they belong to. Two are in `llama.py`: [prompts of different lengths get wrong completions](llama.md#leave-the-padding-in) when they run together, and [several new tokens that join a cache at once](llama.md#generate-one-token-at-a-time) get wrong logits. The third is in `utils.py`: [a 4-bit model loaded in 32 bits](utils.md#expand-the-weights) gets wrong weights. Smaller faults stay in the text of the chapters.
+
 ## How the chapters were checked
 
 Unsloth needs an NVIDIA GPU. For these chapters its unmodified code was run on a CPU instead, with stand-ins for the parts that need one.

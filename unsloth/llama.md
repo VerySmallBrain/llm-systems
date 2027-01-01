@@ -759,6 +759,63 @@ Suppose a second example with three tokens joins P's batch. It is padded to five
 
 **Can this version generate completions for two prompts of different lengths at once?** Not correctly. A batch of prompts has to end together, so that the first new token follows the last real one, and that means padding on the left. `generate()` sends an attention mask and the right positions for that, but this file drops the mask, and from the second new token on it replaces the positions with a plain count that includes the padding. On the small Llama, in 32 bits, a prompt of three tokens got the completion 83, 106, 79, 59 when it was run alone. Padded to five and run beside a longer prompt, it got 98, 51, 76, 64. The longer prompt, which had no padding, got the same completion both times. Nothing warned about it. With this version, generate one prompt at a time, or group prompts of equal length.
 
+:::{admonition} Bug
+:class: bug
+
+Wrong completions, with no warning, when prompts of different lengths run together.
+
+**What goes wrong, and when.** To run as one batch, the shorter prompts are padded on the left, and `generate()` sends an attention mask that marks the padding. Unsloth accepts the mask and never uses it. The tokens of a shorter prompt then attend to the padding in front of them, and from the second new token on their positions count the padding too. On a small Llama, a three-token prompt got the completion 83, 106, 79, 59 alone and 98, 51, 76, 64 beside a five-token prompt. A prompt run alone isn't affected, nor is the longest prompt in a batch. Training with padding on the right isn't either.
+
+**The lines at fault.** They are in `models/llama.py`. `models/mistral.py` has the same two branches.
+
+```python
+# LlamaAttention_fast_forward()
+# One of these two branches always runs,
+# and neither is given attention_mask.
+if (not HAS_FLASH_ATTENTION):
+    # ...
+    A = xformers_attention(Q, K, V, attn_bias = causal_mask)
+elif HAS_FLASH_ATTENTION:
+    # ...
+    A = flash_attn_func(Q, K, V, causal = True)
+else:
+    # ... the only call that takes the mask
+    A = scaled_dot_product_attention(Q, K, V, attn_mask = attention_mask, is_causal = False)
+
+# LlamaModel_fast_forward()
+# With a cache, the caller's positions are
+# replaced by a plain count.
+if (past_key_values_length != 0):
+    position_ids = torch.arange(
+```
+
+`LlamaAttention_fast_forward_inference()`, which handles each later token, has no argument for the mask at all.
+
+**The fix.** Use the third branch when there is padding, give the mask to the one-token function, and keep the caller's positions.
+
+```python
+# LlamaAttention_fast_forward()
+use_mask = attention_mask is not None and \
+           (padding_mask is not None or kv_seq_len != q_len)
+if (not use_mask) and (not HAS_FLASH_ATTENTION):
+    # ...
+elif (not use_mask) and HAS_FLASH_ATTENTION:
+    # ...
+
+# LlamaAttention_fast_forward_inference(),
+# with attention_mask as a new argument.
+# Just before the softmax:
+if attention_mask is not None: A = A + attention_mask
+
+# LlamaModel_fast_forward()
+if (past_key_values_length != 0) and position_ids is None:
+```
+
+**How sure.** Sure that the completions are wrong. Unsloth's own code gave them on two small Llamas, where Transformers alone gave each prompt the same completion in a batch as by itself. With the fix, Unsloth's completions matched those of Transformers. This ran on a CPU, in 32 bits, with PyTorch's attention and the same causal mask in place of the two libraries, and not on a GPU. For Mistral the lines were read and not run. Calling it a bug is a judgement. Ignoring the mask is a deliberate shortcut for training, and the README of this version only shows training. But the model still accepts the mask, and nothing says that it is ignored. Unsloth started to change this on 29 January 2024, in a commit named "Fix inference attention mask".
+
+Found by Claude.
+:::
+
 ### Keep every example within the length limit
 
 `from_pretrained()` stores the limit as `max_seq_length` on the model. For P that is the model's own 4096, not the 2048 of the script, as the table under [Load the frozen weights in 4 bits](#load-the-frozen-weights-in-4-bits) shows. **What happens to an example that is longer?** `LlamaModel_fast_forward()` prints a warning and cuts the input. Take a limit of 8 and an example of 12 tokens.
@@ -953,6 +1010,52 @@ return A, (Kn, Vn)
 ```
 
 One query is compared with six keys. The docstring above this function gives the same argument as {doc}`attention.py <../nano-vllm/attention>`. Earlier rows of the attention result can't change, so one new query and the stored keys and values are enough. No causal mask is needed, because all six keys are at or before position 5.
+
+:::{admonition} Bug
+:class: bug
+
+Wrong logits, with no warning, when several new tokens join a cache at once.
+
+**What goes wrong, and when.** Suppose three tokens are in the cache and two more arrive together, as they do when the next message of a chat is added to a cache that was kept. xFormers now gets two queries and five keys, and its causal mask counts from the first key. The token at position 3 sees only key 0, and the token at position 4 sees only keys 0 and 1. They should see four keys and five. On a small Llama, the logits were off by up to 0.374, when the largest was 0.511. If the model has fewer key heads than query heads, it stops with a shape error instead. A `generate()` call that starts with an empty cache isn't affected, because it processes the whole prompt first and then one token at a time.
+
+**The lines at fault.** They are in `LlamaAttention_fast_forward()`, in `models/llama.py`.
+
+```python
+# Only a single new token goes to the function
+# written for the cache.
+if use_cache and past_key_value is not None and q_len == 1:
+# ...
+
+# K holds the cache as well by now, so its
+# length is kv_seq_len and not q_len.
+K = K  .view(bsz, q_len, n_kv_heads,        1, head_dim)
+# ...
+
+# A lower triangle that starts at the first key.
+A = xformers_attention(Q, K, V, attn_bias = causal_mask)
+```
+
+**The fix.** When there are more keys than queries, use the third branch of the function, which takes the full mask. There, the shared heads have to be repeated with the length that includes the cache.
+
+```python
+use_mask = attention_mask is not None and \
+           (padding_mask is not None or kv_seq_len != q_len)
+if (not use_mask) and (not HAS_FLASH_ATTENTION):
+    # ...
+elif (not use_mask) and HAS_FLASH_ATTENTION:
+    # ...
+else:
+    if n_groups != 1:
+        K = K[:, :, None, :, :].expand(bsz, n_kv_heads, n_groups, kv_seq_len, head_dim)
+        V = V[:, :, None, :, :].expand(bsz, n_kv_heads, n_groups, kv_seq_len, head_dim)
+        K = K.reshape(bsz, n_heads, kv_seq_len, head_dim)
+        V = V.reshape(bsz, n_heads, kv_seq_len, head_dim)
+```
+
+**How sure.** Sure for xFormers. The wrong logits and the shape error both came from Unsloth's own code. With the fix, the two steps agreed with one pass over all five tokens to within $2\times10^{-7}$, on both models. This ran on a CPU, in 32 bits, with PyTorch's attention and xFormers' own mask in place of its kernel, and not on a GPU. If the `flash_attn` package is installed, its version decides. From 2.1 on, its causal mask counts from the last key, which is right here as long as there is no padding. That was read in its source and not run.
+
+Found by Claude.
+:::
 
 **How does the storage differ from nano-vLLM's?** `torch.cat()` allocates a longer tensor and copies the whole cache on every step. nano-vLLM reserves blocks in advance and writes each new row into place. That is a reason to train with one and serve with the other.
 
