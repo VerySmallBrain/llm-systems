@@ -61,6 +61,12 @@ A model trained with LoRA has to be merged before nano-vLLM can serve it, becaus
 
 ```{toctree}
 :hidden:
+
+Complete source at 808211931 <source>
+```
+
+```{toctree}
+:hidden:
 :caption: Part I, Model
 
 llama.py: taking over the model <llama>
