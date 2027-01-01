@@ -5,7 +5,7 @@
 
 - The loss for one token is the log of a sum over the vocabulary, minus one logit.
 - Its gradient is the predicted probabilities, with 1 taken away from the correct token.
-- The gradient is written over the logits, so the largest tensor in the model never needs a second copy.
+- The gradient is written over the logits, so the loss and its gradient never need a second tensor of that size.
 :::
 
 Source file: [kernels/cross_entropy_loss.py](https://github.com/unslothai/unsloth/blob/808211931/unsloth/kernels/cross_entropy_loss.py).
@@ -152,7 +152,7 @@ Section 1.3 and 1.4 together. The division by $p_y$ that Section 1.3 avoids neve
 | loss | $2.6\times10^{-8}$ | $9.3\times10^{-8}$ |
 | $dx$ | $9.3\times10^{-8}$ | $3.2\times10^{-7}$ |
 
-The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
+**In `bfloat16`, convert first.** Given `bfloat16` logits, the line above returns the loss in `bfloat16` too: 10.6875, where the 64-bit loss was 10.69497. With `logits.float()` in front, as Hugging Face writes it, tinygrad's loss was 10.69497 and $dx$, rounded back to `bfloat16`, had the same bits as Unsloth's in all 485 values. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
 :::
 
 ## Source code and implementation
@@ -529,7 +529,33 @@ def backward(ctx, dlosses):
 
 The LM head's backward pass takes the gradient from here. The final norm and the LM head are frozen, so the only thing they need to pass on is the gradient of their input.
 
-**What does the caller's `outputs.logits` contain now?** The gradient as well. The model returned that tensor to the trainer, and both names refer to the same memory. Comparing it before and after `loss.backward()` confirms this. If you want the logits for a metric, copy them before the backward pass.
+**Why does the kernel take a stride for `dlosses`, which has one number for each row?** Because those five numbers aren't five numbers in memory. `loss.sum()` sends the same gradient to every row, and PyTorch stores it once. In the run, `dlosses` had shape $(5)$ and a stride of 0. Each program computes `row_idx * dloss_row_stride`, which is 0 for all of them, and reads the same $1/3$. With a stride of 1 written into the kernel, programs 1 to 4 would read whatever lies after it.
+
+**Why three return values for two inputs?** `forward()` receives `logits` and `labels`. The labels are integers and have no gradient, so their place holds `None`. The third `None` matches no input. PyTorch allows extra values at the end if they are `None`, and drops them.
+
+**What does the caller's `outputs.logits` contain now?** That depends on who calls the model. In a training loop of your own, it holds the gradient as well. The model returned that tensor, and both names refer to the same memory. Comparing it before and after `loss.backward()` confirms this. If you want the logits for a metric, copy them before the backward pass.
+
+With Hugging Face's trainer and `bf16 = True`, it still holds the logits. The trainer asks Accelerate to prepare the model, and Accelerate wraps the whole forward pass in a function that converts every 16-bit output to 32 bits.
+
+```python
+# accelerate/utils/operations.py, version 0.25.0 — ConvertOutputsToFp32
+def __call__(self, *args, **kwargs):
+    # outputs.logits: (1, 5, 32000) in bfloat16 -> a new
+    # tensor in float32.
+    return convert_to_fp32(self.model_forward(*args, **kwargs))
+```
+
+The kernel writes over the 16-bit tensor inside the model. The trainer holds the 32-bit copy, which nothing changes.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** The trainer's `outputs.logits` contains the gradient after the backward pass.
+
+**Corrected:** It does for a loop that calls the model directly. Hugging Face's trainer receives a converted copy. Running Transformers 4.36.2's `Trainer` on the small Llama showed a `bfloat16` tensor leaving the LM head, a `float32` tensor at another address reaching the trainer, and only the first one changed by `backward()`.
+
+**The trap:** The check called the model directly and the sentence said "the trainer". Whatever wraps the model belongs to the path too.
+:::
 
 **Would PyTorch notice if `backward()` ran twice?** Not here. {doc}`fast_lora.py <fast_lora>` overwrites $X$ with one of PyTorch's own operations, so PyTorch can tell that a saved tensor has changed. This tensor is changed by a Triton kernel, which writes to memory without telling PyTorch. Running the loss alone, keeping the graph and calling `backward()` a second time returns a different gradient and raises no error, because the kernel has treated the first gradient as logits.
 
@@ -542,18 +568,27 @@ Hugging Face 4.36 prepares the same step with two lines that each produce a larg
 # Every logit, converted to 32 bits.
 logits = logits.float()
 # ...
-# All rows except the last,
-# copied into new memory.
+# All rows except the last. New memory
+# if the batch has two or more examples.
 shift_logits = logits[..., :-1, :].contiguous()
 ```
 
+PyTorch's `CrossEntropyLoss()` then adds two more, which these lines don't show. It computes the log of every probability and keeps all of them for the backward pass.
+
 | For 2,048 tokens | Hugging Face | Unsloth |
 | --- | --- | --- |
-| Logits in 16 bits | 125 MiB | 125 MiB |
+| Logits in 16 bits | 125 MiB, freed once converted | 125 MiB |
 | All logits converted to 32 bits | 250 MiB | – |
-| A copy with the last row removed | 250 MiB | – |
+| A copy with the last row removed | 250 MiB for two or more examples, none for one | – |
+| The log of every probability, kept for the backward pass | 250 MiB | – |
 | Log-sum-exp, one number per row | – | 8 KiB |
-| Gradient | A new tensor | Written over the logits |
+| Gradient | 250 MiB for each step back through the loss, in 32 bits | Written over the logits |
+| Most memory in use at one time | 750 MiB | 125 MiB |
+| The same under Hugging Face's trainer | 750 MiB | 375 MiB, for a moment |
+
+**Where does one example differ from several?** The copy exists because `logits[..., :-1, :]` skips one row at the end of each example. With four examples of 512 tokens, the remaining rows have gaps between them, and `.contiguous()` has to move them together. With one example of 2,048 there is no gap, and it returns the tensor it was given. The largest total is 750 MiB in both cases. With four examples it is reached in the forward pass already, with one only in the backward pass.
+
+These totals were measured by recording every allocation while Hugging Face's lines and PyTorch's loss ran on logits of that size, with the returned logits let go before the backward pass, as the trainer does. A loop that keeps `outputs` alive adds 250 MiB to Hugging Face's figure. The last row is the 32-bit copy that Accelerate makes of Unsloth's logits, described above. The trainer drops it before it calls `backward()`.
 
 Unsloth's kernel also does its arithmetic in 32 bits, but only one row at a time inside each program. Its own [benchmark](https://www.unsloth.ai/blog/mistral-benchmark) shows what this step is for. It cut the peak memory by 17.8% and the time by only 0.4%.
 
@@ -594,6 +629,8 @@ The file at commit `808211931` ran unchanged on a CPU, with Triton's interpreter
 | 4 | 65536, the largest block | Kernel | $9.5\times10^{-7}$ | $2.6\times10^{-10}$ |
 | 2 | 65537 | PyTorch, with the warning | – | – |
 
+**And in `bfloat16`, the type of P's logits?** Both sides convert to 32 bits before they calculate, so they should agree except for the last rounding of the gradient back to 16 bits. On $(1,5,32000)$ logits in `bfloat16`, the kernel and Hugging Face's order gave the same loss, 17.719345, and gradients that differed in 1 of 160,000 values. This run used an emulator that rounds `bfloat16` as a GPU does, which {doc}`the norm chapter <rms_layernorm>` describes.
+
 The three-token row of Section 1.3 gave a loss of 0.417 and the gradient $(-0.341,\ 0.242,\ 0.099)$. The logits $(1000,999)$ with token 1 correct gave $1000.313-999=1.313$, with no overflow.
 
-**What if every label in the batch is $-100$?** Then `n_items` is 0, and `loss.sum() / n_items` is $0/0$. The run returned a loss of NaN, and so did PyTorch's own loss for the same batch. The gradients were all zero, because the backward kernel multiplies every ignored row by 0 before `dlosses` is used. A trainer that logs the loss shows NaN for such a step even though the weights don't change. It can happen when the prompt fills the whole example, so that no answer token is left after truncation.
+**What if every label in the batch is $-100$?** Then `n_items` is 0, and `loss.sum() / n_items` is $0/0$. The run returned a loss of NaN, and so did PyTorch's own loss for the same batch. The gradients were all zero, because the backward kernel multiplies every ignored row by 0 before `dlosses` is used. A trainer that logs the loss shows NaN for such a step even though the weights don't change. It can happen when the prompt fills the whole example, so that no completion token is left after truncation.
