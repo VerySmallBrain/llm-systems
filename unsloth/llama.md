@@ -762,11 +762,11 @@ Suppose a second example with three tokens joins P's batch. It is padded to five
 :::{admonition} Bug
 :class: bug
 
-Wrong completions, with no warning, when prompts of different lengths run together.
+**Wrong completions, with no warning.** They appear when prompts of different lengths run together.
 
 **What goes wrong, and when.** To run as one batch, the shorter prompts are padded on the left, and `generate()` sends an attention mask that marks the padding. Unsloth accepts the mask and never uses it. The tokens of a shorter prompt then attend to the padding in front of them, and from the second new token on their positions count the padding too. On a small Llama, a three-token prompt got the completion 83, 106, 79, 59 alone and 98, 51, 76, 64 beside a five-token prompt. A prompt run alone isn't affected, nor is the longest prompt in a batch. Training with padding on the right isn't either.
 
-**The lines at fault.** They are in `models/llama.py`. `models/mistral.py` has the same two branches.
+**The lines at fault.** They are [lines 219–264](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/llama.py#L219-L264) and [lines 394–395](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/llama.py#L394-L395) of `models/llama.py`. `models/mistral.py` has the same two branches, on [lines 93–146](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/mistral.py#L93-L146).
 
 ```python
 # LlamaAttention_fast_forward()
@@ -789,7 +789,7 @@ if (past_key_values_length != 0):
     position_ids = torch.arange(
 ```
 
-`LlamaAttention_fast_forward_inference()`, which handles each later token, has no argument for the mask at all.
+`LlamaAttention_fast_forward_inference()`, which handles each later token, has no argument for the mask at all ([lines 75–80](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/llama.py#L75-L80)).
 
 **The fix.** Use the third branch when there is padding, give the mask to the one-token function, and keep the caller's positions.
 
@@ -1014,11 +1014,11 @@ One query is compared with six keys. The docstring above this function gives the
 :::{admonition} Bug
 :class: bug
 
-Wrong logits, with no warning, when several new tokens join a cache at once.
+**Wrong logits, with no warning.** They appear when several new tokens join a cache at once.
 
 **What goes wrong, and when.** Suppose three tokens are in the cache and two more arrive together, as they do when the next message of a chat is added to a cache that was kept. xFormers now gets two queries and five keys, and its causal mask counts from the first key. The token at position 3 sees only key 0, and the token at position 4 sees only keys 0 and 1. They should see four keys and five. On a small Llama, the logits were off by up to 0.374, when the largest was 0.511. If the model has fewer key heads than query heads, it stops with a shape error instead. A `generate()` call that starts with an empty cache isn't affected, because it processes the whole prompt first and then one token at a time.
 
-**The lines at fault.** They are in `LlamaAttention_fast_forward()`, in `models/llama.py`.
+**The lines at fault.** They are [line 179](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/llama.py#L179), [line 229](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/llama.py#L229) and [line 242](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/llama.py#L242) of `models/llama.py`, all in `LlamaAttention_fast_forward()`.
 
 ```python
 # Only a single new token goes to the function

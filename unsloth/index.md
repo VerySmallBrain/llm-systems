@@ -66,11 +66,11 @@ Use this version for reading and the current one for training. This one supports
 :::{admonition} Bug
 :class: bug
 
-`import unsloth` stops in a plain Python script, because of a file that is only for notebooks.
+**An import that only works in a notebook.** In a plain Python script, `import unsloth` stops with an error.
 
 **What goes wrong, and when.** Without the IPython package, the first import ends with `No module named 'IPython'`. A notebook always has IPython, so the error only shows in a script or on a server. None of Unsloth's install options lists the package.
 
-**The lines at fault.** They are at the top of `models/dpo.py`, which is imported with everything else. The Transformers file they name imports IPython on its first lines.
+**The lines at fault.** They are [lines 15–19](https://github.com/unslothai/unsloth/blob/808211931/unsloth/models/dpo.py#L15-L19) of `models/dpo.py`, which is imported with everything else. The Transformers file they name imports IPython on its first lines.
 
 ```python
 from transformers.utils.notebook import (

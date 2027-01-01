@@ -346,11 +346,11 @@ fx(get_ptr(None), get_ptr(W), ptr_out_absmax, get_ptr(out),
 :::{admonition} Bug
 :class: bug
 
-Wrong weights, with no warning, when a 4-bit model is loaded in 32 bits.
+**Wrong weights, with no warning.** They appear when a 4-bit model is loaded in 32 bits.
 
 **What goes wrong, and when.** It happens with `load_in_4bit = True` and `dtype = torch.float32`, which `from_pretrained()` accepts. `fast_dequantize()` allocates 4 bytes for each weight and then calls a bitsandbytes function that writes 2. Half of the matrix is misread, and the other half is whatever was in memory before. In four runs on the same five tokens, the loss was 4.93, 4.85, NaN and NaN. `bfloat16` and `float16` are not affected.
 
-**The lines at fault.** They are in `fast_dequantize()`, in `kernels/utils.py`. Everything that isn't `float16` is treated as `bfloat16`.
+**The lines at fault.** They are [lines 85–86](https://github.com/unslothai/unsloth/blob/808211931/unsloth/kernels/utils.py#L85-L86) of `kernels/utils.py`, in `fast_dequantize()`. Everything that isn't `float16` is treated as `bfloat16`.
 
 ```python
 fx = cdequantize_blockwise_fp16_nf4 if dtype == torch.float16 else \
