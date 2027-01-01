@@ -10,7 +10,7 @@
 
 This page follows the structure of Pranjal Shankhdhar's [Outperforming cuBLAS on H100: a Worklog](https://cudaforfun.substack.com/p/outperforming-cublas-on-h100-a-worklog) (November 2024), in new words. The code is from their repository [fast.cu](https://github.com/pranjalssh/fast.cu/tree/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100) at commit `2dfe5e2`, quoted under its MIT licence. Each kernel *n* of the article is the file `matmul_n.cuh`. The diagrams are drawn for this page.
 
-The final kernel, `matmul_11.cuh`, is also taken apart on its own pages: {doc}`complete source <pranjal-h100/source>`, {doc}`sizes <pranjal-h100/sizes>`, {doc}`tensor trace <pranjal-h100/tensor_trace>`, {doc}`scheduler <pranjal-h100/scheduler>` and {doc}`pipelines <pranjal-h100/pipelines>`.
+The final kernel, `matmul_11.cuh`, is also taken apart on its own pages: {doc}`complete source <pranjal-h100/source>`, {doc}`sizes <pranjal-h100/sizes>`, {doc}`tensor trace <pranjal-h100/tensor_trace>`, {doc}`scheduler <pranjal-h100/scheduler>` and {doc}`pipelines <pranjal-h100/pipelines>`. A sixth page, {doc}`Beside NVIDIA's CuTe DSL <pranjal-h100/cute-dsl>`, sets it next to NVIDIA's CuTe DSL version of the same kernel.
 
 **The running example.**
 
@@ -965,7 +965,7 @@ That is about 2% more, 758 TFLOP/s.
 :::{admonition} Going further
 :class: my-more
 
-Two details of this store are looser than the PTX rules. `cp.async.bulk.wait_group` waits only for the bulk groups of the thread that runs it, and only thread 128 commits one. So the other 255 consumer threads don't actually wait before writing `sC` again. For thread 128 the wait is stricter than it needs to be: without `.read` it lasts until the whole store is complete, not just until TMA has finished reading `sC`. And PTX asks for `fence.proxy.async.shared::cta` between ordinary writes to shared memory and a TMA store that reads them; the code has only `bar.sync`. What covers for this in practice is time: the next tile's 64 K steps lie between two stores. Nothing in the code enforces it. CUTLASS puts a proxy fence before every TMA store, as in the {doc}`Colfax TMA article <colfax/tma>`.
+Two details of this store are looser than the PTX rules. `cp.async.bulk.wait_group` waits only for the bulk groups of the thread that runs it, and only thread 128 commits one. So the other 255 consumer threads don't actually wait before writing `sC` again. For thread 128 the wait is stricter than it needs to be: without `.read` it lasts until the whole store is complete, not just until TMA has finished reading `sC`. And PTX asks for `fence.proxy.async.shared::cta` between ordinary writes to shared memory and a TMA store that reads them; the code has only `bar.sync`. What covers for this in practice is time: the next tile's 64 K steps lie between two stores. Nothing in the code enforces it. CUTLASS puts a proxy fence before every TMA store, as in the {doc}`Colfax TMA article <colfax/tma>`. [The page beside NVIDIA's version](pranjal-h100/cute-dsl.md#10-what-matmul_11-leaves-out-and-what-covers-it) adds the missing lines and tests them in a simulator.
 :::
 
 ## 14. Kernel 11: Hilbert curves
