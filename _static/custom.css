@@ -227,6 +227,7 @@ html[data-theme="dark"] .bd-article div.admonition.tg-side { background: #1f2c22
 .bd-content:has(.page-box) .bd-article-container { max-width: 1064px !important; }
 /* The chapter title is not shown there either. It stays in the file, because the sidebar, the browser tab, search and screen readers use it. */
 .bd-article:has(.page-box) > section > h1 { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.bd-article div.admonition.page-box .page-intro { display: block; margin-top: 6px; font-size: 14px; font-weight: 400; line-height: 21px; }
 /* Room between a drawing and the text under it */
 .page-box > a.image-reference + p { margin-top: 24px; }
 /* Shaded lines in a code block */

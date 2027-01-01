@@ -81,16 +81,20 @@ from sphinx.util import logging
 
 
 class Page(Admonition):
-    option_spec = {"number": directives.positive_int}
+    option_spec = {"number": directives.positive_int, "intro": directives.unchanged}
 
     def run(self):
         number = self.options.pop("number")
+        intro = self.options.pop("intro", None)
         self.options["class"] = ["page-box"]
         box = super().run()[0]
         box["ids"].append(f"page-{number}")
         link = nodes.reference("", str(number), refid=f"page-{number}", classes=["page-number"])
         title = box[0]
         label = nodes.inline("", "", *title.children, classes=["page-label"])
+        if intro:
+            text, messages = self.state.inline_text(" ".join(intro.split()), self.lineno)
+            label += nodes.inline("", "", *text, classes=["page-intro"])
         title.clear()
         title += [label, link]
         env = self.state.document.settings.env
