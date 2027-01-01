@@ -216,12 +216,9 @@ Two things are left out here. `qidx` counts through `QSIZE = 3` spaces, so the n
 
 TMA also decides how the tile is laid out in shared memory. One row of an A or B tile is 64 values of K, which is 128 bytes. TMA writes it as 8 pieces of 16 bytes, and shuffles the order of the pieces differently in each of 8 rows:
 
-```text
-piece k of row m goes to place  k XOR (m % 8)
-
-row 0:  0 1 2 3 4 5 6 7
-row 1:  1 0 3 2 5 4 7 6
-row 2:  2 3 0 1 6 7 4 5
+```{image} swizzle.svg
+:alt: Two grids of 8 rows by 8 places, with the banks of shared memory along the top. Without the swizzle, piece 0 is in banks 0 to 3 in every row. With it, piece k of row m goes to place k XOR (m % 8), so piece 0 runs down the diagonal and the 8 rows use all 32 banks.
+:target: ../../_images/swizzle.svg
 ```
 
 Without it, the same piece of every row would sit in the same banks of shared memory, and reading down the rows would queue for them. It is the same problem as the bank conflicts in CUDA C++, solved by the layout.
