@@ -49,16 +49,16 @@ No. A 16 KB tile sent to two CTAs lands in both, but each CTA has its own barrie
 
 ## The walkthroughs
 
-Seven walkthroughs of matrix multiplication kernels, from plain CUDA to 4-bit numbers on Blackwell Ultra. They are not matched to the articles, but they are in reading order around them. The first three use ordinary CUDA cores, so they come before the articles. The other four use Tensor Cores and TMA, so they come after.
+Seven walkthroughs of matrix multiplication kernels, from plain CUDA to 4-bit numbers on Blackwell Ultra. They are not matched to the articles, but they are in reading order around them. The first three use ordinary CUDA cores, so they come before the articles. The other four use Tensor Cores and TMA, so they come after, with NVIDIA's own CuTe DSL kernel first.
 
 | | Written up from | GPU | Numbers |
 |---|---|---|---|
 | 1 | [Lei Mao](https://leimao.github.io/article/CUDA-Matrix-Multiplication-Optimization/) | RTX 3090 | FP32 |
 | 2 | [Simon Boehm](https://siboehm.com/articles/22/CUDA-MMM) | RTX A6000 | FP32 |
 | 3 | [Amanzhol Salykov](https://salykova.github.io/sgemm-gpu) | RTX 3090 | FP32 |
-| 4 | [Pranjal Shankhdhar](https://cudaforfun.substack.com/p/outperforming-cublas-on-h100-a-worklog) | H100 | BF16 |
-| 5 | [gau-nernst](https://gau-nernst.github.io/tcgen05/) | B200 | BF16 |
-| 6 | [NVIDIA CUTLASS](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_blockscaled_gemm_persistent.py) | B200 | NVFP4 |
+| 4 | [NVIDIA CUTLASS](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_blockscaled_gemm_persistent.py) | B200 | NVFP4 |
+| 5 | [Pranjal Shankhdhar](https://cudaforfun.substack.com/p/outperforming-cublas-on-h100-a-worklog) | H100 | BF16 |
+| 6 | [gau-nernst](https://gau-nernst.github.io/tcgen05/) | B200 | BF16 |
 | 7 | [Pranjal Shankhdhar](https://cudaforfun.substack.com/p/outperforming-cublas-on-nvfp4) | GB300 | NVFP4 |
 
 Two sets of notes sit beside them:
@@ -66,7 +66,9 @@ Two sets of notes sit beside them:
 - **Lei Mao's CUDA GEMM Optimization**, on the same kernels as walkthrough 1: a {doc}`preface on the variable names <cuda-gemm/names>`, then {doc}`the intermediate implementations <cuda-gemm/lead-up>`, with the six earlier kernels on one page, most advanced first, and the {doc}`final version <cuda-gemm/rung-5>`.
 - **`dense_blockscaled_gemm_persistent.py`**, the full kernel behind Blackwell 4: its {doc}`complete source <block-scaled/source>`, then four pages: {doc}`sizes <block-scaled/sizes>`, {doc}`tensor trace <block-scaled/tensor_trace>`, {doc}`scheduler <block-scaled/scheduler>` and {doc}`pipelines <block-scaled/pipelines>`.
 
-Walkthrough 5 can't quote its own code, because its repository has no licence. Its pages trace NVIDIA's {doc}`dense_gemm_persistent.py <gau-nernst/source>` instead, which has the same design. That file is the plain version of the block-scaled kernel in walkthrough 6, so it comes first.
+Walkthrough 6 can't quote its own code, because its repository has no licence. Its pages trace NVIDIA's {doc}`dense_gemm_persistent.py <gau-nernst/source>` instead, which has the same design. That file is the plain version of the block-scaled kernel in walkthrough 4.
+
+Walkthrough 4 comes before the other three because it is written in NVIDIA's CuTe DSL: its pages show the library's framework, its layouts, TMA atoms, pipelines and tile scheduler, before the three kernels that do the same by hand.
 
 ## Still to settle
 
@@ -123,6 +125,16 @@ nvfp 1: NVFP4 on SM12x <colfax/nvfp-1>
 ```
 ```{toctree}
 :hidden:
+:caption: dense_blockscaled_gemm_persistent.py
+
+Complete source <block-scaled/source>
+Sizes and buffers <block-scaled/sizes>
+Tensor trace <block-scaled/tensor_trace>
+Scheduler <block-scaled/scheduler>
+Pipelines <block-scaled/pipelines>
+```
+```{toctree}
+:hidden:
 :caption: Pranjal Shankhdhar: H100
 
 Outperforming cuBLAS on H100 <pranjal-h100>
@@ -142,16 +154,6 @@ Sizes and buffers <gau-nernst/sizes>
 Tensor trace <gau-nernst/tensor_trace>
 Scheduler <gau-nernst/scheduler>
 Pipelines <gau-nernst/pipelines>
-```
-```{toctree}
-:hidden:
-:caption: dense_blockscaled_gemm_persistent.py
-
-Complete source <block-scaled/source>
-Sizes and buffers <block-scaled/sizes>
-Tensor trace <block-scaled/tensor_trace>
-Scheduler <block-scaled/scheduler>
-Pipelines <block-scaled/pipelines>
 ```
 ```{toctree}
 :hidden:

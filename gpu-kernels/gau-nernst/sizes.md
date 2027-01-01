@@ -173,7 +173,7 @@ When one of these runs out, the warp that fills it has to wait. That is backpres
 
 ## What the block-scaled kernel adds
 
-The next section takes apart NVIDIA's {doc}`block-scaled kernel <../block-scaled/sizes>`. It is this kernel with 4-bit inputs and scale factors, and its sizes change like this:
+An earlier section takes apart NVIDIA's {doc}`block-scaled kernel <../block-scaled/sizes>`. It is this kernel with 4-bit inputs and scale factors, and its sizes change like this:
 
 | | This kernel | The block-scaled kernel |
 |---|---|---|
