@@ -3,9 +3,10 @@
 :::{admonition} Overview
 :class: overview
 
-- The input was a codebase and a finished course to learn the style from. The output is this book, written in one pass.
+- The input was a codebase and a finished course to learn the style from. The output is this book. The first version was written in one pass.
 - The questions were chosen before any text was written. The graphs, kernels and results were recorded from real runs.
-- Programs checked the quotes, the sums and the printed output. Nobody has yet checked whether the explanations are clear.
+- Programs checked the quotes, the sums and the printed output. A second check then ran the code behind the explanations and found errors that the first had missed.
+- Nobody has yet checked whether the explanations are clear.
 :::
 
 This page describes a method for turning a codebase into a textbook in one go. Claude, an AI model, carried it out on tinygrad v0.15.0. The method was worked out from the {doc}`nano-vLLM <../nano-vllm/index>` course on this site.
@@ -20,7 +21,7 @@ tinygrad v0.15.0, `c93099d08`
 ::::{container} box
 **2. Read and run**
 
-One example, 40 files, 719 functions
+One example, about 40 files and 650 functions
 ::::
 :::::
 :::::{container} row
@@ -60,6 +61,11 @@ Each section answers one question
 
 Quotes, sums, output, links
 ::::
+::::{container} box
+**9. Check again**
+
+Try to break each claim
+::::
 :::::
 :::::::
 
@@ -95,7 +101,7 @@ Every quoted line depends on one commit. tinygrad changes daily, so an explanati
 
 tinygrad has 34,461 lines. Explaining all of them would hide the part that matters. So the book explains **one path**: what happens between `x @ w` and the finished kernel.
 
-A profiler lists the functions that run on this path. The example calls 719 functions in 40 files, about 74,000 times. Most of them are helpers. The files that make decisions became the chapters.
+A profiler lists the functions that run on this path. The example uses about 650 named functions in some 40 files. The number of calls depends on what is already in tinygrad's caches: 49,492 after another kernel has been compiled, and 95,460 in a fresh process, both with `NOOPT=1`. Most of the functions are helpers. The files that make decisions became the chapters.
 
 ### 3. Choose one example
 
@@ -116,7 +122,7 @@ Each chapter gets its questions first, found as described above. Then each topic
 | The ranges of a node | {doc}`uop` | lowering, linearizer |
 | Smallest and largest value | {doc}`symbolic` | indexing |
 | Position from row and column | {doc}`indexing` | rangeify, gpudims |
-| `after` | {doc}`rangeify` | lowering, linearizer, Trace 2 |
+| `after` | {doc}`rangeify` | lowering, linearizer |
 | Splitting a range | {doc}`postrange` | gpudims |
 
 ### 5. Record the values
@@ -135,6 +141,8 @@ Sentences with "because" are the easiest to get wrong. These were tested by chan
 | Ignore loop depth when ordering | The reset moves into the inner loop, and only the last product is kept |
 | Add a rule that swaps $a+b$ without a condition | `infinite loop in graph_rewrite` |
 | Move $W_{2,5}$ by 0.001 | $Y_{1,5}$ moves by 0.006, as the gradient says |
+| Switch off the rule against hazards | `y[1:3] = y[:2]` needs one kernel and not two, and {doc}`returns the wrong numbers <rangeify>` |
+| Remove the barrier from a GPU kernel that splits its sum | The result is {doc}`wrong by a factor of up to 3 <qwen3_gpu>` |
 | Run nano-vLLM's own Qwen3 on the same weights | The same logits, once {doc}`an in-place update <qwen3>` is avoided |
 
 A test shows more than whether a sentence is true. It also shows *how* the code fails. A wrong axis order gives no error message, only a wrong matrix, and that is worth telling a reader.
@@ -143,9 +151,9 @@ One trap came up here. The first test seemed to show that removing `argsort` mad
 
 ### 7. Write
 
-Each chapter follows the same order: the question, the smallest case by hand, the general rule, then the code. Values go into the comments of the code, and reasons go into the text. Chapters with a lot of maths have two halves with the same section numbers, so that each step can be found in the code.
+Each section follows the same order: the question, the smallest case by hand, the general rule, then the code. Values go into the comments of the code, and reasons go into the text. Chapters with a lot of maths have two halves with the same section numbers, so that each step can be found in the code.
 
-The traces were written last. They show values and link to the chapters for the reasons.
+A chapter about one file opens with its idea in equations and closes with full traces. The first trace shows the normal case. The others show an edge case: an input for which a rule must not be used, or for which a step that looked unnecessary turns out to matter. The traces were written last. They show values, and the reasons are in the sections before them.
 
 ### 8. Check
 
@@ -157,20 +165,34 @@ How much of the book can a program check?
 
 | Check | Result |
 |---|---|
-| Is each quoted line of tinygrad in the source at that commit? | 310 of 310 |
-| Does each printed line of a graph or of C appear in a recording? | 464 of 464 |
+| Is each quoted line of Python in the file that it names, at that commit? | 583 of 583 |
+| Does each printed line of a graph or of C appear in a recording? | 819 of 819, without 27 lines of C that were written by hand as explanations |
 | Is each written-out sum correct? | no errors found |
 | Does each link lead to a page, and does the site build without warnings? | yes |
 
 These checks find copying mistakes, and an AI model does make those. They can't tell whether an explanation is true, or whether it helps.
 
+### 9. Check again, from the beginning
+
+On 1 January 2027 every page was checked a second time. No earlier result was taken as given. For each sentence that says what the code does, the question was: which run would show that this is wrong? Most sentences survived. These did not:
+
+| The text said | The run showed | Page |
+|---|---|---|
+| A `bfloat16` model evaluates its exponentials in 32 bits | True for softmax, not for SiLU. There 1,160 of 33,410 values are wrong, by up to 6.0% | {doc}`transcendental`, {doc}`qwen3` |
+| A GPU has instructions for $2^x$, sine and square root | Not for the sine, in the precision that `sin()` promises. NVIDIA's compiler writes 105 PTX instructions for it | {doc}`transcendental` |
+| The small Qwen3 has 23 different kernels on a GPU | 17, in 36 launches | {doc}`qwen3_gpu` |
+| A chain of 5,000 additions is no problem, because waiting nodes are kept in a list | True for shape, type and ranges. The smallest and largest value are found by nested calls, which end at 4,991 additions | {doc}`uop` |
+| The first rule that fits wins | It must also return a different node | {doc}`rewrite` |
+
+All five had passed the checks of step 8. The quotes next to them were correct, and the sentence drew one conclusion too many from them. This is the kind of error to look for in such a book.
+
 ## What to be careful about
 
 - **No reader has tested this book yet.** The questions are guesses about where a reader will stop. The real ones will be different, and the chapters should change when they arrive.
-- **The GPU code was not run.** The CUDA kernel in {doc}`gpudims` was generated on a computer without a GPU, and checked by reading it.
+- **The GPU code has not run on a GPU.** Every CUDA kernel was accepted by NVIDIA's compiler for an RTX 4090, and {doc}`ran on a CPU that imitates the threads and the tensor cores <qwen3_gpu>`. This tests the results. It says nothing about speed.
 - **The Qwen3 chapter uses random weights.** It compares two programs and doesn't produce text. `qwen3.uir`, the version by George Hotz, was compared by reading it. tinygrad v0.15.0 doesn't run it as published, and {doc}`the Qwen3 chapter <qwen3>` says why.
 - **Reasons are partly inferred.** Where a comment in tinygrad gives a reason, the text says so. Otherwise it describes what a line achieves. The authors may have had other reasons too.
-- **The path is narrow.** The twelve files in the {doc}`course overview <index>` have 4,916 lines, and the chapters quote about 310 of them. Four short files are printed completely. The parts for other devices, data types and special cases are not explained.
+- **The path is narrow.** The thirteen files in the {doc}`course overview <index>` have 5,210 lines, and the chapters quote about 400 of them. Four short files are printed completely. The parts for other devices, data types and special cases are not explained.
 - **Times come from one processor.** Only the ratio in {doc}`postrange` is meant to be remembered.
 
 ## Use it on another codebase
@@ -185,6 +207,7 @@ These checks find copying mistakes, and an AI model does make those. They can't 
 | Break | the "because" sentences that matter most were tested by changing the code |
 | Write | each question gets a direct answer in its own section |
 | Check | quotes, sums, output and links pass |
+| Check again | for each sentence about the code, you have tried the run that could show it wrong |
 | Ask a reader | their questions have been answered *in the chapters* |
 
 The last step is not part of one shot. It is what turns a draft into a book.
