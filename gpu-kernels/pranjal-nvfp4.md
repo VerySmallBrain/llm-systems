@@ -11,7 +11,7 @@
 
 This page follows the structure of Pranjal Shankhdhar's [Outperforming cuBLAS on NVFP4](https://cudaforfun.substack.com/p/outperforming-cublas-on-nvfp4) (15 August 2026), in new words. It is the sequel to their {doc}`H100 worklog <pranjal-h100>`. The code is from the same repository, [fast.cu](https://github.com/pranjalssh/fast.cu/tree/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4), at commit `2dfe5e2`, quoted under its MIT licence. The article numbers its steps as a baseline and Optimizations 1 to 9; the repository calls them rungs `r0` to `r9`, each a complete file `gemmN.cuh`. The article says the kernels were written entirely by Claude. The diagrams are drawn for this page.
 
-The final kernel, `gemm9.cuh`, is also taken apart on its own pages: {doc}`complete source <pranjal-nvfp4/source>`, {doc}`sizes <pranjal-nvfp4/sizes>`, {doc}`tensor trace <pranjal-nvfp4/tensor_trace>`, {doc}`scheduler <pranjal-nvfp4/scheduler>` and {doc}`pipelines <pranjal-nvfp4/pipelines>`.
+The final kernel, `gemm9.cuh`, is also taken apart on its own pages: {doc}`complete source <pranjal-nvfp4/source>`, {doc}`sizes <pranjal-nvfp4/sizes>`, {doc}`tensor trace <pranjal-nvfp4/tensor_trace>`, {doc}`scheduler <pranjal-nvfp4/scheduler>` and {doc}`pipelines <pranjal-nvfp4/pipelines>`. One more page sets it {doc}`beside NVIDIA's CuTe DSL kernels <pranjal-nvfp4/cute-dsl>`, with Colfax's articles as the description.
 
 **The running example.**
 

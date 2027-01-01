@@ -68,7 +68,7 @@ Two sets of notes sit beside them:
 
 Walkthrough 6 can't quote its own code, because its repository has no licence. Its pages trace NVIDIA's {doc}`dense_gemm_persistent.py <gau-nernst/source>` instead, which has the same design. That file is the plain version of the block-scaled kernel in walkthrough 4.
 
-Walkthrough 4 comes before the other three because it is written in NVIDIA's CuTe DSL: its pages show the library's framework, its layouts, TMA atoms, pipelines and tile scheduler, before the three kernels that do the same by hand. Pranjal's H100 kernel also has a page that sets it {doc}`beside NVIDIA's CuTe DSL version <pranjal-h100/cute-dsl>`, stage by stage.
+Walkthrough 4 comes before the other three because it is written in NVIDIA's CuTe DSL: its pages show the library's framework, its layouts, TMA atoms, pipelines and tile scheduler, before the three kernels that do the same by hand. Each of Pranjal's two kernels also has a page that sets it beside NVIDIA's CuTe DSL version, stage by stage: {doc}`the H100 one <pranjal-h100/cute-dsl>` and {doc}`the GB300 one <pranjal-nvfp4/cute-dsl>`.
 
 ## Still to settle
 
@@ -166,6 +166,7 @@ Sizes and buffers <pranjal-nvfp4/sizes>
 Tensor trace <pranjal-nvfp4/tensor_trace>
 Scheduler <pranjal-nvfp4/scheduler>
 Pipelines <pranjal-nvfp4/pipelines>
+Beside NVIDIA's CuTe DSL <pranjal-nvfp4/cute-dsl>
 ```
 
 The `dense_blockscaled_gemm_persistent.py` pages quote [CUTLASS](https://github.com/NVIDIA/cutlass), and its Complete source page reproduces one file of it in full, copyright (c) 2025 - 2026 NVIDIA CORPORATION & AFFILIATES, used under its [BSD-3-Clause licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-cutlass).
