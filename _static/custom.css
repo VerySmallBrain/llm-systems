@@ -84,9 +84,9 @@ html[data-theme="dark"] .bd-article div.admonition.my-word { background: #33301c
 .bd-article div.admonition.my-q.plain, html[data-theme="dark"] .bd-article div.admonition.my-q.plain { background: none; border: 1px solid var(--pst-color-border); }
 @media (max-width: 600px) { .bd-article div.admonition.my-q.plain { padding: 16px 14px; } }
 .bd-article div.admonition.my-q.plain :is(img, .pst-scrollable-table-container, table):not(:last-child) { margin-bottom: 16px; }
-/* In those outlined boxes, the label and question sit on a light blue band, with a line before the answer */
-html[data-theme="light"] { --q-band: #e8f2fc; }
-html[data-theme="dark"] { --q-band: #1b2a3a; }
+/* In those outlined boxes, the label and question sit on a light grey band (Notion's grey), with a line before the answer */
+html[data-theme="light"] { --q-band: #f1f1ef; }
+html[data-theme="dark"] { --q-band: #2f2f2f; }
 .bd-article div.admonition.my-q.plain { --q-x: 24px; --q-top: 20px; overflow: hidden; }
 @media (max-width: 600px) { .bd-article div.admonition.my-q.plain { --q-x: 14px; --q-top: 16px; } }
 .bd-article div.admonition.my-q.plain > .admonition-title { margin: calc(-1 * var(--q-top)) calc(-1 * var(--q-x)) 0; padding: var(--q-top) var(--q-x) 6px; background: var(--q-band); opacity: 1; color: color-mix(in srgb, var(--pst-color-text-base) 75%, transparent); }
