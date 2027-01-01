@@ -145,7 +145,7 @@ the rotation by $-\phi$ of Section 1.2. Nobody told tinygrad that the matrix was
 | rotated $q$ | $4.0\times10^{-8}$ | $6.4\times10^{-8}$ |
 | $dq$ | $7.0\times10^{-8}$ | $7.0\times10^{-8}$ |
 
-Unsloth's kernel was given the table the way Hugging Face builds it, each half of the angles repeated, and it reads only the first half. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
+Unsloth's kernel was given the table the way Hugging Face builds it, each half of the angles repeated, and it reads only the first half. Given the same inputs in `bfloat16`, the two sides agreed bit for bit, forwards and backwards, because both round after each multiplication and each addition. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
 :::
 
 ## Source code and implementation
@@ -431,7 +431,7 @@ $$
 
 Row 2, pair 0 has $\theta=2$. The cosine computed is $-0.4161468$, and the table holds $-0.4160156$. Over the whole $(4096,128)$ table, the largest difference is exactly $2^{-9}$, and the largest relative difference is $0.0039\approx2^{-8}$, as the bound for 8 significant bits gives.
 
-In `t_unsloth4bit.py`, Unsloth's own `from_pretrained()` on the small Llama gave tables of shape $(64,16)$, its `max_position_embeddings` by its head size, in `bfloat16`, with `inv_freq` in `float32`.
+Unsloth's own `from_pretrained()` on the small Llama gave tables of shape $(64,16)$, its `max_position_embeddings` by its head size, in `bfloat16`, with `inv_freq` in `float32`.
 
 #### 1.1–1.2 Rotate in either direction
 
@@ -648,7 +648,7 @@ if a_ty.is_bf16() or b_ty.is_bf16():
     return tl.float32
 ```
 
-So `Q1*cos1`, `Q2*sin1` and their difference are each a `bfloat16` result. `t_ptx.py` compiled `_rope_embedding` for an A100 (`sm_80`), with `BLOCK_SIZE = 128` and 4 warps as `calculate_settings(128)` gives, and these are the instructions for the first store, `Q1*cos1 - Q2*sin1`, in one thread.
+So `Q1*cos1`, `Q2*sin1` and their difference are each a `bfloat16` result. Triton compiled `_rope_embedding` for an A100 (`sm_80`), with `BLOCK_SIZE = 128` and 4 warps as `calculate_settings(128)` gives, and these are the instructions for the first store, `Q1*cos1 - Q2*sin1`, in one thread.
 
 ```text
 fma.rn.bf16 %rs16, %rs10, %rs11, c;   // c = -0.0:  Q1 * cos1, rounded
@@ -665,4 +665,6 @@ $$
 =\operatorname{rd}\bigl(\operatorname{rd}(Q_1c)-\operatorname{rd}(Q_2s)\bigr),
 $$
 
-where $\operatorname{rd}$ rounds to the nearest `bfloat16`, because rounding to nearest is symmetric about zero. So on an A100 the kernel should give the same bits as Hugging Face's `bfloat16` rotation. Written out in PyTorch in the kernel's order, on $(1,32,5,128)$ queries with `bfloat16` tables, it gave exactly the same tensor. The same rotation computed in `float32` and rounded once differed from both in 2,339 of 20,480 values. This rests on the compiled instructions, not on a run on a GPU.
+where $\operatorname{rd}$ rounds to the nearest `bfloat16`, because rounding to nearest is symmetric about zero. So on an A100 the kernel should give the same bits as Hugging Face's `bfloat16` rotation. Written out in PyTorch in the kernel's order, on $(1,32,5,128)$ queries with `bfloat16` tables, it gave exactly the same tensor. The same rotation computed in `float32` and rounded once differed from both in 2,339 of 20,480 values. Triton 2.1.0, the version of January 2024, has the same type rule and compiles the kernel to the same six `fma.rn.bf16` instructions.
+
+The kernel's own source has since been run in `bfloat16` as well, in the emulator that {doc}`the norm chapter <rms_layernorm>` describes. On $(1,5,32,128)$ queries, the rotated queries and $dQ$ had the same bits as Hugging Face's in all 20,480 values. Neither check is a run on a GPU.

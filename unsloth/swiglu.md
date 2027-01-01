@@ -173,7 +173,7 @@ Section 1.3's $de$, in the form before Unsloth's last simplification. The kernel
 | $de$ | $1.3\times10^{-7}$ | $1.9\times10^{-7}$ |
 | $dg$ | $3.5\times10^{-8}$ | $4.3\times10^{-8}$ |
 
-Both ran in 32 bits. The chapter's point about where `bfloat16` is rounded is not tested here. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
+Both ran in 32 bits. In `bfloat16`, the forward line above rounds after every operation and gave other numbers than Unsloth's kernel in 830 of 1,720 values of $h$, with an average error of 0.27% against Unsloth's 0.14%. Written as `(e.float().silu() * g.float()).cast(dtypes.bfloat16)`, which rounds once, it gave the same bits as Unsloth for $h$, $dg$ and $de$. {doc}`The norm's box <rms_layernorm>` explains why. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
 :::
 
 ## Source code and implementation
@@ -414,7 +414,7 @@ Both kernels at commit `808211931` ran unchanged on a CPU, with Triton's interpr
 
 The feature of Section 1.3, with $D=0.5$, $e=1$ and $g=2$, gave $h=1.4621$, $dg=0.3655$ and $de=0.9277$. The kernel returned them in the memory of $D$, $e$ and $g$, in that order, as Section 2.1 says.
 
-These runs were in 32 bits, because Triton's interpreter doesn't round `bfloat16` as a GPU does (see {doc}`the norm chapter <rms_layernorm>`). **In `bfloat16`, does the kernel give Hugging Face's numbers?** `t_ptx.py` compiled `_fg_kernel` for an A100 with `e` and `g` in `bfloat16` and `BLOCK_SIZE = 1024`. Each thread converts its 8 values of `e` and 8 of `g` to `float32` (16 `cvt.f32.bf16`), computes $e/(1+\exp(-e))$ and the product in `float32`, and rounds each of its 8 results once (8 `cvt.rn.bf16.f32`). The exponential compiles to `ex2.approx.f32`, an approximate power of two.
+These runs were in 32 bits, because Triton's interpreter doesn't round `bfloat16` as a GPU does (see {doc}`the norm chapter <rms_layernorm>`). **In `bfloat16`, does the kernel give Hugging Face's numbers?** Triton 2.1.0, the version of January 2024, compiled `_fg_kernel` for an A100 with `e` and `g` in `bfloat16` and `BLOCK_SIZE = 1024`. Each thread converts its 8 values of `e` and 8 of `g` to `float32` (16 `cvt.f32.bf16`), computes $e/(1+\exp(-e))$ and the product in `float32`, and rounds each of its 8 results once (8 `cvt.rn.bf16.f32`). The exponential compiles to `ex2.approx.f32`, an approximate power of two.
 
 Hugging Face rounds twice, because its module applies SiLU as an operation of its own.
 
@@ -425,3 +425,13 @@ down_proj = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 ```
 
 Written out in PyTorch on $(1,5,11008)$ inputs, the kernel's order (one rounding) and Hugging Face's (two) differed in 15,250 of 55,040 values, each by one step of `bfloat16`. Against `float64`, the mean error was $4.5\times10^{-4}$ for one rounding and $6.3\times10^{-4}$ for two. The written-out order uses PyTorch's exact exponential, so this describes the kernel's rounding, not its output bit for bit.
+
+Both kernels were then run from their own source in `bfloat16`, in the emulator that {doc}`the norm chapter <rms_layernorm>` describes, which rounds as a GPU does.
+
+| On $(1,5,11008)$ in `bfloat16` | Differs from Hugging Face | Average error, Unsloth | Average error, Hugging Face |
+| --- | --- | --- | --- |
+| $h$ | 15,278 of 55,040 | 0.14% | 0.20% |
+| $dg$ | 15,171 of 55,040 | 0.14% | 0.19% |
+| $de$ | 14,118 of 55,040 | 0.14% | 0.19% |
+
+The error is measured against 64-bit arithmetic, as a share of the average size of a value. The gradients follow the same pattern as the output: one rounding in place of two.

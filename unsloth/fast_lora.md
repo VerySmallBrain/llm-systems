@@ -261,7 +261,7 @@ The output projection reads the result of attention, which isn't available until
 :::{admonition} tinygrad beside Unsloth: LoRA and QLoRA, built by the rules
 :class: tg-side
 
-This chapter derives twelve adapter gradients and the gradient of $X$ by hand, and orders each product so that the rank, 16, is contracted first. tinygrad has no rule for a matrix product. It sees a multiplication and a sum, and {doc}`their two rules <../gpu-compilers/qwen3_training>` give every one of these gradients. Everything in this box ran on tinygrad v0.15.0 alone, with no PyTorch and no Triton loaded.
+This chapter derives fourteen adapter gradients by hand, six for the MLP, six for the queries, keys and values and two for attention's output, as well as the gradient of each $X$, and orders each product so that the rank, 16, is contracted first. tinygrad has no rule for a matrix product. It sees a multiplication and a sum, and {doc}`their two rules <../gpu-compilers/qwen3_training>` give every one of these gradients. Everything in this box ran on tinygrad v0.15.0 alone, with no PyTorch and no Triton loaded.
 
 **Forward.** One LoRA projection, in PEFT's layout, $W$ of shape (out, in), $A$ of shape $(r,\text{in})$ and $B$ of shape $(\text{out},r)$:
 
@@ -293,7 +293,7 @@ W = (NF4[k.cast(dtypes.int32)].reshape(-1, 64) * m.reshape(-1, 1)).reshape(out_f
 
 - **The indices $k$ get no gradient.** They are integers, and the walk skips integers. Asking for one anyway stops with tinygrad's error `only float Tensors have gradient`.
 - **The scales $m$ could get one.** They are floats, and asked for, tinygrad returns a gradient of shape (48,) for a $48\times64$ weight. They stay frozen only because nobody asks, as PEFT doesn't ask for them.
-- **The gradient still flows through $W$.** $\bar X=\bar YW+\ldots$ needs the expanded $W$, whatever its storage. Unsloth calls `fast_dequantize()` a second time in the backward pass for this term, and frees the result. tinygrad expanded $W$ once, in a kernel that writes all $48\times64$ values, and used that array for both $Y$ and $\bar X$. So tinygrad kept the 16-bit weight for the whole step, which is the memory that QLoRA exists to save.
+- **The gradient still flows through $W$.** $\bar X=\bar YW+\ldots$ needs the expanded $W$, whatever its storage. Unsloth calls `fast_dequantize()` a second time in the backward pass for this term, and frees the result. tinygrad expanded $W$ once, in a kernel that writes all $48\times64$ values, and used that array for both $Y$ and $\bar X$. So tinygrad kept the expanded weight for the whole step, which is the memory that QLoRA exists to save.
 
 **Kernels.** The MLP's forward and backward pass together, with weights already expanded, were 20 kernels. One projection with its 4-bit weight expanded inside the graph was 8. Unsloth uses library calls for every product and one Triton kernel for SwiGLU.
 
@@ -306,7 +306,9 @@ W = (NF4[k.cast(dtypes.int32)].reshape(-1, 64) * m.reshape(-1, 1)).reshape(out_f
 | `LoRA_QKV`: $\bar X$ and the six adapter gradients | $2.0\times10^{-7}$ | $1.9\times10^{-7}$ |
 | `LoRA_W`: $\bar X$, $\bar A$ and $\bar B$ | $2.3\times10^{-7}$ | $2.3\times10^{-7}$ |
 
-Unsloth's functions ran with `quant_state` set to `None`, so `fast_dequantize()` returned the weight unchanged: both sides multiplied by the same expanded numbers, and bitsandbytes' own 4-bit code, which needs a GPU, was not run. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
+Unsloth's functions ran with `quant_state` set to `None`, so `fast_dequantize()` returned the weight unchanged: both sides multiplied by the same expanded numbers.
+
+**And bitsandbytes' own 4-bit weights?** Those were checked separately. bitsandbytes' CUDA kernels, compiled for a CPU as {doc}`utils.py <utils>` describes, stored a $(128,384)$ weight in 4 bits with double quantisation. tinygrad was given the stored bytes and the two tables, undid the 8-bit step on the scales, $\hat m=M\,C_q+\mu$, and then ran the line above. Cast to `bfloat16`, its weight was the same as `fast_dequantize()`'s in all 49,152 values. The programs of the other checks are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
 :::
 
 ## Source code and implementation
@@ -777,6 +779,8 @@ def get_lora_parameters(proj):
 
 **When does the function return without any adapters?** `disable_adapters` is true when the caller wants the output of the original model. {doc}`DPO <../post-training/rlhf/dpo>` compares the model being trained with a frozen reference, and switching the adapters off provides that reference without a second copy of the weights. `merged` is true after $s\,AB$ has been added into the stored weight. Applying the adapters again would then count the update twice.
 
+**What if the model has several adapters switched on?** PEFT can add the output of more than one, and `active_adapters` lists them. This function takes `active_adapters[0]` and ignores the rest without a warning, in the forward pass and in the gradient. PEFT's own layer loops over all of them. With one adapter, as here, the two are the same.
+
 #### 1.1–1.2 Compute both paths
 
 ```python
@@ -1057,7 +1061,20 @@ Each pair of lines is the rule from Section 2.1 with a different input and a dif
 
 The line for `d_gateB` has no inner brackets and doesn't need them. Evaluated from left to right, it begins with `gateA.t() @ X.t()`, which already contracts to shape $(16,5)$.
 
-**Would PyTorch have built the large matrix by itself?** Not with PEFT's layers. PEFT applies $A$ and $B$ as two separate linear layers, so each step of its backward pass is already small. The order becomes a decision only because Unsloth writes $X^\top de\,B^\top$ as a single expression. Its post puts the difference at $\dfrac{I\,H}{r\,(I+H)}\approx187$ times as much arithmetic for these sizes.
+**Would PyTorch have built the large matrix by itself?** Not with PEFT's layers. PEFT applies $A$ and $B$ as two separate linear layers, so each step of its backward pass is already small. Unsloth's post says that PyTorch's autograd multiplies $X^\top$ by the output gradient first. That happens when $AB$ is multiplied out before $X$ arrives. Listing every tensor made in the two backward passes, with a weight of $(64,172)$, showed a $(64,172)$ matrix for `X @ (A @ B)` and nothing larger than $(5,172)$ for PEFT's two layers. The order becomes a decision here only because Unsloth writes $X^\top de\,B^\top$ as a single expression.
+
+**How much arithmetic do the brackets save?** Count the multiplications of both orders for $N$ tokens.
+
+| Order | First product | Second product | Total |
+| --- | --- | --- | --- |
+| `(X.t() @ de) @ B.t()` | $N\,H\,I$ | $H\,I\,r$ | $H\,I\,(N+r)$ |
+| `X.t() @ (de @ B.t())` | $N\,I\,r$ | $N\,H\,r$ | $N\,r\,(H+I)$ |
+
+For P, with $N=5$, that is 946,864,128 against 1,208,320, about 784 times as much. In a long batch $N$ is far larger than $r$, the $r$ in $N+r$ stops mattering, and $N$ cancels. Unsloth's post gives that limit,
+
+$$
+\frac{H\,I\,(N+r)}{N\,r\,(H+I)}\;\longrightarrow\;\frac{I\,H}{r\,(I+H)}\approx187.
+$$
 
 #### 2.4 Sum both paths, in the memory of $X$
 
@@ -1146,9 +1163,9 @@ class LoRA_MLP(torch.autograd.Function):
     # ... backward() as above
 ```
 
-The trainer runs the forward pass under automatic mixed precision, which converts both sides of a matrix product to 16 bits. It then leaves that context and calls `loss.backward()`, so mixed precision would normally be off by the time `backward()` runs. The two decorators carry the setting from one method to the other through `ctx`.
+The trainer runs the forward pass under automatic mixed precision, which converts both sides of a matrix product to 16 bits. It does so only when it is asked, with `bf16 = True` or `fp16 = True` in its `TrainingArguments`. Both are off by default. It then leaves that context and calls `loss.backward()`, so mixed precision would normally be off by the time `backward()` runs. The two decorators carry the setting from one method to the other through `ctx`.
 
-With mixed precision off throughout, `forward()` still works, because `matmul_lora()` converts the adapters explicitly. `backward()` then stops at `dY @ downB.t()` with a type error.
+With mixed precision off throughout, `forward()` still works, because `matmul_lora()` converts the adapters explicitly. `backward()` then stops at `dY @ downB.t()` with a type error. Transformers' own `Trainer`, run on the small Llama without `bf16 = True`, printed no warning, finished the first forward pass and then stopped there: `expected m1 and m2 to have the same dtype, but got: c10::BFloat16 != float`. PEFT's layers don't need the setting, because they convert the input to the adapters' type themselves when mixed precision is off.
 
 ### Repeat for attention
 

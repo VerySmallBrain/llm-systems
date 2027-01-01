@@ -185,6 +185,15 @@ The last kernel ends in `((val8*val9)/val6)+alu1+alu1`: $w_i\,dy_i/q$, plus the 
 | $dw$, which Unsloth doesn't compute | $7.1\times10^{-8}$ | |
 | $dq$ through the norm on 4 heads of 16 | $7.9\times10^{-8}$ | $7.9\times10^{-8}$ |
 
+**In `bfloat16`, the type of P's hidden states.** The two sides then differ in where they round. tinygrad does what the line says: $x$ is `bfloat16`, so the result of each operation is rounded to `bfloat16` before the next one reads it. Only the sum is collected in 32 bits. Unsloth's kernel converts $x$ and $w$ to 32 bits, does everything there and rounds once. On the same $(5,96)$ inputs in `bfloat16`:
+
+| tinygrad's forward line | Differs from Unsloth in $y$ | in $dx$ | Average error of $y$, tinygrad and Unsloth | of $dx$ |
+|---|---|---|---|---|
+| As above | 242 of 480 | 276 of 480 | 0.31% and 0.14% | 0.36% and 0.14% |
+| With `x.float()`, and one cast at the end | 0 | 0 | 0.14% and 0.14% | 0.14% and 0.14% |
+
+So a gradient built by rules can carry exactly Unsloth's 16-bit numbers. What decides it is the forward pass, which has to say where the 32-bit part begins and ends. The rule for a cast is a cast back, so the backward pass then stays in 32 bits over the same stretch. This ran on tinygrad's CPU backend, with Unsloth's kernel in the emulator described at the end of this chapter.
+
 96 isn't a power of two, so Unsloth's program of 128 lanes masks 32 of them. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side), and Unsloth's kernels ran through Triton's interpreter on a CPU.
 :::
 
@@ -572,9 +581,13 @@ $$
 \frac{a}{H}\Big(H\,w_i\,dy_i-\hat x_i\sum_j w_j\,dy_j\,\hat x_j\Big).
 $$
 
-**Why was $a$ saved?** The two commented-out lines in the source show the alternative. An earlier version added up the squares of all 4096 features a second time. Storing one 32-bit number for each token avoids that.
+**Why was $a$ saved?** The two commented-out lines in the source show the alternative, which would add up the squares of all 4096 features a second time. They were already commented out in the first version that Unsloth published. Storing one 32-bit number for each token avoids that.
 
 **Why can the backward pass write over its input when the forward pass can't?** `dY` is finished with once its row has been read. The forward pass reads the residual stream, and the decoder layer adds that same tensor back a few lines later.
+
+**Is it always safe to write over a gradient that PyTorch hands over?** No. PyTorch's documentation tells authors of a `backward()` never to do it, because PyTorch may hand the same tensor to someone else. The decoder layer contains such a case. `residual + hidden_states` passes one gradient back along both of its paths, and a run confirmed that both received the same tensor at the same address. If the function on one path wrote over it, the residual path would carry the wrong gradient down the whole model.
+
+The norm is never on the receiving end of that addition. Its output goes only into the projections of {doc}`LoRA_QKV or LoRA_MLP <fast_lora>`, or for the last norm into the LM head, and the gradient that comes back was written for it alone. The functions that do receive the shared tensor are `LoRA_W` for attention's output and `LoRA_MLP`, and neither writes to it. So the shortcut is safe because of where the kernel sits, not because of anything the kernel checks. Calling `Fast_RMS_Layernorm` as the last step before a residual addition would break it.
 
 **Why is there no gradient for `W`?** The norm weights are frozen, so the second returned value is `None`. An earlier design may have trained them. The kernel still accepts a `dW` argument, and `backward()` passes `X` in its place because nothing reads it.
 
@@ -589,9 +602,9 @@ The file at commit `808211931` ran unchanged on a CPU, with Triton's interpreter
 | $(1,5,4096)$, P's shape | 32-bit | $0$ | $9.5\times10^{-7}$ |
 | $(2,3,37)$, a row that isn't a power of two | 32-bit | $4.8\times10^{-7}$ | $3.0\times10^{-7}$ |
 | $(1,1,1)$, one feature | 32-bit | $0$ | $1.3\times10^{-7}$ |
-| $(1,5,4096)$ | `bfloat16` | $0.0625$ | $0.031$ |
+| $(1,5,4096)$ | `bfloat16`, in Triton's interpreter | $0.0625$ | $0.031$ |
 
-The `bfloat16` differences are one or two steps of that format at these magnitudes. The two-feature token of Section 1.4 gave $\hat x=(0.849,1.131)$ and $dx=(0.181,-0.136)$, and $x\cdot dx$ came out as exactly 0. With $\epsilon=10^{-6}$ it came out as $1.2\times10^{-7}$, nearly but not exactly 0.
+The `bfloat16` differences are one or two steps of that format at these magnitudes. They belong to the interpreter and not to the kernel, as the next question shows. The two-feature token of Section 1.4 gave $\hat x=(0.849,1.131)$ and $dx=(0.181,-0.136)$, and $x\cdot dx$ came out as exactly 0. With $\epsilon=10^{-6}$ it came out as $1.2\times10^{-7}$, nearly but not exactly 0.
 
 **Where does the kernel round to `bfloat16`?** The outputs in the last row of the table don't come from the kernel as a GPU would run it. Triton's interpreter computes `bfloat16` differently from a GPU. Its store from `float32` to `bfloat16` cuts off the extra bits, where a GPU rounds to the nearest value, and only 525 of 1,024 test values came out the same as PyTorch's conversion. Its product of two `bfloat16` tensors matched PyTorch's in none of 1,024 values.
 
@@ -605,13 +618,13 @@ The `bfloat16` differences are one or two steps of that format at these magnitud
 **The trap:** The differences had the size that rounding to `bfloat16` would give, so they looked right. The interpreter had never been tried on a case with a known `bfloat16` answer, so the check couldn't fail.
 :::
 
-Triton can compile a kernel for a GPU that isn't present. `t_ptx.py` compiled `_rms_layernorm_forward` for an A100 (`sm_80`), with `X` and `W` in `bfloat16`, `BLOCK_SIZE = 4096` and 8 warps, the settings that P's shape gets. Each of the 256 threads handles 16 of the 4096 features. These are the instructions in one thread's PTX.
+Triton can compile a kernel for a GPU that isn't present. Triton 2.1.0, the version of January 2024, compiled `_rms_layernorm_forward` for an A100 (`sm_80`), with `X` and `W` in `bfloat16`, `BLOCK_SIZE = 4096` and 8 warps, the settings that P's shape gets. Each of the 256 threads handles 16 of the 4096 features. These are the instructions in one thread's PTX.
 
 | Instruction | Count | What it does |
 | --- | --- | --- |
 | `cvt.f32.bf16` | 32 | Converts the 16 values of `X` and 16 of `W` that the thread loads to `float32` |
 | `mul.f32`, `fma.rn.f32`, `add.f32` | 57 | The squares, their sum, the scaling and the product with $w$, all in `float32` |
-| `sqrt.approx.ftz.f32`, `div.full.f32` | 1 and 2 | The square root and the division in `inv_var = 1 / tl.sqrt(row_var + eps)` |
+| `sqrt.approx.ftz.f32`, `div.full.f32` | 1 and 2 | The square root, and the two divisions, one in `row_var` and one in `inv_var = 1 / tl.sqrt(row_var + eps)` |
 | `cvt.rn.bf16.f32` | 16 | Rounds each of the thread's 16 outputs to the nearest `bfloat16`, once, before it is stored |
 
 So each output is rounded once. Hugging Face's module rounds twice.
@@ -637,5 +650,14 @@ The two orders give different bits. In PyTorch, with the kernel's order written 
 | Largest error against `float64` | $0.0145$ | $0.0203$ |
 
 So in `bfloat16`, Unsloth's norm and Hugging Face's don't give the same numbers, and Unsloth's is the more accurate. The written-out order uses PyTorch's exact reciprocal square root, where the kernel uses `sqrt.approx` and a division, so this isn't the kernel's output bit for bit. That would need a GPU.
+
+**Can the kernel's own source be run with the right rounding?** Yes, with a different emulator. One was written for this check. It runs the unmodified kernel, one program at a time, with PyTorch tensors in place of Triton's blocks, so PyTorch does the `bfloat16` conversions and rounds them to the nearest value. Against plain 64-bit autograd, the four kernel files agreed to within $6\times10^{-7}$ in 32 bits. In `bfloat16`, on $(1,5,4096)$ inputs:
+
+| Norm in `bfloat16` | Differs from Hugging Face | Average error, Unsloth | Average error, Hugging Face |
+| --- | --- | --- | --- |
+| Output | 5,127 of 20,480 | 0.14% | 0.19% |
+| Gradient $dX$ | 5,305 of 20,480 | 0.14% | 0.19% |
+
+The error is measured against 64-bit arithmetic, as a share of the average size of a value. This agrees with the written-out order, and it adds the gradient, which wasn't compared before. The emulator takes an exact square root, so a GPU may still differ in a few values that lie close to a rounding boundary.
 
 The same run confirmed the in-place write. After `backward()`, the gradient tensor that PyTorch had passed in held $dX$, and the input's `.grad` was the same memory.
