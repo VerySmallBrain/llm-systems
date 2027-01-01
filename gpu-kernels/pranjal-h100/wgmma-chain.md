@@ -111,22 +111,18 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
 :target: ../../_images/tma-chain.svg
 ```
 
-**How many threads load the K tile in CUDA C++?**
-
-Start from page 1, where one warpgroup of 128 threads covers a 64 × 256 block tile. Here M has doubled, so there are 2 warpgroups, which is 8 warps, or 256 threads. `BK` has gone up 4 times, but that adds more passes, not more threads.
+**How many threads load the K tile in CUDA C++?** Start from page 1, where one warpgroup of 128 threads covers a 64 × 256 block tile. Here M has doubled, so there are 2 warpgroups, which is 8 warps, or 256 threads. `BK` has gone up 4 times, but that adds more passes, not more threads.
 
 You can also get there from the sizes. The block tile has $128 \times 256 = 2^{15}$ outputs. The register tile is $8 \times 4 = 2^5$, but each thread holds 4 layers of it, so that's $2^7$ outputs per thread. $2^{15} / 2^7 = 2^8 = 256$ threads.
 
-**What does each thread load?**
-
-The A tile has $128 \times 64 = 8192$ values. Shared between 256 threads, that's 32 values each, or 8 vectors of 4. In each round, every thread loads one vector, so a thread's next vector is 256 vectors further on. That's 1024 values, or 16 rows down the A tile.
+**What does each thread load?** The A tile has $128 \times 64 = 8192$ values. Shared between 256 threads, that's 32 values each, or 8 vectors of 4. In each round, every thread loads one vector, so a thread's next vector is 256 vectors further on. That's 1024 values, or 16 rows down the A tile.
 
 The B tile is twice as big, so each thread loads 16 vectors.
 :::
 
 :::{page} Two warpgroups in code: TMA loads, 8 `wgmma` multiply
 :number: 5
-:intro: These are page 2's sizes. Blue is the loading and pink is the multiplying. In CUDA C++, all 256 threads do both. In Pranjal's kernel, one thread starts the TMA copies, and the other 2 warpgroups issue 4 `wgmma` each. His lines are from [399–420](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L399-L420) and [469–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L469-L490), without the branches and loops that do nothing at these sizes.
+:intro: On page 1, with `BM = 64` and `BK = 16`, the K tile took one `wgmma`. Here `BM = 128` and `BK = 64`, so it takes 8 of the same `wgmma`: 2 down M and 4 along K. `cuda_block_row_warp_idx` is now 0 or 1, and picks the upper or lower 64 rows. Blue is the loading and pink is the multiplying. The `// ...` is the pink loops from page 4.
 
 **CUDA C++**
 
@@ -148,13 +144,7 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
 }
 ```
 
-Pranjal's block tile is `BM × BN = 128 × 256` with `BK = 64`. That is page 1's diagram twice down M and 4 times along K. N doesn't change.
-
-The main loop stays the same, with 256 threads and `BK = 64`. All of them load, 8 vectors of A and 16 of B each. The first `__syncthreads()` is where the K tile has arrived, and the second is where every thread has finished with it.
-
-The `// ...` stands for the pink loops on page 4: 4 layers, with one 8 × 4 register tile in each. `cuda_block_row_warp_idx` is now 0 or 1, so it picks the upper or lower 64 rows.
-
-**Pranjal's kernel**
+**Pranjal's kernel** (lines [399–420](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L399-L420) and [469–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L469-L490), without the branches and loops that do nothing here)
 
 ```{code-block} cuda
 :class: tma-1-8 tma-12-12
@@ -186,46 +176,23 @@ for (int block_k_iter = 1; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) 
 }
 ```
 
-**Pranjal's first loop: loading**
+**The first loop only needs the corner of each tile.** One thread of the loading warpgroup runs it. `block_k_iter` is your `NK_iter`, so each pass brings in one K tile. In CUDA C++, every thread has to work out which vectors are its own: it starts at `blockIdx.y * BM` down M and `NK_iter * BK` along K, then adds an offset that depends on its thread index. With [TMA](../colfax/tma.md), only the first part is left. `load_async` is given the corner of the A tile, `num_block_m * BM` down M and `block_k_iter * BK` along K, where `num_block_m` plays the part of `blockIdx.y`. The hardware copies the whole 128 × 64 tile from there, so there is no thread index at all. B works the same way: its 64 × 256 tile starts at `block_k_iter * BK` along K and `num_block_n * BN` across N.
 
-One thread of the loading warpgroup runs this loop, and [TMA](../colfax/tma.md) does the copying.
+**The copy runs on its own.** `load_async` starts it and moves on, so a `__syncthreads()` couldn't tell you when the tile is there: it waits for threads, and no thread is doing the copying. That is what `expect_bytes` is for. It tells the barrier `full[qidx]` to stay shut until all 49152 bytes of the two tiles have arrived. B uses `load_async_multicast` because two blocks need the same tile of B, so the one with `rank_m == 0` copies it into both.
 
-- `wait(&empty[qidx], p)` waits until this space is free, here and in the block that shares B.
-- `expect_bytes` tells `full[qidx]` to open once 49152 bytes have arrived.
-- `load_async` starts copying the 128 × 64 tile of A, and carries on without waiting.
-- `load_async_multicast` copies the 64 × 256 tile of B. Two blocks need the same one, so the one with `rank_m == 0` loads it for both.
+**The second loop multiplies.** All 256 threads of the other two warpgroups run it. `wait(&full[qidx], p)` takes the place of your first `__syncthreads()`: it lets them through once the K tile has arrived.
 
-**Pranjal's second loop: multiplying**
+**The row index keeps only its first jump.** In CUDA C++, a thread reads A starting at row `cuda_block_row_warp_idx * WM + NLM_iter * LM + layer_row_thread_idx * TM`. Here only the first of those three jumps is left. `wgmma_sA` starts at row `wg_idx * 64`, and `wg_idx` is 0 or 1, just like `cuda_block_row_warp_idx`. It picks the upper or lower 64 rows. The jumps for the layer and the thread are gone, because one `wgmma` covers all 64 rows, and the hardware shares them out between the threads. `wgmma_sB` doesn't use `wg_idx`: both warpgroups need all 256 columns, so they both start at the beginning of the B tile. `m_it` is always 0 here.
 
-All 256 threads of the two multiplying warpgroups run this loop.
+**`k_it` takes the place of `BK_iter`.** `BK_iter` goes through the K tile 1 value at a time, in 64 passes. `k_it` goes through it 16 values at a time, in 4 passes: `k_it = 0` does what `BK_iter` 0 to 15 did, `k_it = 1` does 16 to 31, and so on. Each pass is one `wgmma`. `warpgroup_commit_batch()` puts all 4 in one group, so there is one `warpgroup_wait()` for all of them. Then `arrive_cluster(&empty[qidx], tid)` takes the place of your second `__syncthreads()`: it says that this warpgroup has finished with the K tile.
 
-- `wait(&full[qidx], p)` waits until the K tile has arrived.
-- `wgmma_sA` starts at row `64 * wg_idx` of this K tile of A. `m_it` is always 0 here.
-- The `k_it` loop makes four passes, with 16 values of K each.
-- `warpgroup_commit_batch()` puts all 4 in one group, so there is one `warpgroup_wait()`.
-- `arrive_cluster(&empty[qidx], tid)` says that this warpgroup has finished with the K tile.
+**`qidx` picks one of 3 spaces.** In CUDA C++, shared memory holds one K tile, so the next one can't be loaded until every thread has finished with this one. Pranjal keeps room for `QSIZE = 3` of them, and `qidx` says which of the 3 spaces a K tile is in. `sA` is 3 tiles of A in a row, and `sB` is 3 tiles of B. So `qidx * BK * BM` jumps to the right tile of A, and `qidx * BK * BN` to the right tile of B. It is one more jump, in front of the ones above. Each space also has its own two barriers, `full[qidx]` and `empty[qidx]`.
 
-**Pink: what `wgmma` replaces**
+**The loader runs ahead.** Both loops count `qidx` in the same order, 0, 1, 2, 0, 1, 2, but each loop has its own copy. While K tile 0 is being multiplied in space 0, K tiles 1 and 2 can already be loading into spaces 1 and 2. K tile 3 needs space 0 again, so `wait(&empty[qidx], p)` holds the loader back until everyone has finished with K tile 0. `p` flips each time `qidx` goes back to 0, so that a wait can tell this lap from the last one.
 
-| `k_it` | `0` | `1` | `2` | `3` |
-|---|---|---|---|---|
-| `BK_iter` it replaces | 0–15 | 16–31 | 32–47 | 48–63 |
-| `wg_idx = 0`, rows 0–63 | 1st | 2nd | 3rd | 4th |
-| `wg_idx = 1`, rows 64–127 | 1st | 2nd | 3rd | 4th |
+**`ScaleD = 0` replaces setting `TMTN_acc` to zero.** In CUDA C++, `TMTN_acc` is set to zero before the loop, and every pass adds to it with `+=`. Here `d` is your `TMTN_acc`, and it is never set to zero. Instead, each `wgmma` is told what to do with it by `ScaleD`, the second number in `wgmma<WGMMA_N, 1, 1, 1, 0, 0>`. With 1, it adds to `d`, like `+=`. With 0, it ignores what was in `d` and overwrites it, like `=`.
 
-Each `wg_idx` row is one warpgroup. It issues its 4 `wgmma` in order and waits once for all of them. The two warpgroups run at the same time, and both read the same tile of B.
-
-His names beside yours:
-
-| Pranjal | CUDA GEMM Optimization |
-|---|---|
-| `block_k_iter` | `NK_iter` |
-| `k_it * WGMMA_K` | the first of the 16 `BK_iter` values |
-| `wg_idx` | `cuda_block_row_warp_idx` |
-| `sA`, `sB` | `BMBK_shared`, `BNBK_shared` |
-| `d` | `TMTN_acc` |
-
-Two things are left out here. `qidx` counts through `QSIZE = 3` spaces, so the next K tiles can load while this one is multiplied. And the first K tile has its own copy of the multiplying code just before this loop, where the first `wgmma` has `ScaleD = 0`, so it overwrites `d` instead of adding to it. That replaces setting `TMTN_acc` to zero.
+**The first K tile has its own code.** Only the very first `wgmma` of a block tile needs `ScaleD = 0`. It is fixed when the code is compiled, so Pranjal writes the first K tile out separately, just before this loop: its first `wgmma` has `ScaleD = 0`, and its other 3 have 1. That is why the second loop starts at `block_k_iter = 1`, while the loading loop starts at 0.
 :::
 
 :::{page} The swizzle: how TMA lays out A and B in shared memory
@@ -237,15 +204,11 @@ Two things are left out here. `qidx` counts through `QSIZE = 3` spaces, so the n
 :target: ../../_images/swizzle-tile.svg
 ```
 
-**What is in one piece?**
-
-Pranjal's values are BF16, so each one is 2 bytes. A piece is 8 values next to each other along K, and 8 × 2 = 16 bytes. The swizzle moves whole pieces: the 8 values inside a piece stay together, in the same order.
+**What is in one piece?** Pranjal's values are BF16, so each one is 2 bytes. A piece is 8 values next to each other along K, and 8 × 2 = 16 bytes. The swizzle moves whole pieces: the 8 values inside a piece stay together, in the same order.
 
 A row has 64 values, so it has 64 / 8 = 8 pieces, and 8 × 16 = 128 bytes.
 
-**Why 128 bytes?**
-
-Shared memory has 32 banks, each 4 bytes wide, so 32 × 4 = 128 bytes is one full lap of the banks. A row of the tile is also 128 bytes, so every row starts again at bank 0. One piece covers 16 / 4 = 4 banks. Moving a piece to another place moves it to another 4 banks.
+**Why 128 bytes?** Shared memory has 32 banks, each 4 bytes wide, so 32 × 4 = 128 bytes is one full lap of the banks. A row of the tile is also 128 bytes, so every row starts again at bank 0. One piece covers 16 / 4 = 4 banks. Moving a piece to another place moves it to another 4 banks.
 
 The order is different in each of 8 rows. Here are 8 rows of A, one under the other. 8 columns of B look the same, with `n` in place of `m`:
 
