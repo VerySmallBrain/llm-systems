@@ -294,6 +294,44 @@ def fast_rms_layernorm(layernorm, X):
     return out
 ```
 
+**Which $\epsilon$ does P's model pass?** `fast_rms_layernorm()` reads it from the module, and Transformers set it when it built the layer.
+
+```python
+# transformers/models/llama/modeling_llama.py, version 4.36.2 — LlamaDecoderLayer.__init__()
+self.input_layernorm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+```
+
+```python
+# transformers/models/llama/modeling_llama.py, version 4.36.2 — LlamaRMSNorm.__init__()
+# eps = config.rms_norm_eps. The default of 1e-6 isn't used.
+def __init__(self, hidden_size, eps=1e-6):
+    # ...
+    self.weight = nn.Parameter(torch.ones(hidden_size))
+    self.variance_epsilon = eps
+```
+
+The checkpoint's `config.json` gives `rms_norm_eps` as $10^{-5}$, so every norm in P's model adds $10^{-5}$ to the mean of the squares. The small model used to check this chapter had $10^{-6}$, which is why the check below mentions both.
+
+**How much does it change the scale?** Write $a$ with $\epsilon$ taken out of the root.
+
+$$
+a=(s+\epsilon)^{-1/2}=s^{-1/2}\Bigl(1+\frac{\epsilon}{s}\Bigr)^{-1/2}
+\approx s^{-1/2}\Bigl(1-\frac{\epsilon}{2s}\Bigr).
+$$
+
+So $\epsilon$ makes $a$ smaller by a fraction of about $\epsilon/(2s)$. For that fraction to reach 1%, with $\epsilon=10^{-5}$,
+
+$$
+\frac{10^{-5}}{2s}=0.01
+\quad\Longrightarrow\quad
+s=5\times10^{-4},
+\qquad
+\sqrt s\approx0.022 .
+$$
+
+A token whose features have a root mean square above about 0.022 is scaled almost exactly by $1/\sqrt s$. A smaller one is scaled by noticeably less, and a token of zeros gives $a=\epsilon^{-1/2}\approx316$ instead of a division by zero. The same $\epsilon$ is inside $a^3$ in the gradient of Section 1.2, so the backward pass uses the same $a$ as the forward pass.
+
 `apply()` creates `ctx` and enters `forward()`, as {doc}`fast_lora.py <fast_lora>` explains.
 
 ```python
@@ -495,5 +533,50 @@ The file at commit `808211931` ran unchanged on a CPU, with Triton's interpreter
 | $(1,5,4096)$ | `bfloat16` | $0.0625$ | $0.031$ |
 
 The `bfloat16` differences are one or two steps of that format at these magnitudes. The two-feature token of Section 1.4 gave $\hat x=(0.849,1.131)$ and $dx=(0.181,-0.136)$, and $x\cdot dx$ came out as exactly 0. With $\epsilon=10^{-6}$ it came out as $1.2\times10^{-7}$, nearly but not exactly 0.
+
+**Where does the kernel round to `bfloat16`?** The outputs in the last row of the table don't come from the kernel as a GPU would run it. Triton's interpreter computes `bfloat16` differently from a GPU. Its store from `float32` to `bfloat16` cuts off the extra bits, where a GPU rounds to the nearest value, and only 525 of 1,024 test values came out the same as PyTorch's conversion. Its product of two `bfloat16` tensors matched PyTorch's in none of 1,024 values.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** The `bfloat16` row shows the kernel's own rounding error, one or two steps of that format.
+
+**Corrected:** The row shows the interpreter's arithmetic. The kernel's rounding has to be read from the instructions it compiles to.
+
+**The trap:** The differences had the size that rounding to `bfloat16` would give, so they looked right. The interpreter had never been tried on a case with a known `bfloat16` answer, so the check couldn't fail.
+:::
+
+Triton can compile a kernel for a GPU that isn't present. `t_ptx.py` compiled `_rms_layernorm_forward` for an A100 (`sm_80`), with `X` and `W` in `bfloat16`, `BLOCK_SIZE = 4096` and 8 warps, the settings that P's shape gets. Each of the 256 threads handles 16 of the 4096 features. These are the instructions in one thread's PTX.
+
+| Instruction | Count | What it does |
+| --- | --- | --- |
+| `cvt.f32.bf16` | 32 | Converts the 16 values of `X` and 16 of `W` that the thread loads to `float32` |
+| `mul.f32`, `fma.rn.f32`, `add.f32` | 57 | The squares, their sum, the scaling and the product with $w$, all in `float32` |
+| `sqrt.approx.ftz.f32`, `div.full.f32` | 1 and 2 | The square root and the division in `inv_var = 1 / tl.sqrt(row_var + eps)` |
+| `cvt.rn.bf16.f32` | 16 | Rounds each of the thread's 16 outputs to the nearest `bfloat16`, once, before it is stored |
+
+So each output is rounded once. Hugging Face's module rounds twice.
+
+```python
+# transformers/models/llama/modeling_llama.py, version 4.36.2 — LlamaRMSNorm.forward()
+def forward(self, hidden_states):
+    input_dtype = hidden_states.dtype
+    hidden_states = hidden_states.to(torch.float32)
+    variance = hidden_states.pow(2).mean(-1, keepdim=True)
+    hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
+    # First rounding: the normalised features go back to bfloat16.
+    # Second: the product with the bfloat16 weight.
+    return self.weight * hidden_states.to(input_dtype)
+```
+
+The two orders give different bits. In PyTorch, with the kernel's order written out (everything in `float32`, one rounding at the end) and Hugging Face's module run directly, on $(1,5,4096)$ inputs with $\epsilon=10^{-5}$:
+
+| | One rounding, the kernel's order | Hugging Face |
+| --- | --- | --- |
+| Outputs that differ between the two | 5,160 of 20,480, each by one step | |
+| Mean error against `float64` | $1.11\times10^{-3}$ | $1.49\times10^{-3}$ |
+| Largest error against `float64` | $0.0145$ | $0.0203$ |
+
+So in `bfloat16`, Unsloth's norm and Hugging Face's don't give the same numbers, and Unsloth's is the more accurate. The written-out order uses PyTorch's exact reciprocal square root, where the kernel uses `sqrt.approx` and a division, so this isn't the kernel's output bit for bit. That would need a GPU.
 
 The same run confirmed the in-place write. After `backward()`, the gradient tensor that PyTorch had passed in held $dX$, and the input's `.grad` was the same memory.

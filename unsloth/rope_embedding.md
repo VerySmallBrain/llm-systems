@@ -590,6 +590,38 @@ The file at commit `808211931` ran unchanged on a CPU, with Triton's interpreter
 | $(1,1,1,8)$, one token and one head | $0$ | $0$ | $0$ |
 | $(1,7,3,128)$, an odd number of heads | $0$ | $0$ | $0$ |
 
-The differences are exactly zero because the kernel performs the same multiplications in the same order. The example of Section 1.3, the pair $(1,0)$ of $T_2$ with $j=0$, came out as $(-0.416,\ 0.909)$. `Slow_RoPE_Embedding` at position 5 also matched exactly, forwards and backwards.
+The differences, in 32 bits, are exactly zero because the kernel performs the same multiplications in the same order. The example of Section 1.3, the pair $(1,0)$ of $T_2$ with $j=0$, came out as $(-0.416,\ 0.909)$. `Slow_RoPE_Embedding` at position 5 also matched exactly, forwards and backwards.
 
 **What does the kernel require of its input?** The strides shown earlier. The same test passed a tensor that had been created as $(B,H,N,d)$ directly, instead of as a transposed $(B,N,H,d)$. `Q.view(batch*seq_len, n_heads*head_dim)` then failed with "view size is not compatible with input tensor's size and stride". `LlamaAttention_fast_forward()` always produces the transposed layout, so this never happens inside Unsloth.
+
+**Does it round the same way in `bfloat16`?** The runs above were in 32 bits. In P's training run, `Q`, `cos` and `sin` are all `bfloat16`, and unlike the other three kernels this one never converts what it loads to `float32`. Triton's interpreter can't answer this: on its own it rounded `bfloat16` wrongly (see {doc}`the norm chapter <rms_layernorm>`). Triton's type rule and the compiled instructions can.
+
+```python
+# triton/language/semantic.py, version 3.1.0 — computation_type_impl()
+# 4) return bf16 only if both operands are of bf16
+if a_ty.is_bf16() or b_ty.is_bf16():
+    if div_or_mod:
+        return tl.float32
+    if a_ty.is_bf16() and b_ty.is_bf16():
+        return tl.bfloat16
+    return tl.float32
+```
+
+So `Q1*cos1`, `Q2*sin1` and their difference are each a `bfloat16` result. `t_ptx.py` compiled `_rope_embedding` for an A100 (`sm_80`), with `BLOCK_SIZE = 128` and 4 warps as `calculate_settings(128)` gives, and these are the instructions for the first store, `Q1*cos1 - Q2*sin1`, in one thread.
+
+```text
+fma.rn.bf16 %rs16, %rs10, %rs11, c;   // c = -0.0:  Q1 * cos1, rounded
+fma.rn.bf16 %rs17, %rs13, %rs14, c;   // c = -0.0:  Q2 * sin1, rounded
+fma.rn.bf16 %rs18, %rs17, c, %rs16;   // c = -1.0:  %rs16 - %rs17, rounded
+```
+
+The comments are this course's. `fma.rn.bf16` computes $x\,y+z$ and rounds once to the nearest `bfloat16`. With $z=-0$ it is a plain product, and with $y=-1$ a subtraction, so there are three roundings, one after each operation. The second store, `Q2*cos1 + Q1*sin1`, compiles the same way with $+1$.
+
+Hugging Face's expression in `bfloat16` also rounds after each operation: `q * cos`, `rotate_half(q) * sin`, then the sum. For the first half of a head, `rotate_half(q)` gives $-Q_2$, and
+
+$$
+\operatorname{rd}\bigl(\operatorname{rd}(Q_1c)+\operatorname{rd}(-Q_2s)\bigr)
+=\operatorname{rd}\bigl(\operatorname{rd}(Q_1c)-\operatorname{rd}(Q_2s)\bigr),
+$$
+
+where $\operatorname{rd}$ rounds to the nearest `bfloat16`, because rounding to nearest is symmetric about zero. So on an A100 the kernel should give the same bits as Hugging Face's `bfloat16` rotation. Written out in PyTorch in the kernel's order, on $(1,32,5,128)$ queries with `bfloat16` tables, it gave exactly the same tensor. The same rotation computed in `float32` and rounded once differed from both in 2,339 of 20,480 values. This rests on the compiled instructions, not on a run on a GPU.

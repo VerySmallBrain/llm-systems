@@ -68,10 +68,11 @@ Use this version for reading and the current one for training. This one supports
 Unsloth needs an NVIDIA GPU. For these chapters its unmodified code was run on a CPU instead, with stand-ins for the parts that need one.
 
 - **Triton kernels** were run by a small interpreter that executes the same kernel code one program at a time.
-- **The 4-bit functions** were rewritten in PyTorch and gave exactly the same output as bitsandbytes.
+- **The 4-bit functions** were rewritten in PyTorch. An earlier version of this page said that they gave exactly the same output as bitsandbytes. bitsandbytes' 4-bit kernels need a GPU, so that comparison can't be made here. What was checked is that the rewrite uses bitsandbytes 0.41.3's own table of 16 values and the same blocks, and that the second level of the block maxima runs bitsandbytes' own CPU code.
 - **The attention library** was replaced by PyTorch's own attention.
+- **`bfloat16`** was left out of the runs. Triton's interpreter cuts off the extra bits when it stores `bfloat16`, where a GPU rounds to the nearest value, and it multiplies two `bfloat16` values wrongly. So every run used 32 bits. Where the chapters say how a kernel rounds in `bfloat16`, that comes from compiling it for an A100 without one and reading its PTX.
 
-On a small Llama model with random weights, the loss matched Hugging Face and PEFT, and all 28 adapter gradients agreed to within $10^{-7}$. The shapes, memory addresses and saved tensors in the chapters come from one Llama layer at full size. Speeds weren't measured. The ones quoted are Unsloth's own.
+On a small Llama model with random weights, in 32 bits, the loss matched Hugging Face and PEFT, and all 28 adapter gradients agreed to within $10^{-7}$. The shapes, memory addresses and saved tensors in the chapters come from one Llama layer at full size. Speeds weren't measured. The ones quoted are Unsloth's own.
 
 **The revision of 1 January 2027** repeated those checks from the start, with the code at this commit run again rather than taken from the earlier runs.
 
@@ -88,6 +89,12 @@ These runs corrected a memory figure in the norm chapter and the overflow thresh
 - **The 4-bit weights:** {doc}`llama.py <llama>` follows one weight from the checkpoint through `Params4bit.cuda()`, which converts it to `float16` before rounding. That conversion is why every `quant_state` records `float16` until `post_patch()` changes it.
 - **The adapters:** {doc}`llama.py <llama>` shows why PEFT leaves them in `float32` and derives the range of their first values, $\pm1/\sqrt n$.
 - **The RoPE tables:** {doc}`rope_embedding.py <rope_embedding>` gives their length, 4096 rather than 2048, and the rounding from storing them in `bfloat16`.
+
+**A third pass** predicted the other kinds of gap from how the nano-vLLM chapters developed, from the first draft to the final files, and from the questions that the preface lists. For each kind it searched every page.
+
+- **The value actually passed.** The draft's stride question was answered in general but not with the number nano-vLLM passes. Here, the norm chapters passed `eps` without saying that P's model gives $10^{-5}$, from `rms_norm_eps` in the checkpoint's configuration. {doc}`rms_layernorm.py <rms_layernorm>` now traces it and works out when it matters: below a root mean square of about 0.022, it shrinks the scale by more than 1%.
+- **Numerical precision.** The nano-vLLM RoPE chapter has a section of its own on restoring the original precision. Here, no chapter said where `bfloat16` rounding happens. Compiling the kernels showed that the norm and SwiGLU kernels round once, where Hugging Face rounds twice, so in `bfloat16` they don't give Hugging Face's numbers and are slightly more accurate. The RoPE kernel rounds after each operation, as Hugging Face does, and should give the same bits. {doc}`rms_layernorm.py <rms_layernorm>`, {doc}`swiglu.py <swiglu>` and {doc}`rope_embedding.py <rope_embedding>` show the instructions.
+- **Checks that couldn't fail.** The nano-vLLM redline method asks for every check to be tried on a case with a known answer. The norm chapter's `bfloat16` row came from Triton's interpreter, which rounds `bfloat16` wrongly, so it measured the interpreter. The chapter now says so in a box, and this page no longer claims that the 4-bit rewrite matched bitsandbytes exactly.
 
 ## Where it fits
 

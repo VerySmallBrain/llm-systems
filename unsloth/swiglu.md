@@ -358,3 +358,15 @@ Both kernels at commit `808211931` ran unchanged on a CPU, with Triton's interpr
 | $(1,1,1)$ | 1 | $1.2\times10^{-10}$ |
 
 The feature of Section 1.3, with $D=0.5$, $e=1$ and $g=2$, gave $h=1.4621$, $dg=0.3655$ and $de=0.9277$. The kernel returned them in the memory of $D$, $e$ and $g$, in that order, as Section 2.1 says.
+
+These runs were in 32 bits, because Triton's interpreter doesn't round `bfloat16` as a GPU does (see {doc}`the norm chapter <rms_layernorm>`). **In `bfloat16`, does the kernel give Hugging Face's numbers?** `t_ptx.py` compiled `_fg_kernel` for an A100 with `e` and `g` in `bfloat16` and `BLOCK_SIZE = 1024`. Each thread converts its 8 values of `e` and 8 of `g` to `float32` (16 `cvt.f32.bf16`), computes $e/(1+\exp(-e))$ and the product in `float32`, and rounds each of its 8 results once (8 `cvt.rn.bf16.f32`). The exponential compiles to `ex2.approx.f32`, an approximate power of two.
+
+Hugging Face rounds twice, because its module applies SiLU as an operation of its own.
+
+```python
+# transformers/models/llama/modeling_llama.py, version 4.36.2 — LlamaMLP.forward()
+# act_fn(...) returns bfloat16: the first rounding. The product is the second.
+down_proj = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+```
+
+Written out in PyTorch on $(1,5,11008)$ inputs, the kernel's order (one rounding) and Hugging Face's (two) differed in 15,250 of 55,040 values, each by one step of `bfloat16`. Against `float64`, the mean error was $4.5\times10^{-4}$ for one rounding and $6.3\times10^{-4}$ for two. The written-out order uses PyTorch's exact exponential, so this describes the kernel's rounding, not its output bit for bit.
