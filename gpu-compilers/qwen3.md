@@ -103,6 +103,56 @@ Qwen3 is published in bfloat16, so nano-vLLM doesn't meet this problem in normal
 
 The tinygrad version can't make this mistake. `x * ...` {doc}`creates a new node <uop>`, and `residual` still names the old one.
 
+### In bfloat16, the type that Qwen3 is published in
+
+The comparison above uses 32 and 64 bits. nano-vLLM normally runs Qwen3 in `bfloat16`, which keeps 8 bits of each number where a 32-bit float keeps 24. Rounding is then large enough to see, so it matters *where* each version rounds.
+
+nano-vLLM converts to 32 bits inside three steps and rounds once at the end of each. The program at the end of this chapter doesn't, so with `bfloat16` weights it would round in other places. [qwen3_bfloat16.py](https://github.com/VerySmallBrain/llm-systems/blob/main/gpu-compilers/source/qwen3_bfloat16.py) adds the same conversions:
+
+| Step | nano-vLLM | What tinygrad needs |
+|---|---|---|
+| RMSNorm | `x.float()` at the start, back to the old type before the weight | the same, written out |
+| Rotation | `x.float()`, back at the end | the same, written out |
+| SiLU | `F.silu()` rounds only its result | `gate.float().silu()`, back at the end. {doc}`transcendental.py <transcendental>` shows what happens without it |
+
+This is a second run of the comparison, with Qwen3-0.6B's shapes, two layers and five tokens again, and with new random weights that `bfloat16` can hold exactly. So every version starts from the same numbers. Logits near 14 are 0.0625 apart in `bfloat16`.
+
+| Version | Largest logit | Largest difference from nano-vLLM in 64 bits | Mean difference | Same next token |
+|---|---|---|---|---|
+| nano-vLLM, 64 bits | 14.624 | | | |
+| tinygrad, 32 bits | 14.624 | 0.00003 | 0.000007 | at all 5 positions |
+| nano-vLLM, `bfloat16` | 14.625 | 0.160 | 0.026 | at 4 |
+| tinygrad, `bfloat16` | 14.563 | 0.196 | 0.032 | at all 5 |
+| nano-vLLM, 32 bits | 12.353 | 16.2 | 2.9 | at none |
+
+The last row is the in-place update again. The position where nano-vLLM's `bfloat16` version chooses another token is a near tie: in 64 bits, its two largest logits are 10.512 and 10.453, closer together than one step of `bfloat16`. So the two `bfloat16` versions are about equally good, but they are not equal. They differ from each other by up to 0.19, and one reason is a second place where tinygrad rounds.
+
+**Every product is rounded before it is added.** `x @ w` is a multiplication node and a sum node. The multiplication has the type of its inputs, so each product is rounded to `bfloat16`. Only then does the sum convert it to 32 bits. PyTorch's product keeps 32 bits until the end. With $\text{rd}$ for rounding to `bfloat16`:
+
+$$
+\text{tinygrad: }\ \text{rd}\Bigl(\sum_k\text{rd}(x_kw_k)\Bigr)\qquad\qquad
+\text{PyTorch: }\ \text{rd}\Bigl(\sum_kx_kw_k\Bigr)
+$$
+
+```python
+# mixin/op.py — dot()
+# x * w is a bfloat16 node. sum() casts it to float32 before adding, and back afterwards.
+return (x*w).sum(-1, dtype=dtype).cast(least_upper_dtype(x.dtype, w.dtype) if dtype is None else dtype)
+```
+
+For two random $64\times64$ matrices in `bfloat16`, each of the 4,096 results was compared with the exact result rounded once.
+
+| How the product is calculated | Results that differ |
+|---|---|
+| PyTorch | 0 |
+| tinygrad, loops or threads that multiply one pair at a time | 1,694 |
+| tinygrad, a kernel with tensor cores | 0 |
+| tinygrad, `(x.float() @ w.float()).cast(dtypes.bfloat16)` | 0 |
+
+The first entry of that product is $-1.50227$. Rounded once it is $-1.5$. The plain kernel gives $-1.5234375$, which is three steps of `bfloat16` away from that.
+
+The third row is the surprise. `mma.sync` multiplies `bfloat16` pairs and adds them in 32 bits inside one instruction, so there is no product to round. {doc}`The choice of kernel <postrange>` therefore changes the result: the same line of Python gives one answer for a short prompt, where a GPU uses threads, and a slightly better one for a long prompt, where it uses tensor cores.
+
 ## Where a layer is cut
 
 :::{admonition} Question
@@ -132,7 +182,7 @@ These are the 18 kernels of one middle layer during prefill, in order.
 
 Every cut follows from the two rules in {doc}`rangeify.py <rangeify>`. A result is stored if it is used more than once *and* calculating it again would repeat a sum or read more than three arrays.
 
-- **Kernels 1, 5, 6 and 16 are sums used many times.** One $\frac{1}{\text{RMS}}$ belongs to a whole token or head. This is {doc}`Trace 2 <trace_staged>` again. Kernel 4 is a sum too, because tinygrad first writes a table lookup as one.
+- **Kernels 1, 5, 6 and 16 are sums used many times.** One $\frac{1}{\text{RMS}}$ belongs to a whole token or head. This is {doc}`the trace of the division <rangeify>` again. Kernel 4 is a sum too, because tinygrad first writes a table lookup as one: for each position, add up all rows of the table, keeping the row whose number equals the position and replacing every other by 0. The rule for storing sees that sum. Later the sum disappears, and one read is left, as {doc}`an edge case of the chapter on sums <lowering>` shows. The token embedding goes the same way, so looking up one token doesn't read all 151,936 rows.
 - **Softmax needs three passes over a row.** The maximum is known only at the end of the first, and the sum at the end of the second.
 - **Kernels 7 to 10 read four arrays each:** the projection, $\frac{1}{\text{RMS}}$, the norm's weight and the rotary table. Each query meets many keys, so their results are stored.
 - **The two norms are cut differently.** The normalised input of the first projection would read four arrays: hidden, residual, $\frac{1}{\text{RMS}}$ and the weight. That is more than three, so kernel 2 stores it. Before the second projection, kernel 15 has already added hidden and residual. Three arrays are left, so the norm goes *inside* kernel 17.

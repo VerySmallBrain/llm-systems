@@ -5,7 +5,8 @@
 
 - Qwen3 needs four functions that are not additions or multiplications: $e^x$ in softmax and SiLU, $\sin$ and $\cos$ for the rotary table, and $\frac{1}{\sqrt x}$ in every RMSNorm.
 - tinygrad keeps only three of them as operations, `EXP2`, `SIN` and `SQRT`, and writes the rest with these.
-- A GPU has instructions for all three. A CPU's C has none for `EXP2` and `SIN`, so the compiler replaces each one with additions, multiplications and a few tricks with the bits of a float.
+- CUDA's C has a function for each of the three, so tinygrad writes its name. A CPU's C has none for `EXP2` and `SIN`, so the compiler replaces each one with additions, multiplications and a few tricks with the bits of a float.
+- The chapter ends with a full trace of four exponentials, among them the $-\infty$ of a masked score, and with a comparison against 64-bit results.
 :::
 
 Source file: [codegen/decomp/transcendental.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/codegen/decomp/transcendental.py), 294 lines.
@@ -83,7 +84,18 @@ Each renderer has a table from operation to text, `code_for_op`. If an operation
 | `LOG2` | `log2(x)` | replaced |
 | `SQRT` | `sqrt(x)` | `__builtin_sqrtf(x)` |
 
-So the same Qwen3 layer gives different kernels on the two devices. On a GPU, the exponential stays one instruction. On a CPU, it becomes about 40 operations for each value: a dozen for the polynomial, and the rest for the split, the bits and the checks.
+So the same Qwen3 layer gives different kernels on the two devices. On a GPU, the exponential stays one call, `exp2(x)`. On a CPU, it becomes about 40 operations for each value: a dozen for the polynomial, and the rest for the split, the bits and the checks.
+
+**One call is not always one instruction.** tinygrad stops at the name of the function, and NVIDIA's compiler goes on from there. Each function was compiled alone for an RTX 4090 (`sm_89`) with NVRTC, and the PTX instructions between the load of $x$ and the store of the result were counted.
+
+| In the CUDA C | PTX instructions | What they are |
+|---|---|---|
+| `exp2(x)` | 1 | `ex2.approx.f32` |
+| `sqrt(x)` | 1 | `sqrt.rn.f32` |
+| `log2(x)` | 43 | the exponent taken from the bits, and a polynomial |
+| `sin(x)` | 105 | the angle reduced, a slower reduction for large angles, and a polynomial |
+
+So a sine is replaced by simpler operations on a GPU too. NVIDIA's compiler does it instead of tinygrad, and in the same way as Section 2.5: a quick reduction for ordinary angles and a slower one in integers for large ones. It counts quarter turns, $\frac{2}{\pi}x$, where tinygrad counts half turns.
 
 ### 2.2 Split $2^x$ into a whole power and a small power
 
@@ -174,7 +186,19 @@ return self.sqrt().reciprocal()
 return (1 + (self * (-1/math.log(2))).exp2()).reciprocal()
 ```
 
-`exp()` and `cos()` first convert a 16-bit input to 32 bits. The function is computed in 32 bits and converted back. This is why a `bfloat16` model still evaluates its exponentials in `float32` on every device.
+`exp()` and `cos()` first convert a 16-bit input to 32 bits. The function is computed in 32 bits and converted back. So the exponentials of softmax are evaluated in `float32` even in a `bfloat16` model.
+
+**`sigmoid()` doesn't convert, so SiLU doesn't either.** There is no `cast()` in its line. With a 16-bit $x$, the constant $-\frac1{\ln2}$ is rounded to 16 bits first, to $-1.4453125$ where it should be $-1.4426950$. The product with $x$ is rounded again, and so are the sum, the reciprocal and the final product with $x$. An error in the exponent grows with $|x|$, as the table at the end of this chapter shows for 32 bits, and 16 bits leave much less room.
+
+All 33,410 `bfloat16` values from $-12$ to 12 were put through SiLU on a CPU and compared with the exact result rounded once to `bfloat16`.
+
+| | Different from the rounded exact value | Largest relative error |
+|---|---|---|
+| tinygrad, `x.silu()` in `bfloat16` | 1,160 | 6.0% at $x=-11.8125$ |
+| PyTorch, `F.silu(x)` in `bfloat16` | 0 | 0 |
+| tinygrad, `x.float().silu().cast(dtypes.bfloat16)` | 0 | 0 |
+
+At $x=-4$ the exact value is $-0.0719448$. The nearest `bfloat16` is $-0.0717773$, which PyTorch gives, and tinygrad gives $-0.0712891$. nano-vLLM calls `F.silu()`, so a `bfloat16` Qwen3 in tinygrad needs the conversion in the last row to match it. {doc}`The Qwen3 chapter <qwen3>` runs the model that way.
 
 ### Replace an operation the device doesn't have
 
@@ -294,6 +318,36 @@ result = (x_abs<switch_over).where(sin_poly_small(r_small, q_small), sin_poly_la
 ```
 
 `switch_over` is 30. Both reductions are built and `where()` picks one, so a CPU kernel with a sine contains both. In Qwen3 that is only the kernel that fills the rotary table, and it runs once, when the model is built. The table is stored, as {doc}`the Qwen3 chapter <qwen3>` explains, so no layer computes a sine.
+
+## Full trace: four exponentials
+
+These are the values of every step of $e^x$ in 32 bits, for two ordinary inputs and two extreme ones. The steps were repeated one at a time in NumPy, and the last row is equal to what tinygrad returns.
+
+| Step | $x=1$ | $x=-3$ | $x=-\infty$ | $x=100$ |
+|---|---|---|---|---|
+| $d=x/\ln2$ | 1.442695 | −4.328085 | $-\infty$ | 144.2695 |
+| $d$, with $\pm\infty$ and NaN set to 0 | 1.442695 | −4.328085 | **0** | 144.2695 |
+| $q=\operatorname{round}(d)$ | 1 | −4 | 0 | 144 |
+| $s=d-q$ | 0.4426950 | −0.3280850 | 0 | 0.2695007 |
+| polynomial $2^s$ | 1.3591409 | 0.7965932 | 1 | 1.2053906 |
+| halves of $q$ | $0+1$ | $-2-2$ | $0+0$ | $72+72$ |
+| $2^{72}$ and so on, from bits | $1$ and $2$ | $0.25$ and $0.25$ | $1$ and $1$ | $4.72\times10^{21}$, twice |
+| product | 2.7182817 | 0.0497871 | 1 | $+\infty$ |
+| $d\ge128$: use $+\infty$ | 2.7182817 | 0.0497871 | 1 | $+\infty$ |
+| $d<-150$: use 0 | 2.7182817 | 0.0497871 | **0** | $+\infty$ |
+| Result | 2.7182817 | 0.0497871 | 0 | $+\infty$ |
+
+### Edge case: a masked score
+
+The third column happens in every attention layer. The causal mask writes $-\infty$ for the tokens that come later, and softmax must turn that into exactly 0.
+
+The polynomial can't do this. $-\infty$ has no nearest whole number, and $-\infty-(-\infty)$ is "not a number". So the input is replaced by 0 first, and the calculation in the middle runs on that 0 and gives 1. That is a wrong value on purpose. The last comparisons look at the original $d$, find that it is below −150, and put the 0 in its place.
+
+All columns go through the same instructions. There is no jump for the special cases, so eight values of a vector, or the threads of a GPU, can stay in step even when one of them is $-\infty$.
+
+### Edge case: a power that doesn't fit
+
+For $x=100$ the true answer, $2.7\times10^{43}$, is above the largest float. Built in one step, $2^{144}$ would need the exponent $144+127=271$. Eight bits end at 255, so the extra bit would land in the sign, and the pattern would read as $-2^{-112}$, a tiny negative number. Each half, $2^{72}$, fits. Their product overflows in the multiplication, and a processor handles that correctly: it returns $+\infty$.
 
 ## Check by running
 
