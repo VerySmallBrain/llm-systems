@@ -12,7 +12,7 @@
 
 :::{page} One warpgroup in code: one `wgmma` replaces the `BK_iter` loop
 :number: 4
-:intro: The first block is the main loop of {doc}`gemm_v06_vectorized <../cuda-gemm/rung-5>`, at page 1's sizes. The pink lines are what one `wgmma` replaces. The second block is the same loop with `wgmma`, which does all 16 values of K for the whole 64 × 256 block tile. Its `// ...` is where the loader goes.
+:intro: The first block is the main loop of {doc}`gemm_v06_vectorized <../cuda-gemm/rung-5>`, at page 1's sizes. Its pink lines are what one `wgmma` replaces. The second block is the same loop with `wgmma`, and its pink lines are what takes their place. They do all 16 values of K for the whole 64 × 256 block tile. Its `// ...` is where the loader goes.
 
 **CUDA C++**
 
@@ -81,7 +81,9 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
 
 **With `wgmma`**
 
-```cuda
+```{code-block} cuda
+:emphasize-lines: 5-8
+
 for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
     // ...
     __syncthreads();
@@ -145,8 +147,8 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
 **Pranjal's kernel** (lines [399–420](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L399-L420) and [469–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L469-L490), without the branches and loops that do nothing here)
 
 ```{code-block} cuda
-:class: tma-1-8 tma-12-12
-:emphasize-lines: 3-9,14,18-20,23
+:class: tma-1-10 tma-19-19
+:emphasize-lines: 2-9,13-23
 
 for (int block_k_iter = 0; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) {
     if (qidx == QSIZE) { qidx = 0; p ^= 1;}
