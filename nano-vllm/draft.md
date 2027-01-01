@@ -1,12 +1,90 @@
 # nano-vLLM original draft
 
-This is my first attempt at understanding the repo. I wrote it before I found the technique behind the rest of this course, which is to one-shot the irreducible files first and then build up from them. It also collects all the source files in one place.
+## My first attempt
 
-**The questions and answers on this page show what to avoid.** They are missing a lot of contextual understanding, because of the way I asked. Each prompt was about one small part of the code on its own, so each answer explains that part without what comes before it or after it. What they show is a weak, intermediate understanding, and the final output should not look like this.
+On my first attempt at reverse-engineering nano-vLLM, I copied all 21 Python files into Notion. As I worked through the source code, I asked ChatGPT questions about individual operations that I didn't understand and recorded the answers underneath their respective files.
 
-For example, the answer about `value.stride(0)` says that the distance from one token to the next is `256` for a contiguous tensor. In the real kernel, `value` is a slice of a packed tensor that also holds the queries and keys, so with the same sizes the distance is `1024`. That is the reason the stride has to be passed, and the answer never gets to it. The {doc}`attention.py <attention>` chapter does, because it follows the values from the layer before.
+The questions and answers on this page are a record of that attempt. They also illustrate the limitations of the approach.
 
-The {doc}`methodology <methodology>` page has the prompt I used instead.
+Consider the question about `value.stride(0)`. I could explain what a stride was, yet I still didn't know what numerical value nano-vLLM actually passed to the kernel.
+
+The explanation assumed a contiguous tensor. Understanding the actual memory layout required following the tensor back through the preceding operations, into an entirely different source file.
+
+I was accumulating explanations of individual operations without necessarily developing a coherent understanding of the system.
+
+## My second attempt — identifying irreducible files
+
+On my second attempt, I realised that the layers constituted the irreducible computational building blocks of the model. Consequently, I asked ChatGPT to identify the irreducible files in the repository and generate a separate chapter for each, temporarily excluding orchestration and wrappers.
+
+The intuition was that I could understand how rotary embeddings transform a single attention head independently of how the inference engine schedules requests.
+
+Similarly, I could understand how a linear transformation is distributed across four GPUs independently of the entire transformer forward pass.
+
+Once these individual mechanisms were understood, I could return to the files that composed them and investigate how they interacted.
+
+This established an order in which to learn the codebase.
+
+However, identifying the right files was only part of the problem. I still needed to determine how to generate an effective explanation of each file.
+
+## Developing the methodology
+
+I returned to an approach that had worked particularly well when developing my RLHF book. I would interrogate individual mathematical relationships through conversation, resolve gaps in my understanding and subsequently consolidate the explanations into a coherent exposition.
+
+The development of `qwen3.py` was particularly influential.
+
+Through a series of questions, I realised that much of the transformer forward pass could be organised around three fundamental questions.
+
+1. How are attention heads constructed?
+2. How is attention computed?
+3. How are the resulting representations transformed into vocabulary logits?
+
+Each question established a major heading. Decomposing its answer into successive mathematical transformations established the numbered subsections.
+
+I then realised that the implementation could inherit precisely this structure.
+
+The mathematics established what was being computed and why. The implementation explained how those computations were realised through tensor operations, indexing, memory representations and Python mechanisms.
+
+This became the first major principle of my methodology, **conceptual–implementation alignment**.
+
+## Learning from my own revisions
+
+As I continued reading and correcting the generated chapters, I noticed that many of my follow-up questions followed recurring patterns.
+
+- What did the tensor represent before this operation, and what does it represent afterwards?
+- How have its dimensions or indices changed?
+- What would happen if this operation were omitted?
+- Where was this object originally constructed?
+- How is the resulting object consumed by the next operation?
+
+I began incorporating these questions into the methodology itself.
+
+I also found that technically correct explanations could still impose considerable cognitive effort on the reader.
+
+While reviewing `embed_head.py`, I used Sol Instant to refine the exposition section by section. I subsequently collected the original passages, the revisions I preferred and the rationale behind each revision into a separate reference document.
+
+This gave Astra concrete examples of the writing I wanted it to produce, alongside the general methodological principles.
+
+## Towards one-shot generation
+
+By this stage, I had accumulated several resources that could be supplied to the model when generating a new chapter.
+
+- The complete source-code snapshot.
+- The {doc}`methodology <methodology>` derived from my earlier investigations.
+- Examples of accepted expository refinements.
+- Previously completed chapters.
+- A consistent numerical example using Qwen3-0.6B.
+
+I could now ask Astra to independently identify the fundamental questions underlying a new file, develop the mathematical exposition where appropriate, construct the corresponding implementation walkthrough and perform a separate expository refinement pass.
+
+For implementation-only files, the same question-driven structure remained applicable without requiring an artificial mathematical treatment.
+
+**The intention was to generate, in one assignment, an explanation that would previously have required an extensive sequence of conversations.**
+
+I still read through the resulting chapters, checked the mathematics, followed the execution of the code and questioned explanations that remained unclear.
+
+Whenever a follow-up explanation resolved a particular misconception, I incorporated it into the chapter. Whenever the same type of misconception appeared across multiple chapters, I refined the methodology itself.
+
+In this way, the process of learning the codebase also became a process of improving the instructions used to explain it.
 
 **Source and licence.** All the code on this page is from [nano-vLLM](https://github.com/GeeeekExplorer/nano-vllm) by Xingkai Yu, copyright (c) 2025 Xingkai Yu, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-nano-vllm). These are all 21 of its Python files, unchanged, at commit [`bb823b3`](https://github.com/GeeeekExplorer/nano-vllm/tree/bb823b3e06983d71485a8e1f23715ebd87d98ef8) from 26 April 2026.
 
