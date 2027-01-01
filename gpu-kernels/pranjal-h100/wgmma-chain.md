@@ -205,16 +205,6 @@ All 256 threads of the two multiplying warpgroups run this loop.
 - `warpgroup_commit_batch()` puts all 4 in one group, so there is one `warpgroup_wait()`.
 - `arrive_cluster(&empty[qidx], tid)` says that this warpgroup has finished with the K tile.
 
-**Blue: what TMA replaces**
-
-| CUDA C++ | Pranjal |
-|---|---|
-| The loader: 24 vector loads on each of 256 threads | `load_async` and `load_async_multicast`: one thread starts each copy, and the hardware moves the whole tile |
-| The first `__syncthreads()` | `wait(&full[qidx], p)` |
-| The second `__syncthreads()` | `arrive_cluster(&empty[qidx], tid)`, and `wait(&empty[qidx], p)` in the loading warpgroup |
-
-`__syncthreads()` isn't enough any more. It waits for threads, and the copy isn't done by a thread: it is still running after the thread that started it has moved on. So `full[qidx]` counts the bytes that arrive, and opens when all of them have.
-
 **Pink: what `wgmma` replaces**
 
 | `k_it` | `0` | `1` | `2` | `3` |
