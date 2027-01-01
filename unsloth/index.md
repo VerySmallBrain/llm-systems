@@ -61,16 +61,16 @@ git checkout 808211931
 | 5 Jan 2024 | 2,773 | 350 | Derivations removed |
 | 19 Jan 2024 | 4,031 | 456 | A much larger release |
 
-Use this version for reading and the current one for training. This one supports Llama and Mistral models only. Six files have no chapter. `pyproject.toml` lists the dependencies, `unsloth/__init__.py` picks GPU 0 and checks PyTorch, bitsandbytes and Triton, and the other two `__init__.py` files only export names. `models/mistral.py` repeats `llama.py` with a sliding window added, and `models/dpo.py` only changes how a notebook shows progress. {doc}`The attention chapter <attention>` uses `pyproject.toml` to find out which attention library is installed.
+Use this version for reading and the current one for training. This one supports Llama and Mistral models only. Six files have no chapter. `pyproject.toml` lists the dependencies, `unsloth/__init__.py` picks GPU 0 and checks PyTorch, bitsandbytes and Triton, and the other two `__init__.py` files only export names. `models/mistral.py` repeats `llama.py` with a sliding window added, and `models/dpo.py` only changes how a notebook shows progress. It is imported every time all the same, and through Transformers it needs IPython, which none of the install options lists. Outside a notebook, `import unsloth` stops with `No module named 'IPython'` until that package is installed. {doc}`The attention chapter <attention>` uses `pyproject.toml` to find out which attention library is installed.
 
 ## How the chapters were checked
 
 Unsloth needs an NVIDIA GPU. For these chapters its unmodified code was run on a CPU instead, with stand-ins for the parts that need one.
 
 - **Triton kernels** were run by a small interpreter that executes the same kernel code one program at a time.
-- **The 4-bit functions** were rewritten in PyTorch. An earlier version of this page said that they gave exactly the same output as bitsandbytes. bitsandbytes' 4-bit kernels need a GPU, so that comparison can't be made here. What was checked is that the rewrite uses bitsandbytes 0.41.3's own table of 16 values and the same blocks, and that the second level of the block maxima runs bitsandbytes' own CPU code.
+- **The 4-bit functions** were rewritten in PyTorch for the first three passes below. The fourth ran bitsandbytes' own. An earlier version of this page said that they gave exactly the same output as bitsandbytes. bitsandbytes' 4-bit kernels need a GPU, so those passes couldn't compare the two. What they checked is that the rewrite uses bitsandbytes 0.41.3's own table of 16 values and the same blocks, and that the second level of the block maxima runs bitsandbytes' own CPU code.
 - **The attention library** was replaced by PyTorch's own attention.
-- **`bfloat16`** was left out of the runs. Triton's interpreter cuts off the extra bits when it stores `bfloat16`, where a GPU rounds to the nearest value, and it multiplies two `bfloat16` values wrongly. So every run used 32 bits. Where the chapters say how a kernel rounds in `bfloat16`, that comes from compiling it for an A100 without one and reading its PTX.
+- **`bfloat16`** was left out of the runs. Triton's interpreter cuts off the extra bits when it stores `bfloat16`, where a GPU rounds to the nearest value, and it multiplies two `bfloat16` values wrongly. So every run in the first three passes used 32 bits. Where the chapters say how a kernel rounds in `bfloat16`, that came from compiling it for an A100 without one and reading its PTX. The fourth pass confirmed it by running the kernels with the right rounding.
 
 On a small Llama model with random weights, in 32 bits, the loss matched Hugging Face and PEFT, and all 28 adapter gradients agreed to within $10^{-7}$. The shapes, memory addresses and saved tensors in the chapters come from one Llama layer at full size. Speeds weren't measured. The ones quoted are Unsloth's own.
 
@@ -96,6 +96,22 @@ These runs corrected a memory figure in the norm chapter and the overflow thresh
 - **Numerical precision.** The nano-vLLM RoPE chapter has a section of its own on restoring the original precision. Here, no chapter said where `bfloat16` rounding happens. Compiling the kernels showed that the norm and SwiGLU kernels round once, where Hugging Face rounds twice, so in `bfloat16` they don't give Hugging Face's numbers and are slightly more accurate. The RoPE kernel rounds after each operation, as Hugging Face does, and should give the same bits. {doc}`rms_layernorm.py <rms_layernorm>`, {doc}`swiglu.py <swiglu>` and {doc}`rope_embedding.py <rope_embedding>` show the instructions.
 - **Checks that couldn't fail.** The nano-vLLM redline method asks for every check to be tried on a case with a known answer. The norm chapter's `bfloat16` row came from Triton's interpreter, which rounds `bfloat16` wrongly, so it measured the interpreter. The chapter now says so in a box, and this page no longer claims that the 4-bit rewrite matched bitsandbytes exactly.
 
+**A fourth pass**, later on 1 January 2027, read every chapter again against the source and took none of the earlier results on trust. It replaced three of the stand-ins with the real thing. bitsandbytes' CUDA kernels were compiled for the CPU and run. Transformers' own loader, Accelerate's wrappers and Transformers' own `Trainer` ran around Unsloth's code. A second emulator, written separately, ran the Triton kernels with the right `bfloat16` rounding. The derivations, the kernels' results and the numbers in all six tinygrad boxes held. These statements didn't, and the ones that are easy to get wrong again have a Mix-up box.
+
+| Chapter | What it said | What is true |
+| --- | --- | --- |
+| {doc}`llama.py <llama>` | P's model keeps a length limit of 2048, and a script that loads with 1024 fails | It keeps 4096, the larger of the two limits, and 1024 works |
+| {doc}`Attention <attention>` | FlashAttention runs only if `flash-attn` is installed | xFormers runs its own copy of it on any recent GPU |
+| {doc}`Attention <attention>` | The running output is already divided by the running sum | In the version that runs here it is divided once, at the end |
+| {doc}`llama.py <llama>` | A loaded layer has no `forward` of its own | Accelerate gives it one, so the classes must be patched before the load |
+| {doc}`llama.py <llama>` | Without the hook on the embedding, the first layer's adapters don't train | None do, and `backward()` stops with an error |
+| {doc}`The loss <cross_entropy_loss>` | The trainer's `outputs.logits` holds the gradient after the backward pass | It holds a 32-bit copy made before it. Only a loop that calls the model directly sees the gradient |
+| {doc}`The loss <cross_entropy_loss>` | Hugging Face always copies the logits to drop a row | Only for two or more examples. The table also left out the largest tensor it keeps, the log of every probability |
+
+It also filled gaps: what `bf16 = True` is needed for, why batches of uneven prompts generate wrong completions, when writing over a gradient is safe, why the padding token isn't the end-of-sequence token, how two weights share a byte, and {doc}`a check of the whole step <trace_training_step>` in the types that P really uses.
+
+What is still unchecked needs a GPU: the compiled kernels of FlashAttention and xFormers, the GPU's approximate square root and exponential, and every speed.
+
 ## Where it fits
 
 | Stage | Course |
@@ -120,7 +136,7 @@ So the two courses fit together as the stages of one pipeline, but with these ve
 
 ## Further reading
 
-- [Unsloth's breakdown post](https://www.unsloth.ai/blog/mistral-benchmark) measures 12 changes one at a time. Most of them are in the files explained here.
+- [Unsloth's breakdown post](https://www.unsloth.ai/blog/mistral-benchmark) measures 11 changes one at a time. Most of them are in the files explained here.
 - [The launch post](https://unsloth.ai/introducing) introduces the hand-written gradients and the order of multiplication.
 - [HyperLearn](https://github.com/unslothai/hyperlearn) is Daniel Han's earlier project. Its 2018 PDF, *Modern Big Data Algorithms*, covers SVD and least squares, and already chooses the order of matrix products to save work.
 

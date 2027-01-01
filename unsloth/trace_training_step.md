@@ -251,7 +251,7 @@ attn_output = self.apply_o(self, attn_output)
 
 The tensors that `LoRA_QKV` returned now hold rotated queries and keys. The unrotated ones are gone, and nothing in the backward pass asks for them. The decoder layer adds the result to the residual, normalises it into M2 and calls the MLP.
 
-The call to `flash_attn_func()` assumes that `flash-attn` is installed and the GPU is an Ampere or newer. Otherwise the same three tensors go to xFormers' `memory_efficient_attention()`, with the causal mask passed as an object. {doc}`The attention chapter <attention>` follows both, and which install options bring each library.
+The call to `flash_attn_func()` assumes that `flash-attn` is installed and the GPU is an Ampere or newer. Otherwise the same three tensors go to xFormers' `memory_efficient_attention()`, with the causal mask passed as an object. On an Ampere or newer GPU that function runs FlashAttention as well. {doc}`The attention chapter <attention>` follows both, and which install options bring each library.
 
 ### Run the MLP
 
@@ -490,6 +490,8 @@ When layer 0 is finished, the gradient reaches the embedding output and stops th
 
 "Almost" is there because of weight decay. If the optimiser uses it, it shrinks every trained value slightly on every step, even one whose gradient is zero.
 
+**Does anything happen between `loss.backward()` and `optimizer.step()`?** Not in the script above. Hugging Face's trainer adds one step there. Its `max_grad_norm` is 1.0 by default, so if the norm of all 448 gradients taken together is above 1, it scales them all down by the same factor.
+
 **What happens on step 2?** $B$ is no longer zero. The adapter path adds something to the output, and `dY @ B.t()` isn't zero any more, so $A$ receives a gradient as well. From here on, both halves train together.
 
 ## The whole step in numbers
@@ -505,3 +507,27 @@ When layer 0 is finished, the gradient reaches the embedding output and stops th
 The final norm and the loss sit outside the checkpointed layers, so they aren't run a second time.
 
 The frozen weights are exactly as they were. Everything that this step learned is in 224 matrices that started at zero.
+
+## Check the whole step
+
+:::{admonition} Question
+:class: question
+
+The step above uses 4-bit weights, 16-bit activations and hand-written gradients. Does it still arrive at the gradients that ordinary arithmetic gives?
+:::
+
+A Llama model with 2 layers and a hidden size of 64 was saved to disk and loaded by Unsloth's own `from_pretrained()`, then given adapters by its own `get_peft_model()`. bitsandbytes' CUDA kernels, compiled for the CPU as {doc}`utils.py <utils>` describes, stored the weights in 4 bits. Checkpointing was on. Each adapter's second matrix was set to random values, so that no gradient was zero by construction. One step ran on five tokens. The same step was then written out in plain PyTorch in 64 bits, on the same expanded weights, and differentiated by autograd.
+
+| | Worst of the 28 adapter gradients | Middle one |
+| --- | --- | --- |
+| Unsloth, activations in 32 bits | $8.5\times10^{-7}$ | $5.7\times10^{-7}$ |
+| Unsloth, `bfloat16` and mixed precision | 2.1% | 1.2% |
+| Hugging Face and PEFT, `bfloat16` and mixed precision | 1.7% | 1.2% |
+
+Each entry is the size of the difference divided by the size of the gradient. In 32 bits the hand-written gradients are right to the last digits. In 16 bits they are about as far from the exact ones as Hugging Face's are. Rounding sets that distance, not the order of the calculation. With 2 key and value heads in place of 4, the worst were $1.1\times10^{-6}$, 1.5% for Unsloth and 2.1% for Hugging Face.
+
+The 32-bit row needed one change, because Unsloth can't expand a 4-bit weight to 32 bits, as {doc}`utils.py <utils>` explains. bitsandbytes' own 32-bit expansion kernel was put in the place of the 16-bit one.
+
+The counts in the table above were recorded in the same run. With 2 layers they were 42 expansions, $7\times3\times2$, and 9 launches of the norm's forward kernel, $2\times2+1$ in the forward pass and $2\times2$ when the layers ran again. With 32 layers the same rules give the numbers in the table.
+
+What this leaves out is the GPU itself. The Triton kernels ran in an emulator, and attention used PyTorch's own function in place of xFormers' compiled kernels.
