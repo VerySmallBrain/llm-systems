@@ -147,8 +147,8 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
 **Pranjal's kernel** (lines [399–420](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L399-L420) and [469–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L469-L490), without the branches and loops that do nothing here)
 
 ```{code-block} cuda
-:class: tma-1-10 tma-19-19
-:emphasize-lines: 2-9,13-23
+:class: tma-1-8 tma-15-15
+:emphasize-lines: 3-9,14-15,18-23
 
 for (int block_k_iter = 0; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) {
     if (qidx == QSIZE) { qidx = 0; p ^= 1;}
