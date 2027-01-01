@@ -240,6 +240,7 @@ Two things are left out here. `qidx` counts through `QSIZE = 3` spaces, so the n
 
 :::{page} The swizzle: how TMA lays out A and B in shared memory
 :number: 3
+:intro: TMA loads one tile of `A` and one tile of `B` at a time, and swizzles both. Without the swizzle, the same part of every row would sit in the same banks of shared memory, and reading down the rows would queue for them. It is the same problem as the bank conflicts in CUDA C++, solved by the layout.
 
 ```{image} swizzle-tile.svg
 :alt: The K tile, with row 43 of the 128 by 64 A tile and column 150 of the 64 by 256 B tile marked. Each is pulled out as 8 pieces, in order and then as it lands in shared memory. In row 43, piece k goes to place k XOR 3. In column 150, it goes to place k XOR 6. The block tile of C is not swizzled.
@@ -262,8 +263,6 @@ The order is different in each of 8 rows. Here are 8 rows of A, one under the ot
 :alt: Two grids of 8 rows by 8 places, with the banks of shared memory along the top. Without the swizzle, piece 0 is in banks 0 to 3 in every row. With it, piece k of row m goes to place k XOR (m % 8), so piece 0 runs down the diagonal and the 8 rows use all 32 banks.
 :target: ../../_images/swizzle.svg
 ```
-
-Without it, the same piece of every row would sit in the same banks of shared memory, and reading down the rows would queue for them. It is the same problem as the bank conflicts in CUDA C++, solved by the layout.
 
 Nothing in the loops changes. The swizzle is set once for TMA, in the tensor map (`CU_TENSOR_MAP_SWIZZLE_128B`), and once for `wgmma`, in its descriptor (`1llu << 62`). The two have to agree, so that `wgmma` undoes the shuffle TMA made.
 :::
