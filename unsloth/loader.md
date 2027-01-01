@@ -11,7 +11,7 @@ Source file: [models/loader.py](https://github.com/unslothai/unsloth/blob/808211
 
 ## The running example
 
-Every chapter in this course follows one training example, P. It has five token IDs, $T_0$ to $T_4$. The first two are the prompt and the last three are the answer the model should learn to give.
+Every chapter in this course follows one training example, P. It has five token IDs, $T_0$ to $T_4$. The first two are the prompt and the last three are the completion the model should learn to give.
 
 The model is Llama-2-7B, the default in {doc}`llama.py <llama>`, with its weights stored in 4 bits.
 
@@ -44,6 +44,8 @@ trainer.train()
 ```
 
 The first two calls run once. The third calls the model's forward pass on every step.
+
+**What has to be in the `...`?** One setting decides whether training runs at all: `args = TrainingArguments(..., bf16 = True)`, or `fp16 = True` on a GPU older than Ampere. Both are off by default, and Unsloth's backward pass needs one of them. {doc}`fast_lora.py <fast_lora>` shows the line that fails without it. The trainer also cuts each example to its own `max_seq_length`, which isn't the 2048 above unless it is passed again. {doc}`llama.py <llama>` explains which limit applies where.
 
 | Call | What it leaves behind |
 | --- | --- |
@@ -102,7 +104,7 @@ return dispatch_model.from_pretrained(
 
 `FastMistralModel` inherits from `FastLlamaModel`. It replaces the attention and causal-LM functions to add Mistral's sliding window, and reuses the rest.
 
-**What does reading the configuration cost?** `AutoConfig.from_pretrained()` downloads only `config.json`, a file of about a kilobyte, not the weights. `FastLlamaModel.from_pretrained()` reads the same file a second time to find `max_position_embeddings`, so the configuration is read twice in one call.
+**What does reading the configuration cost?** `AutoConfig.from_pretrained()` downloads only `config.json`, a file of about a kilobyte, not the weights. `FastLlamaModel.from_pretrained()` reads the same file a second time to find `max_position_embeddings`. Transformers' `AutoModelForCausalLM.from_pretrained()` reads it a third time to choose the model class. A run that recorded each read found these three, and no others.
 
 ### Swap a 4-bit checkpoint on older Transformers
 
@@ -128,14 +130,14 @@ SUPPORTS_FOURBIT = (major > 4) or (major == 4 and minor >= 37)
 del major, minor
 ```
 
-A checkpoint whose name ends in `-bnb-4bit` was saved after quantisation. Transformers before 4.37 can only quantise weights as it loads them, not read weights that were saved quantised. So with Transformers 4.36, the name P's script uses is replaced by the 16-bit checkpoint, and `BitsAndBytesConfig` in {doc}`llama.py <llama>` rounds each weight to 4 bits as it arrives. The format in memory is the same. {doc}`llama.py <llama>` follows one weight through that rounding. The download is about four times larger.
+A checkpoint whose name ends in `-bnb-4bit` was saved after quantisation. Transformers before 4.37 can only quantise weights as it loads them, not read weights that were saved quantised. So with Transformers 4.36, the name P's script uses is replaced by the 16-bit checkpoint, and `BitsAndBytesConfig` in {doc}`llama.py <llama>` rounds each weight to 4 bits as it arrives. The format in memory is the same. {doc}`llama.py <llama>` follows one weight through that rounding. The download is about three and a half times larger, 13.5 GB against 3.9 GB. It isn't four times, because the embedding and the LM head stay in 16 bits in both files, and the 4-bit weights bring their scales.
 
 | Transformers | `model_name` after the test | Download | Weights in memory |
 | --- | --- | --- | --- |
 | 4.36 | `unsloth/llama-2-7b` | 16 bits | 4 bits |
 | 4.37 or later | `unsloth/llama-2-7b-bnb-4bit` | 4 bits | 4 bits |
 
-**Is every entry of the table consistent?** Four of the five keep the model's size in both names. The 13B entry maps to `unsloth/llama-13-7b`, which names two sizes. It looks like a typo for a 13B name, but this course didn't check whether a checkpoint of that name exists. With Transformers 4.37 or later the table is never used.
+**Is every entry of the table consistent?** Three of the five name the same size on both sides, and the Zephyr names give no size. The 13B entry maps to `unsloth/llama-13-7b`, which names two sizes. It looks like a typo for a 13B name, but this course didn't check whether a checkpoint of that name exists. With Transformers 4.37 or later the table is never used.
 
 **What if the version has a suffix?** `"4.37.0.dev0"` splits into `"4"` and `"37"` before the suffix, so it counts as 4.37.
 

@@ -4,7 +4,7 @@
 :class: overview
 
 - `prepare_model_for_kbit_training()` freezes every parameter before PEFT adds the adapters, and leaves the 16-bit ones in 16 bits.
-- `patch_tokenizer()` and `check_tokenizer()` give the tokenizer a padding token and stop a special token from reading past the embedding table.
+- `patch_tokenizer()` and `check_tokenizer()` give the tokenizer a padding token and catch a special token whose ID lies past the end of the embedding table.
 - The file also decides, once, whether attention runs in FlashAttention or xFormers.
 :::
 
@@ -27,7 +27,7 @@ The top of the file sets `HAS_FLASH_ATTENTION` when Unsloth is imported. {doc}`l
 :::{admonition} Question
 :class: question
 
-Given that only the adapters are trained, how are the 6.7 billion frozen values kept out of the backward pass, and what has to be done so that the gradient still reaches the adapters of the first layer?
+Given that only the adapters are trained, how are the 6.7 billion frozen values kept out of the backward pass, and what has to be done so that the gradient still reaches the adapters?
 :::
 
 `FastLlamaModel.get_peft_model()` calls this function just before PEFT adds the adapters, with `use_reentrant = True`.
@@ -88,7 +88,7 @@ Given that a batch pads its examples to one length and a token ID indexes the em
 
 `FastLlamaModel.from_pretrained()` calls the other two functions after it loads the tokenizer, one before `post_patch()` and one at the end.
 
-`patch_tokenizer()` gives the tokenizer a padding token if it has none, using the unknown token when there is one. `check_tokenizer()` looks up each special token stored as a single string, such as the padding token, and raises an error if its ID lies beyond the end of the embedding table. Without that check, such a token would read memory that doesn't belong to the table.
+`patch_tokenizer()` gives the tokenizer a padding token if it has none, using the unknown token when there is one. `check_tokenizer()` looks up each special token stored as a single string, such as the padding token, and raises an error if its ID lies beyond the end of the embedding table. Without that check, the first example that contains such a token would stop the run inside the embedding. On a CPU PyTorch then says `index out of range in self`, without naming the token. On a GPU the lookup fails an assertion on the device, and the message may point at a later line.
 
 ```python
 # _utils.py — patch_tokenizer()
@@ -114,6 +114,15 @@ def patch_tokenizer(model, tokenizer):
 ```
 
 **When does the fallback to the end-of-sequence token run?** Never, for a tokenizer from Hugging Face. `unk_token` is a property that every tokenizer has, and it returns `None` when there is no unknown token, so `hasattr()` is always true. This was tested with Transformers 4.36.2 and a small tokenizer without an unknown token: `add_special_tokens()` received `None` and stopped with `ValueError: Token None for key pad_token should be a str or an AddedToken instance`.
+
+**Why not simply pad with the end-of-sequence token?** Because the labels are made from the padding token. For a text dataset, `SFTTrainer` uses Transformers' `DataCollatorForLanguageModeling`, which copies the token IDs into the labels and then sets a label to $-100$ wherever the ID equals the tokenizer's padding ID. It can't tell padding from a real token with the same ID. Take a batch of two examples, each ending with its own `</s>`, ID 2.
+
+| Padding token | Second example's IDs | Its labels |
+| --- | --- | --- |
+| `<unk>`, ID 0 | `1, 9, 2, 0, 0` | `1, 9, 2, -100, -100` |
+| `</s>`, ID 2 | `1, 9, 2, 2, 2` | `1, 9, -100, -100, -100` |
+
+In the second row the real `</s>` has lost its label as well, and so has the one in the first example. No example in the dataset would teach the model to stop, and its completions would run on until the length limit. Both rows come from running the collator.
 
 **Do the tokenizer and the model agree on the padding token?** Not for Llama-2. The tokenizer pads with `<unk>`, ID 0, while the last line sets the model's `pad_token_id` to the ID of `</s>`, 2. In the test, the tokenizer's padding token was `<unk>` and `config.update()` received `{'pad_token_id': 2}`. Training isn't affected, because padded positions have labels of $-100$ and {doc}`llama.py <llama>` explains why the right-hand padding never reaches a real token. Code that looks up `pad_token_id` in the configuration, such as generation, would find a different token from the one used for padding.
 

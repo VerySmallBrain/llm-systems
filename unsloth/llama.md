@@ -40,7 +40,39 @@ def pre_patch():
     return
 ```
 
-These lines assign to the classes, so they affect every instance, including the ones that Transformers is about to create. When PyTorch runs `layer(x)`, the inherited `__call__()` looks up `self.forward`. The layer has no `forward` of its own, so Python takes the one on its class, which is now Unsloth's. {doc}`qwen3.py <../nano-vllm/qwen3>` follows that lookup in detail.
+These lines assign to the classes, so they affect every instance, including the ones that Transformers is about to create. When PyTorch runs `layer(x)`, the inherited `__call__()` looks up `self.forward`. A layer that Transformers has just created has no `forward` of its own, so Python takes the one on its class, which is now Unsloth's. {doc}`qwen3.py <../nano-vllm/qwen3>` follows that lookup in detail.
+
+**Why must this happen before the model is loaded?** Because loading gives every layer a `forward` of its own. For a 4-bit model, Transformers ends the load by calling Accelerate's `dispatch_model()`, and Accelerate wraps every module that holds weights, from the whole model down to a single projection.
+
+```python
+# accelerate/hooks.py, version 0.25.0 — add_hook_to_module()
+# module is one decoder layer. This lookup finds
+# the method on its class, and keeps it.
+old_forward = module.forward
+module._old_forward = old_forward
+# ...
+def new_forward(module, *args, **kwargs):
+    # Move the inputs to the layer's GPU.
+    args, kwargs = module._hf_hook.pre_forward(module, *args, **kwargs)
+    # ...
+        output = module._old_forward(*args, **kwargs)
+    return module._hf_hook.post_forward(module, output)
+
+# From here on, the layer has its own forward.
+module.forward = functools.update_wrapper(functools.partial(new_forward, module), old_forward)
+```
+
+So once the model is loaded, `layer(x)` finds the wrapper on the layer itself, and the wrapper calls whatever the class held when it was made. A later change to the class would no longer reach the layer. On the small Llama that this course runs, calling `pre_patch()` before the load left `LlamaDecoderLayer_fast_forward` in every `_old_forward`. Calling it after the load left Transformers' own `LlamaDecoderLayer.forward` there, so Unsloth's function would never be called.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** The layer has no `forward` of its own, so Python takes the one on its class.
+
+**Corrected:** That holds when the layer is created. After a 4-bit load, the layer's own `forward` is Accelerate's wrapper. It reaches Unsloth's function only because the class was changed first.
+
+**The trap:** Both explanations end at the same function, so the output can't tell them apart. Looking at `layer.__dict__` after the load does.
+:::
 
 **Why replace three attention classes with the same function?** Transformers has a separate class for each attention backend and chooses one when it builds the model. Unsloth makes its own choice inside `LlamaAttention_fast_forward()`. Replacing all three means the outcome doesn't depend on which class Transformers picked.
 
@@ -100,8 +132,10 @@ for idx, layer in enumerate(model.model.layers):
     layer.self_attn.apply_qkv = original_apply_qkv
     layer.self_attn.apply_o   = original_apply_o
 
-# ... store the length limit on each
-# level of the model
+# Save max_seq_length
+# 4096, the larger of the two limits
+model.max_seq_length = max_position_embeddings
+# ... and the same on each level inside it
 check_tokenizer(model, tokenizer)
 return model, tokenizer
 ```
@@ -109,6 +143,14 @@ return model, tokenizer
 Transformers builds the model and bitsandbytes stores each linear weight in 4 bits. {doc}`utils.py <utils>` explains the format and how a weight is expanded for use. [Follow one weight into 4 bits](#follow-one-weight-into-4-bits), below, traces how a weight gets there.
 
 **What does the test on the length do?** Suppose the user asks for 8192 positions. The limit is exceeded, `rope_scaling` becomes $8192/4096=2$, and Transformers divides every position by 2 before it calculates RoPE's angles. The model then sees position 8190 as 4095, which is inside the range it was trained on.
+
+**Which limit does the model keep?** The larger of the two, and for P that isn't the 2048 in the script. `max_position_embeddings` is $\max(2048,4096)=4096$. It sets the number of rows in the RoPE tables, and it is also what gets stored as `model.max_seq_length`. The script's own number goes only to the tokenizer. Loading the small Llama, whose own limit is 4096, with three different requests gave
+
+| The script asks for | `model.max_seq_length` | Rows in the RoPE tables | `tokenizer.model_max_length` |
+| --- | --- | --- | --- |
+| 1024 | 4096 | 4096 | 1024 |
+| 2048, as P does | 4096 | 4096 | 2048 |
+| 8192 | 8192, with `rope_scaling` at 2 | 8192 | 8192 |
 
 **What are `apply_qkv` and `apply_o`?** They are two functions stored on each attention module. The replaced attention function calls them wherever Hugging Face would call the projections directly. At this point they do no more than that.
 
@@ -256,7 +298,7 @@ $$
 
 In a block with a larger maximum, every weight that the conversion changes rounds to zero either way.
 
-**Check by running.** `t_load4bit.py` runs Transformers 4.36.2's own `from_pretrained()` with the configuration above, and bitsandbytes 0.41.3's own Python classes, on the small Llama used throughout this course (2 layers, hidden size 64). There is no GPU, so three things stand in: the checks that a GPU exists, the one CUDA kernel that rounds to 4 bits (done in Python, with the same blocks and table), and the move of the unquantised tensors, which stay on the CPU. The second level of `quantize_4bit()` runs bitsandbytes' own CPU code. `t_unsloth4bit.py` then runs Unsloth's `FastLlamaModel.from_pretrained()` and `get_peft_model()` on top.
+**Check by running.** Transformers 4.36.2's own `from_pretrained()` ran with the configuration above, and bitsandbytes 0.41.3's own Python classes, on the small Llama used throughout this course (2 layers, hidden size 64). There is no GPU, so the checks that a GPU exists were answered by hand, and the tensors stayed on the CPU. The rounding itself was done by bitsandbytes' own CUDA kernel, `kQuantizeBlockwise`. Its source was compiled for the CPU unchanged, with each GPU thread run as a small thread of its own. Unsloth's `FastLlamaModel.from_pretrained()` and `get_peft_model()` then ran on top.
 
 - **Replaced layers:** 14, the seven projections of each of the 2 layers. `lm_head` stayed an `nn.Linear` and `embed_tokens` an `nn.Embedding`, both in `bfloat16`.
 - **Each weight:** arrived at `cuda()` in `bfloat16` (the file stores `float32`, and `param.to(dtype)` converted it) and was quantised from `float16`, with a block size of 64, the second level on, and NF4.
@@ -264,7 +306,7 @@ In a block with a larger maximum, every weight that the conversion changes round
 - **The recorded type:** `torch.float16` in every `quant_state` before `post_patch()`, and `torch.bfloat16` after it.
 - **All of `bfloat16`:** every one of its 65,536 bit patterns was converted to `float16` and back. All values between $2^{-14}$ and 65504 came back unchanged, every value below $2^{-25}$ became 0, and every value above 65504 became infinity.
 
-Two things weren't run. The CUDA rounding kernel needs a GPU, so its output wasn't compared with the Python stand-in. And Unsloth's `device_map = "sequential"` asks Accelerate to place the layers on the available GPUs, so the check passed `{"": 0}` instead, which puts everything on the first.
+`device_map = "sequential"`, Unsloth's default, was passed as it is. With one 40 GB GPU reported, Accelerate placed everything on it, `{"": 0}`. {doc}`utils.py <utils>` tests the rounding kernel itself, on a matrix of the real size.
 
 ### Correct the format of the expanded weights
 
@@ -357,11 +399,21 @@ def get_peft_model(
     max_seq_length = 2048, # not used anymore
     **kwargs,
 ):
-    # 2048 <= 2048 for P's script.
+    # 2048 <= 4096 for P's script.
     assert(max_seq_length <= model.max_seq_length)
 ```
 
-The value is compared and then never read again. P's script loads with `max_seq_length = 2048`, so the default passes. A script that loads with a shorter limit, say 1024, and then calls `get_peft_model(model, r = 16, lora_alpha = 16)` as P's script does, stops with an `AssertionError` that has no message. The small model used to check this course was loaded with a limit of 32, and the call failed in exactly this way until `max_seq_length = 32` was passed to it as well.
+The value is compared and then never read again. On the right is the limit that the model kept, the larger of the script's and the model's own. So P's script passes, and so would one that loaded Llama-2-7B with `max_seq_length = 1024`, because the model still keeps 4096. The assertion stops a script only when both limits are below 2048, which needs a model built for short sequences. It then raises an `AssertionError` that has no message, until the smaller limit is passed to `get_peft_model()` as well.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** P's script compares 2048 with 2048. A script that loads with a shorter limit, say 1024, stops at this assertion.
+
+**Corrected:** P's script compares 2048 with 4096. A load with 1024 passes too. Both were run.
+
+**The trap:** The first version came from a run that did fail. The small model in that run had been built with a limit of 64 positions, loaded with 32, and the failure was put down to the 32. It needed the 64 as well: a model with Llama-2-7B's 4096 passes. A check on a small model has to copy every number that the claim depends on.
+:::
 
 `prepare_model_for_kbit_training()` freezes every parameter, switches on checkpointing by default, and makes the output of the embeddings require a gradient. {doc}`_utils.py <_utils>` shows it, and how it differs from PEFT's function of the same name.
 
@@ -444,7 +496,7 @@ $$
 
 With $B=0$, $dA=0$ on the first step, and $dB$ is not zero because $A$ is random. This is the table at the end of the {doc}`trace <trace_training_step>`. If $A$ were zero too, both gradients would be zero and the adapters would never move.
 
-**Check by running.** In `t_unsloth4bit.py`, after Unsloth's `get_peft_model()` on the small Llama, `gate_proj` was PEFT's `peft.tuners.lora.bnb.Linear4bit` around bitsandbytes' `Linear4bit`, whose weight was `torch.uint8`. Its $A$, of shape $(16,64)$, was `float32`, trainable, and its largest magnitude was 0.12491, inside $1/\sqrt{64}=0.125$. The $A$ of `down_proj`, with 172 inputs, reached 0.07623, inside $1/\sqrt{172}=0.07625$. Every $B$ was exactly zero, and `layer.mlp.forward` was `apply_lora_mlp`.
+**Check by running.** After Unsloth's `get_peft_model()` on the small Llama, `gate_proj` was PEFT's `peft.tuners.lora.bnb.Linear4bit` around bitsandbytes' `Linear4bit`, whose weight was `torch.uint8`. Its $A$, of shape $(16,64)$, was `float32`, trainable, and its largest magnitude was 0.12491, inside $1/\sqrt{64}=0.125$. The $A$ of `down_proj`, with 172 inputs, reached 0.07623, inside $1/\sqrt{172}=0.07625$. Every $B$ was exactly zero, and `layer.mlp.forward` was `apply_lora_mlp`.
 
 ### Find the layer behind three `model`s
 
@@ -524,7 +576,7 @@ layer.forward = types.MethodType(apply_mlp, layer)
 layer.forward("X")   # Returns "X". self is layer.
 ```
 
-`types.MethodType` joins the function to `layer.mlp` in advance. The result is a bound method, the same kind of object that {doc}`loader.py <../nano-vllm/loader>` stores on each parameter. The MLP needs one because PyTorch makes the call. `self.mlp(hidden_states)` runs `__call__()`, which runs `self.forward(hidden_states)` with a single argument.
+`types.MethodType` joins the function to `layer.mlp` in advance. The result is a bound method, the same kind of object that {doc}`loader.py <../nano-vllm/loader>` stores on each parameter. The MLP needs one because PyTorch makes the call. `self.mlp(hidden_states)` runs `__call__()`, which runs `self.forward(hidden_states)` with a single argument. This also replaces the wrapper that Accelerate put on the MLP, so from now on a call to `self.mlp` enters Unsloth's function directly.
 
 Attention's two functions are called by Unsloth itself, which passes the module by hand.
 
@@ -691,23 +743,25 @@ attn_weights = None
 return attn_output, attn_weights, past_key_value
 ```
 
-**Which attention library runs?** `HAS_FLASH_ATTENTION` is set once, when Unsloth is imported, in {doc}`_utils.py <_utils>`. It is true if the GPU is recent enough and the `flash_attn` package is installed. Otherwise xFormers runs. The third branch can never run, because `HAS_FLASH_ATTENTION` is either true or false and the first two branches cover both.
+**Which attention library runs?** `HAS_FLASH_ATTENTION` is set once, when Unsloth is imported, in {doc}`_utils.py <_utils>`. It is true if the GPU is recent enough and the `flash_attn` package is installed. Otherwise Unsloth calls xFormers. That doesn't always mean a different algorithm: on a recent GPU, xFormers itself runs the copy of FlashAttention that it carries, as {doc}`the attention chapter <attention>` shows. The third branch can never run, because `HAS_FLASH_ATTENTION` is either true or false and the first two branches cover both.
 
-**What if there are fewer key and value heads than query heads?** Llama-2-7B has 32 of each. Mistral 7B has 32 query heads and eight key and value heads, so four query heads share each pair, as in {doc}`qwen3.py <../nano-vllm/qwen3>`. FlashAttention handles this itself. xFormers can only do it in the forward direction. During training, Unsloth therefore repeats each key and value head four times before calling it.
+**What if there are fewer key and value heads than query heads?** Llama-2-7B has 32 of each. Mistral 7B has 32 query heads and eight key and value heads, so four query heads share each pair, as in {doc}`qwen3.py <../nano-vllm/qwen3>`. FlashAttention handles this itself. xFormers can only do it in the forward direction. During training, Unsloth therefore repeats each key and value head four times before calling it in the run that is differentiated. In the earlier run, whose intermediate results are dropped, it passes the heads grouped. {doc}`The attention chapter <attention>` follows both.
 
 ### Leave the padding in
 
 Suppose a second example with three tokens joins P's batch. It is padded to five, and the tokenizer adds the padding on the right.
 
-`LlamaModel_fast_forward()` turns `attention_mask` into a four-dimensional mask and passes it to every layer. Neither attention library uses it. FlashAttention is told only that attention is causal, and xFormers receives a causal mask with no knowledge of padding.
+`LlamaModel_fast_forward()` turns `attention_mask` into a four-dimensional mask, $(B,N)\longrightarrow(B,1,N,N)$, and passes it to every layer. Neither attention library uses it. For one example of 2,048 tokens it takes $2048\times2048\times2$ bytes, 8 MiB, and it is built on every step for nothing. FlashAttention is told only that attention is causal, and xFormers receives a causal mask with no knowledge of padding.
 
 **Is it safe to ignore the padding?** Yes, when it is on the right. A real token only attends to positions before it, and the padding comes after. The padded positions do compute outputs, but their labels are $-100$, so they add nothing to the loss.
 
 **What would go wrong with padding on the left?** The real tokens would come after the padding and attend to it. Their positions would also be wrong, because the kernel numbers the rows from zero. This is why `from_pretrained()` loads the tokenizer with `padding_side = "right"`.
 
+**Can this version generate completions for two prompts of different lengths at once?** Not correctly. A batch of prompts has to end together, so that the first new token follows the last real one, and that means padding on the left. `generate()` sends an attention mask and the right positions for that, but this file drops the mask, and from the second new token on it replaces the positions with a plain count that includes the padding. On the small Llama, in 32 bits, a prompt of three tokens got the completion 83, 106, 79, 59 when it was run alone. Padded to five and run beside a longer prompt, it got 98, 51, 76, 64. The longer prompt, which had no padding, got the same completion both times. Nothing warned about it. With this version, generate one prompt at a time, or group prompts of equal length.
+
 ### Keep every example within the length limit
 
-`from_pretrained()` stores the limit as `max_seq_length` on the model. **What happens to an example that is longer?** `LlamaModel_fast_forward()` prints a warning and cuts the input. Take a limit of 8 and an example of 12 tokens.
+`from_pretrained()` stores the limit as `max_seq_length` on the model. For P that is the model's own 4096, not the 2048 of the script, as the table under [Load the frozen weights in 4 bits](#load-the-frozen-weights-in-4-bits) shows. **What happens to an example that is longer?** `LlamaModel_fast_forward()` prints a warning and cuts the input. Take a limit of 8 and an example of 12 tokens.
 
 ```python
 # llama.py — LlamaModel_fast_forward()
@@ -720,7 +774,11 @@ if hasattr(self, "max_seq_length"):
         input_ids = input_ids[:,:self.max_seq_length]
 ```
 
-That is enough for generating text. In training it isn't, because nothing cuts the labels. The logits have 8 rows and the labels have 12. The loss function checks that the two agree and stops with an `AssertionError` that has no message. The trainer is expected to truncate the examples first, and `SFTTrainer` has its own `max_seq_length` setting for this.
+That is enough for one forward pass without labels, which returns 8 rows of logits. It isn't enough for `generate()`, which also passes a position for each of the 12 tokens. Nothing cuts those. The RoPE tables are read for 8 rows and then asked for row 8 to row 11, and the lookup fails with `index 8 is out of bounds for dimension 0 with size 8`.
+
+In training it isn't enough either, because nothing cuts the labels. The logits have 8 rows and the labels have 12. The loss function checks that the two agree and stops with an `AssertionError` that has no message. All three cases were run on the small Llama.
+
+The trainer is expected to truncate the examples first, and `SFTTrainer` has its own `max_seq_length` setting for this. In TRL 0.7.4, if it isn't given, it is the smaller of 1024 and the tokenizer's limit. So with P's script as it stands, examples are cut at 1,024 tokens, not at 2,048 and not at the model's 4,096. A trainer that doesn't cut would train on an example of 3,000 tokens without a warning, because the model only looks at its own 4096.
 
 ### Shift the labels and leave the logits alone
 
@@ -757,7 +815,7 @@ if labels is not None:
 | 3 | $T_3$ | $T_4$ | Yes |
 | 4 | $T_4$ | $-100$, because nothing follows | No |
 
-**Why does it matter which one moves?** Hugging Face 4.36 first converts all the logits to 32 bits, then calls `.contiguous()` on the shortened tensor, which copies it. Both are twice the size of the 16-bit logits. The labels are five integers. Moving them leaves the logits as one unbroken 16-bit tensor, which {doc}`cross_entropy_loss.py <cross_entropy_loss>` can then overwrite with its own gradient.
+**Why does it matter which one moves?** Hugging Face 4.36 first converts all the logits to 32 bits, then calls `.contiguous()` on the shortened tensor. With two or more examples in the batch that copies it, because dropping the last row of each example leaves a gap after it. With one example, like P, the remaining rows are still side by side in memory, and nothing is copied. Each of these tensors is twice the size of the 16-bit logits. The labels are five integers. Moving them leaves the logits as one unbroken 16-bit tensor, which {doc}`cross_entropy_loss.py <cross_entropy_loss>` can then overwrite with its own gradient.
 
 `extra_ignored_labels` is a column of $-100$ created once in `get_peft_model()`. Each step only slices off as many rows as the batch has.
 
@@ -823,7 +881,19 @@ The price is time. Every layer's forward pass runs twice, once for the loss and 
 
 **The embeddings are frozen. Why does Unsloth make their output require a gradient?** `prepare_model_for_kbit_training()`, in {doc}`_utils.py <_utils>`, called `model.enable_input_require_grads()`. It registers a hook that sets `requires_grad` on the output of the embedding layer, although no gradient is ever needed there.
 
-The reason lies in `checkpoint()`. With `use_reentrant=True`, it looks only at its inputs to decide whether the layer's output needs a gradient, and it can't see the adapters inside the layer. With a frozen embedding, the first layer's input wouldn't require one. Its output wouldn't either, and the adapters in that layer would never be trained.
+The reason lies in `checkpoint()`. With `use_reentrant=True`, it looks only at its inputs to decide whether the layer's output needs a gradient, and it can't see the adapters inside the layer. With a frozen embedding, the first layer's input wouldn't require one. Its output wouldn't either, and that output is the input of the next layer. So the same would happen in all 32 layers, and the loss at the end wouldn't require a gradient. With the hook removed, the small Llama's loss had no gradient to offer, and `loss.backward()` stopped with `element 0 of tensors does not require grad and does not have a grad_fn`. Nothing trains, not just the first layer.
+
+:::{admonition} Mix-up
+:class: mixup
+
+**First version:** Without the hook, the first layer's output wouldn't require a gradient, and the adapters in that layer would never be trained.
+
+**Corrected:** No adapter in any layer would be trained, and the backward pass would stop with an error.
+
+**The trap:** The first half is true, so the sentence looks finished. It stopped at the first layer's output without asking what consumes it next.
+:::
+
+With checkpointing switched off, PyTorch records the operations inside the layers and finds the adapters by itself. The same run without the hook then gave every adapter a gradient.
 
 **Why can it skip saving the random state?** `preserve_rng_state=False` means the second run might draw different random numbers. With dropout fixed at zero, the layer draws none.
 
