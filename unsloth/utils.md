@@ -62,6 +62,8 @@ To see it in full, shrink a block to four values. The largest absolute value is 
 | $0.008$ | $0.154$ | $9$ | $0.161$ | $0.0084$ |
 | $0.047$ | $0.904$ | $15$ | $1$ | $0.0520$ |
 
+**Which 64 weights share a block?** Neighbours in memory. PyTorch stores the matrix output by input, one row after another, so a block is 64 consecutive inputs of one output. A row of `q_proj` has 4096 inputs and holds 64 blocks. A row of `down_proj` has 11008 and holds 172. Both divide evenly, so no block here crosses from one row into the next.
+
 **Why not use one scale for the whole matrix?** A single unusually large weight would set $m$ for all 16777216 values. Everything else would be squeezed towards zero and share a few levels. With blocks of 64, an outlier affects only its 63 neighbours.
 
 ### 1.3 Compress the scales too
@@ -73,6 +75,8 @@ First, the average of all the scales, $\mu$, is subtracted. The differences are 
 $$
 \hat m=M\,C_q+\mu.
 $$
+
+**What is in the table $C$?** bitsandbytes builds it once with `create_dynamic_map()`. It has 256 values, from $-0.993$ to $1$, and they are packed closely around 0. The steps next to 0 are $5.5\times10^{-7}$ and the steps near the ends are about $0.014$. Most scales are close to the average $\mu$, so most differences are small, and the table spends its precision on them. On the matrix measured at the end of this chapter, a scale comes back with an average error of 0.16%.
 
 Expanding a weight therefore takes two steps, in this order.
 
@@ -236,6 +240,8 @@ W.quant_state.blocksize   # 64
 W.quant_state.dtype       # torch.bfloat16
 ```
 
+**Which half of a byte belongs to which weight?** The earlier weight is in the high four bits and the later one in the low four. bitsandbytes' rounding kernel writes `packed_4bit |= dQuantizeNF4(...) << 4` for the first and leaves the shift out for the second. The four weights of Section 1.2 have the indices 13, 0, 9 and 15, which are `d`, `0`, `9` and `f` in hexadecimal, so they are stored as the two bytes `0xd0` and `0x9f`.
+
 **The stored tensor has lost its shape.** Nothing in `W.shape` says that this is a $(4096,4096)$ matrix. That is why Unsloth passes the weight and its state around together, as `W` and `W_quant`.
 
 ```python
@@ -335,7 +341,7 @@ fx(get_ptr(None), get_ptr(W), ptr_out_absmax, get_ptr(out),
 
 `out` now holds the $(4096,4096)$ matrix in `bfloat16`. The restored scales were needed only for this call, and `out_absmax` is released when the function returns.
 
-**What if `dtype` is `torch.float32`?** `from_pretrained()` accepts it, but there are only two functions to choose from here, and both write 16-bit values. The `else` branch would write 2-byte numbers into a tensor that expects 4 bytes each, so the weights would be wrong. This follows from reading the code and hasn't been tried on a GPU. In 4 bits, use one of the two 16-bit formats.
+**What if `dtype` is `torch.float32`?** `from_pretrained()` accepts it, but there are only two functions to choose from here, and both write 16-bit values. The `else` branch writes 2-byte numbers into a tensor that expects 4 bytes each. They fill only the first half of its memory, and the second half keeps whatever was there before. So the weights are wrong, and nothing raises an error. Running Unsloth's code with bitsandbytes' kernels and `dtype = torch.float32` showed it: the loss of the same five tokens changed from one run to the next, and in some runs it was NaN. In 4 bits, use one of the two 16-bit formats.
 
 #### Transpose without transposing
 
@@ -413,13 +419,15 @@ A **warp** is a group of 32 GPU threads that run together. Longer rows are given
 | {doc}`Llama's vocabulary <cross_entropy_loss>` | $32000$ | $32768$ | $32$ |
 | Qwen3's vocabulary | $151936$ | $262144$ | Error |
 
+**Is 65536 the number of threads?** The comment in the source says so, and it isn't. `BLOCK_SIZE` counts the elements that one Triton program works on, and `num_warps` sets its threads: 32 warps are $32\times32=1024$ threads, which is the most that CUDA allows in one block. With 32768 elements each thread has 32 of them. 65536 isn't Triton's own limit either. Triton 2.1.0, the version of the time, accepts up to 131072 elements. It is the limit that Unsloth chose, and the same line links the issue it was chosen for. Qwen3's block of 262144 would be too large for Triton as well.
+
 Qwen3's vocabulary is over the limit of 65536. {doc}`cross_entropy_loss.py <cross_entropy_loss>` tests for this before launching anything and falls back to PyTorch. The fourth kernel file, {doc}`swiglu.py <swiglu>`, never needs a whole row and always uses 1024.
 
 #### Check by running
 
-bitsandbytes' expansion runs only on an NVIDIA GPU, so the format was rebuilt from the table and block sizes above in PyTorch and applied to a $(4096,4096)$ matrix of random weights with a standard deviation of 0.02.
+bitsandbytes' rounding and expansion are CUDA kernels, and there was no GPU. Their source, from version 0.41.3, was compiled for the CPU unchanged, with each GPU thread run as a small thread of its own. It was applied to a $(4096,4096)$ matrix of random weights with a standard deviation of 0.02, with the settings that Unsloth asks for. Unsloth's own `fast_dequantize()` then expanded the result.
 
-| Quantity | Chapter | Rebuilt |
+| Quantity | Chapter | bitsandbytes' kernels |
 | --- | --- | --- |
 | Indices for the four-value block of Section 1.2 | $13,\ 0,\ 9,\ 15$ | $13,\ 0,\ 9,\ 15$ |
 | Scales, one per 64 weights | $262144$ | $262144$ |
@@ -428,4 +436,9 @@ bitsandbytes' expansion runs only on an NVIDIA GPU, so the format was rebuilt fr
 | Bits per weight | $4.13$ | $4.127$ |
 | Gaps between levels near zero, and at the two ends | about 0.09, about 0.3 | 0.08 to 0.091, 0.304 and 0.277 |
 
-On that matrix, the average size of the rounding error was 9.1% of the average size of a weight. That figure is for the 4-bit step alone. It doesn't include the 8-bit rounding of the scales, and it depends on the weights: trained weights aren't exactly normal.
+| Each index is the nearest of the 16 levels | Yes | In all but 1 of 1,048,576 other weights, one that lay halfway between two levels |
+| The 16-bit result is the 32-bit result rounded once | – | Yes, for all $16777216$ weights |
+
+On that matrix, the average size of the rounding error was 9.1% of the average size of a weight, in `bfloat16`, `float16` and `float32` alike. That includes the 8-bit rounding of the scales and the rounding of the result to 16 bits, both of which are small beside the 4-bit step. The figure depends on the weights: trained weights aren't exactly normal.
+
+An earlier version of this check rebuilt the format in PyTorch from this chapter's own description, so it could confirm the chapter's arithmetic and not that bitsandbytes does the same. The kernels' own answers agree with it in every row above.
