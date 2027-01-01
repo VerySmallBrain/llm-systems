@@ -114,7 +114,16 @@ What changes around it:
 
 ## Pranjal's sizes: 8 `wgmma` per K tile, loaded by TMA
 
-His block tile is `BM × BN = 128 × 256` with `BK = 64`. That is the diagram twice down M and 4 times along K. N doesn't change.
+His block tile is `BM × BN = 128 × 256` with `BK = 64`. That is page 1's diagram twice down M and 4 times along K. N doesn't change.
+
+:::{page} Two warpgroups: from CUDA C++ to TMA and `wgmma`
+:number: 2
+
+```{image} tma-chain.svg
+:alt: The index chain for a 128 by 256 block tile with BK = 64, in 6 steps. On the left, CUDA C++ follows thread 229 through the block tile, the K tile it helps to load, its warp, layer, register tile and row. On the right, TMA loads the whole K tile, and 2 warpgroups issue 4 wgmma each, one for every 16 values of K.
+:target: ../../_images/tma-chain.svg
+```
+:::
 
 This time the loading is replaced too. In both blocks below, blue is the loading and pink is the multiplying.
 
