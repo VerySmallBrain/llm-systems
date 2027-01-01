@@ -13,6 +13,7 @@ How a small inference engine serves a language model, file by file. The examples
 ```{toctree}
 :hidden:
 
+Original draft, with all source files <draft>
 Methodology: one-shot prompt <methodology>
 Methodology: redlining <redline>
 ```
