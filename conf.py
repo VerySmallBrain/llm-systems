@@ -70,5 +70,42 @@ def add_course_nav(app, pagename, templatename, context, doctree):
     context["courses"] = courses
 
 
+# --- Pages: one complete idea in a box, with a label and its own number ---
+#     :::{page} The label
+#     :number: 12
+# A number belongs to one page for good. Using one twice stops the build.
+from docutils import nodes
+from docutils.parsers.rst import directives
+from docutils.parsers.rst.directives.admonitions import Admonition
+from sphinx.util import logging
+
+
+class Page(Admonition):
+    option_spec = {"number": directives.positive_int}
+
+    def run(self):
+        number = self.options.pop("number")
+        self.options["class"] = ["page-box"]
+        box = super().run()[0]
+        box["ids"].append(f"page-{number}")
+        link = nodes.reference("", str(number), refid=f"page-{number}", classes=["page-number"])
+        title = box[0]
+        label = nodes.inline("", "", *title.children, classes=["page-label"])
+        title.clear()
+        title += [label, link]
+        env = self.state.document.settings.env
+        env.page_numbers = getattr(env, "page_numbers", {})
+        if number in env.page_numbers:
+            logging.getLogger(__name__).warning("page %s is already used in %s", number, env.page_numbers[number], location=(env.docname, self.lineno))
+        env.page_numbers[number] = env.docname
+        return [box]
+
+
+def forget_page_numbers(app, env, docname):
+    env.page_numbers = {n: d for n, d in getattr(env, "page_numbers", {}).items() if d != docname}
+
+
 def setup(app):
+    app.add_directive("page", Page)
+    app.connect("env-purge-doc", forget_page_numbers)
     app.connect("html-page-context", add_course_nav)

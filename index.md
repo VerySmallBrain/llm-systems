@@ -2,6 +2,8 @@
 
 A chess grandmaster knows around ten thousand games by heart, each one playable forwards and backwards. Not the rules of how a bishop moves, but whole games. This site is my attempt to build that library for AI. Each game is one complete idea: the mathematics of RoPE is a game, and RoPE in code is another. Each one becomes a document of its own, with the questions it answers attached, so the whole collection can be searched like a player recalls a position. The field is young, and most of its games are still locked inside companies. Open source is the part anyone can study, and this is my annotated collection of it.
 
+I call each of these a page. A page is one complete idea, in one box, with a label at the top. It is dense, and it assumes some background. It doesn't have to fit on a sheet of paper. When I have 10,000 of them, I will consider myself well studied in this topic.
+
 **To do**
 
 1. **Extend nano-vLLM into a Mini-SGLang web server:** radix cache, chunked prefill, overlap scheduling, an OpenAI-compatible server, and FlashAttention-3 and FlashInfer kernels. Later, speculative decoding from full SGLang.
