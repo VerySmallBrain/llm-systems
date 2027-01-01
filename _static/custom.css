@@ -235,5 +235,8 @@ html[data-theme="dark"] .bd-article div.admonition.tg-side { background: #1f2c22
 /* Shaded lines in a code block */
 html[data-theme] .highlight .hll { background: #fce4ee !important; display: block; margin: 0 -22px; padding: 0 22px; }
 html[data-theme="dark"] .highlight .hll { background: #43202f !important; }
+/* ":class: new" on a code block: the shaded lines are the ones added since the page before */
+html[data-theme] .new .highlight .hll { background: #e3f5e6 !important; }
+html[data-theme="dark"] .new .highlight .hll { background: #1d3d2a !important; }
 html[data-theme] .highlight .hll.tma { background: #dcebfb !important; }
 html[data-theme="dark"] .highlight .hll.tma { background: #1c3550 !important; }

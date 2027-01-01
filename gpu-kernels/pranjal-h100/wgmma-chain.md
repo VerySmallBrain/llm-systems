@@ -216,36 +216,89 @@ for (int block_k_iter = 1; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) 
 
 :::{page} The pipeline: two loops, kept in step by `full` and `empty`
 :number: 6
-:intro: In CUDA C++, the same threads load a K tile and then multiply it, so one loop does both. Pranjal adds a third warpgroup that only loads, so each job has its own loop, and the two run at the same time. Shared memory holds 3 K tiles instead of 1, and each space has two barriers that keep the loops in step.
+:intro: In CUDA C++, the same threads load a K tile and then multiply it, so one loop does both. Pranjal adds a third warpgroup that only loads, so each job has its own loop, and the two run at the same time. Shared memory holds 3 K tiles instead of 1, and each space has two barriers that keep the loops in step. The code is page 5's again, with the new lines in green.
 
-**Pranjal's kernel** (lines [364–365](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L364-L365), [384–387](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L384-L387) and [423–427](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L423-L427), trimmed)
+**Pranjal's kernel** (lines [364–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L364-L490), without the schedule, the register counts, the cluster's start-up wait, and what does nothing here)
 
 ```{code-block} cuda
-:class: tma-1-4
-:emphasize-lines: 4-8,10-11
+:class: new
+:emphasize-lines: 1-2,4-9,11-14,25-32,34-48,62
 
 int wg_idx = threadIdx.x / 128;
 int tid = threadIdx.x % 128;
 
+if (threadIdx.x == 0) {
+    for (int i = 0; i < QSIZE; ++i) {
+        init_barrier(&full[i], 0, 1);
+        init_barrier(&empty[i], 0, num_consumers*CLUSTERS);
+    }
+}
+
 if (wg_idx == 0) {
     if (tid == 0) {
-        // ...
+        int p = 0;
+        int qidx = 0;
+        for (int block_k_iter = 0; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) {
+            if (qidx == QSIZE) { qidx = 0; p ^= 1;}
+            wait(&empty[qidx], p);
+
+            expect_bytes(&full[qidx], (BK*BN+BK*BM)*sizeof(bf16));
+            load_async(&sA[qidx*BK*BM], &tensorMapA, &full[qidx], block_k_iter*BK, num_block_m*BM);
+            if (rank_m == 0) {
+                load_async_multicast(&sB[qidx*BK*BN], &tensorMapB, &full[qidx], block_k_iter*BK, num_block_n*BN, col_mask << rank_n);
+            }
+        }
     }
 } else {
     --wg_idx;
-    // ...
+    for (int qidx = 0; qidx < QSIZE; ++qidx) {
+        if (tid < CLUSTERS) arrive_cluster(&empty[qidx], tid);
+    }
+    int p = 0;
+    int qidx = 0;
+
+    {
+        if (qidx == QSIZE) {qidx = 0; p ^= 1; };
+        wait(&full[qidx], p);
+        warpgroup_arrive();
+        bf16 *wgmma_sA = sA + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
+        bf16 *wgmma_sB = sB + qidx*BK*BN;
+        wgmma<WGMMA_N, 0, 1, 1, 0, 0>(d[m_it], &wgmma_sA[0], &wgmma_sB[0]);
+        for (int k_it = 1; k_it < 64/WGMMA_K; ++k_it) {
+            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(d[m_it], &wgmma_sA[k_it*WGMMA_K], &wgmma_sB[k_it*WGMMA_K]);
+        }
+        warpgroup_commit_batch();
+        warpgroup_wait();
+        if (tid < CLUSTERS) arrive_cluster(&empty[qidx], tid);
+        ++qidx;
+    }
+    for (int block_k_iter = 1; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) {
+        if (qidx == QSIZE) {qidx = 0; p ^= 1; };
+        wait(&full[qidx], p);
+        warpgroup_arrive();
+        bf16 *wgmma_sA = sA + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
+        bf16 *wgmma_sB = sB + qidx*BK*BN;
+        for (int k_it = 0; k_it < 64/WGMMA_K; ++k_it) {
+            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(d[m_it], &wgmma_sA[k_it*WGMMA_K], &wgmma_sB[k_it*WGMMA_K]);
+        }
+        warpgroup_commit_batch();
+        warpgroup_wait();
+        if (tid < CLUSTERS) arrive_cluster(&empty[qidx], tid);
+    }
 }
 ```
 
 **Pranjal adds 128 threads on purpose.** The block tile only needs 256. That is 2 warpgroups, one for the upper 64 rows and one for the lower 64, and they already cover every output with the right indices, just as they do in CUDA C++. But Pranjal launches 384 threads per block, with [`NUM_THREADS = 128*3`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L604). The extra warpgroup doesn't compute any outputs. It is there only to load, so that loading can carry on while the other two multiply.
 
-**The `if` sends each warpgroup to its job.** `wg_idx` is the thread's number divided by 128, so now it can be 0, 1 or 2. Warpgroup 0 goes into the first branch and does the loading, and only its first thread has anything to do. Warpgroups 1 and 2 go into the `else` and do the multiplying. Because the loader has taken number 0, their numbers are one too high. `--wg_idx` turns 1 and 2 back into 0 and 1, which is the `wg_idx` that picks the upper or lower 64 rows on page 5. The two `// ...` are page 5's two loops.
+**The `if` sends each warpgroup to its job.** `wg_idx` is the thread's number divided by 128, so now it can be 0, 1 or 2. Warpgroup 0 goes into the first branch and does the loading, and only its first thread has anything to do. Warpgroups 1 and 2 go into the `else` and do the multiplying. Because the loader has taken number 0, their numbers are one too high. `--wg_idx` turns 1 and 2 back into 0 and 1, which is the `wg_idx` that picks the upper or lower 64 rows on page 5. Inside the two branches are page 5's two loops.
 
 **`qidx` picks one of 3 spaces.** In CUDA C++, shared memory holds one K tile, so the next one can't be loaded until every thread has finished with this one. Pranjal keeps room for `QSIZE = 3` of them, and `qidx` says which of the 3 spaces a K tile is in. `sA` is 3 tiles of A in a row, and `sB` is 3 tiles of B. So `qidx * BK * BM` jumps to the right tile of A, and `qidx * BK * BN` to the right tile of B. It is one more jump, in front of the ones on page 5. Each space also has its own two barriers, `full[qidx]` and `empty[qidx]`.
 
 **The loader runs ahead.** Both loops count `qidx` in the same order, 0, 1, 2, 0, 1, 2, but each loop has its own copy. While K tile 0 is being multiplied in space 0, K tiles 1 and 2 can already be loading into spaces 1 and 2. K tile 3 needs space 0 again, so `wait(&empty[qidx], p)` holds the loader back until everyone has finished with K tile 0.
 
-**`full` holds back the multiplying, and `empty` holds back the loading.** `full[qidx]` opens when all the bytes of a K tile have arrived, so nobody multiplies a tile that is still loading. `empty[qidx]` opens when everyone has finished with the K tile, so the loader never copies over a tile that is still in use. Everyone means 4 warpgroups: 2 in this block, and 2 in the block that shares its tile of B.
+**`full` holds back the multiplying, and `empty` holds back the loading.** `full[qidx]` opens when all the bytes of a K tile have arrived, so nobody multiplies a tile that is still loading. `empty[qidx]` opens when everyone has finished with the K tile, so the loader never copies over a tile that is still in use. Everyone means 4 warpgroups: 2 in this block, and 2 in the block that shares its tile of B. That is the `num_consumers*CLUSTERS` in `init_barrier`, and `full` only needs the 1 thread that loads.
+
+**Every space starts out empty.** Before their loop, the multiplying warpgroups arrive on all 3 `empty` barriers, as if they had just finished with them. Without that, the loader would wait forever for somewhere to put K tile 0. Then they multiply K tile 0 with the code in the `{ }`, which is the copy with `ScaleD = 0` from page 5.
 
 **`p` says which lap it is.** Each barrier is used again every 3 K tiles. Say K tile 3 is being multiplied, and the loader already wants to load K tile 6. Both loops are at space 0, but the multiplying is on its second lap and the loader is on its third. A wait has to know which opening it is waiting for, or the loader could take the one from an earlier lap as its own. `p` flips each time `qidx` goes back to 0, so that a wait can tell this lap from the last one.
 :::
