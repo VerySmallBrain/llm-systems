@@ -26,13 +26,14 @@ More than half of those lines are drivers, renderers for particular devices, lay
 | `codegen/__init__.py` | 745 | Runs the lowering passes on one kernel | {doc}`Sums and reads <lowering>` |
 | `late/linearizer.py` | 89 | Puts the graph in order | {doc}`Graph to list <linearizer>` |
 | `renderer/cstyle.py` | 633 | Writes C and CUDA | {doc}`List to C <cstyle>` |
+| `codegen/decomp/transcendental.py` | 294 | Writes exp, sin and square root from simpler operations | {doc}`exp, sin and sqrt <transcendental>` |
 | `opt/postrange.py`, `opt/heuristic.py` | 441 | Makes loops faster | {doc}`Speed <postrange>` |
 | `codegen/gpudims.py` | 93 | Turns loops into threads | {doc}`GPU threads <gpudims>` |
 | `mixin/gradient.py` | 134 | Builds the backward pass | {doc}`Gradients <gradient>` |
 
 ## The book
 
-No knowledge of compilers is needed. The chapters share one small example: two tokens go through the packed query, key and value projection from {doc}`nano-vLLM's linear.py <../nano-vllm/linear>`. {doc}`Qwen3 <qwen3>` then runs nano-vLLM's whole model through the same compiler.
+No knowledge of compilers is needed. The chapters share one small example: two tokens go through the packed query, key and value projection from {doc}`nano-vLLM's linear.py <../nano-vllm/linear>`. {doc}`Qwen3 <qwen3>` then runs nano-vLLM's whole model through the same compiler, and four later chapters follow that model further: {doc}`its exponentials and sines <transcendental>`, {doc}`its sums on a GPU <qwen3_gpu>`, {doc}`one training step <qwen3_training>` and {doc}`decoding one token at a time <qwen3_decode>`. The {doc}`first page <motivation>` asks why a compiler is worth having beside NVIDIA's hand-written kernels.
 
 | Part | Question it answers |
 |---|---|
@@ -41,10 +42,10 @@ No knowledge of compilers is needed. The chapters share one small example: two t
 | {doc}`From loops to C <lowering>` | How does a graph without an order become a list of instructions? |
 | {doc}`Speed and GPUs <postrange>` | How can the same arithmetic run faster, and on many threads? |
 | {doc}`Training <gradient>` | How is the backward pass built from the forward graph? |
-| {doc}`A whole model <qwen3>` | What does the compiler make of nano-vLLM's Qwen3, and are its choices good? |
+| {doc}`A whole model <qwen3>` | What does the compiler make of nano-vLLM's Qwen3, and are its choices good? Where do its exponentials come from, how are its sums shared on a GPU, and how does it train and decode? |
 | {doc}`Traces <trace_projection>` | What does the whole graph look like after each step? |
 
-**What is left out:** the parts of these files that the example never reaches, and everything about running a finished kernel. That includes tensor cores, several GPUs, image textures, search over kernels and the device drivers.
+**What is left out:** the parts of these files that the example never reaches, and everything about running a finished kernel. That includes tensor cores, which only {doc}`the first page <motivation>` shows, several GPUs, image textures, search over kernels and the device drivers.
 
 ## Try it
 
@@ -75,6 +76,7 @@ This book is a first draft that Claude, an AI model, wrote in one pass from the 
 :hidden:
 :caption: Part I, The graph
 
+Why a compiler, beside hand-written kernels <motivation>
 From a tensor product to C <start>
 ops.py: the UOp graph <uop>
 ops.py: rewriting the graph <rewrite>
@@ -119,6 +121,10 @@ gradient.py: backward pass <gradient>
 :caption: Part VI, A whole model
 
 Qwen3: nano-vLLM's model <qwen3>
+transcendental.py: exp, sin and square root <transcendental>
+Qwen3 on a GPU: one sum, many threads <qwen3_gpu>
+Qwen3: one training step <qwen3_training>
+Qwen3: decoding with a length that changes <qwen3_decode>
 ```
 
 ```{toctree}

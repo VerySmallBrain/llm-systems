@@ -208,7 +208,7 @@ nano-vLLM doesn't have this problem. `F.linear` can only read numbers from memor
 George Hotz wrote Qwen3-0.6B directly in UOps for his course. What is left of the model when there are no modules, no layers and no library?
 :::
 
-[qwen3.uir](https://gist.github.com/geohot/8a91117a3c01d83893266affeee4e073) is one text file of about 130 lines. It is written in the same format as the graphs in this book, and tinygrad's `parse_uir()` is meant to read such files. It has no licence, so it isn't copied here. The comparison is based on a description of the file, and it was not run.
+[qwen3.uir](https://gist.github.com/geohot/8a91117a3c01d83893266affeee4e073) is one text file of about 130 lines. It is written in the same format as the graphs in this book. The docstring of tinygrad v0.15.0's `parse_uir()` says that it reads hand-written UIR like studentgrad's, the compiler that the course's students write, but it doesn't read qwen3.uir as published. The file names four operations that tinygrad v0.15.0 doesn't have, `reciprocal`, `floordiv`, `floormod` and `assert`, where tinygrad has `recip` and `mod`, and its `url=` argument doesn't parse. With those changed, the file parsed into 292 nodes, but compiling the graph stopped at a shape assertion in tinygrad's `prepare.py`. The file was written for studentgrad, not for tinygrad. It has no licence, so it isn't copied here. The comparison below was made by reading the file, at the gist's revision c3f3814, and not by running it.
 
 | | nano-vLLM | This chapter | qwen3.uir |
 |---|---|---|---|
