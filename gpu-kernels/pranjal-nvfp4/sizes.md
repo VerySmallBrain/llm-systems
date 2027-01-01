@@ -1,6 +1,8 @@
 # Sizes and buffers
 
-These four pages follow [`gemm9.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm9.cuh), the last rung of the {doc}`NVFP4 article <../pranjal-nvfp4>`: first its sizes, then the path of each operand, its scheduler and its pipelines. Only the code is traced, not the article's account of it. All the sizes are compile-time constants, and the code checks most of them with `static_assert`, so they can be read straight off the file.
+These four pages follow [`gemm9.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm9.cuh), the last rung of Pranjal Shankhdhar's article [Outperforming cuBLAS on NVFP4](https://cudaforfun.substack.com/p/outperforming-cublas-on-nvfp4): first its sizes, then the path of each operand, its scheduler and its pipelines. Only the code is traced, not the article's account of it. All the sizes are compile-time constants, and the code checks most of them with `static_assert`, so they can be read straight off the file.
+
+The article numbers its steps as a baseline and Optimizations 1 to 9; the repository calls them rungs `r0` to `r9`, each a complete file `gemmN.cuh`. Besides the kernel, `gemm9.cuh` holds the host code that probes the two halves of the L2 and builds the schedule. It is included from [`main.cu`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/main.cu), which sets up the inputs, checks the result against cuBLASLt and times both.
 
 The numbers are for the article's example: $M = N = K = 8192$ on a GB300 with 152 SMs.
 
@@ -35,7 +37,7 @@ constexpr int N_EPI_WARPS  = 4;      // warps 0-3
 | One K group | 768 values: 3 A/B slots, 4 scale slots, 8 MMAs |
 | K = 8192 | 10 groups, then a tail of 4 MMAs with K = 96 and 2 with K = 64 |
 
-A group is the smallest K that fills a whole number of both kinds of slot: 768 is the least common multiple of 256 and 192. So the group is written out by hand, and its eight MMAs always start at the same places in their slots, as the {doc}`article's section 4 <../pranjal-nvfp4>` shows.
+A group is the smallest K that fills a whole number of both kinds of slot: 768 is the least common multiple of 256 and 192. So the group is written out by hand, and its eight MMAs always start at the same places in their slots, as [the table of steps in Tensor trace](tensor_trace.md#from-shared-memory-to-the-mma) shows.
 
 ### How K is split
 
@@ -218,3 +220,17 @@ Each epilogue thread owns one row of its CTA's 128 and reads it in 8 bands of 32
 - **6 and 7 slots:** a fifth of a tile of loads in flight. The article found that one slot fewer for A and B cost 12%, and one fewer for the scales 1.2%.
 - **Two accumulators that overlap:** the next tile's MMAs wait only for the epilogue's first two bands, not all eight.
 - **No C buffer:** the shared memory goes to the input slots, at the price of uncoalesced 32-byte stores, which the cache hint keeps out of L1 and out of the way in L2.
+
+:::{admonition} Where the code and the article differ, and what the code adds
+:class: my-word
+
+- **The order of the tiles.** The article calls the order before Optimisation 9 "row-major". In the code a tile number is `m_row + n_col × mblocks` and the comment says "M fast, N slow" ([`gemm0.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm0.cuh#L743-L746)), so consecutive tiles go down a column of C.
+- **The last rung's number.** Optimisation 8 ends at 7.564 PFLOP/s, but the plain order in the scheduling tables is 7.570. The scheduling tables were most likely measured with `gemm9.cuh` and its `--schedule` option, a separate run, so the two needn't match.
+- **Optimisation 6 changes two things.** Besides `__block_size__`, `gemm6.cuh` also launches the grid in units of clusters (`GRID_IN_CLUSTERS`), which the article doesn't mention.
+- **The tail in Optimisation 7.** The A and B producer still loads all three windows of the last group, even though the third lies past K; only the scale slots are skipped. Optimisation 8's `t_win` is what stops that load.
+- **The scheduler's defaults.** `pick_schedule` uses owned 8 × 8 pockets only for a 32 × 32 grid below 128 MiB of operand reads. Above that it uses 8 × 4 pockets for near-square grids and a Hilbert curve within each side otherwise, and the code's comments say 8 × 4 won the sweep on big squares.
+:::
+
+## Licence
+
+The code on this page and the next three is from [fast.cu](https://github.com/pranjalssh/fast.cu), copyright (c) 2024 Pranjal Shankhdhar, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-fast-cu).

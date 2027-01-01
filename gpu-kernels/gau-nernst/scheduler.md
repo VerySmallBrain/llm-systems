@@ -217,7 +217,7 @@ So the two kernels walk C in different directions:
 
 For 4096 × 4096 with v6's 128 × 256 tile per CTA, C has 32 × 16 = 512 CTA tiles. 148 × 3 = 444, so 68 CTAs, 34 pairs, do 4 tiles and the other 80 do 3. The last round keeps fewer than half of the SMs busy. NVIDIA's scheduler splits the same 256 pair tiles over 74 clusters in the same proportion, because both are static: the order is fixed before the first tile starts, whichever direction it runs.
 
-Grouping tiles so that neighbours in time share data in L2 is one of the ideas the article lists as not tried.
+Grouping tiles so that neighbours in time share data in L2 is one of the ideas [the article lists](https://gau-nernst.github.io/tcgen05/#closing-remarks) as not tried.
 
 ## What the block-scaled kernel adds
 

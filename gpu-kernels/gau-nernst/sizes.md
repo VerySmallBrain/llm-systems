@@ -1,6 +1,6 @@
 # Sizes and buffers
 
-These four pages take apart NVIDIA's [`dense_gemm_persistent.py`](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py) at CUTLASS commit `3476ddb`: first its sizes, then its tensors, its scheduler and its pipelines. It is a persistent kernel with a TMA warp, an MMA warp, four epilogue warps, pairs of CTAs and two accumulators. gau-nernst's last kernel, v6, has the same design, and is set beside it wherever the two differ. Only the pinned file is traced, never the article's description of v6.
+These four pages take apart NVIDIA's [`dense_gemm_persistent.py`](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py) at CUTLASS commit `3476ddb`: first its sizes, then its tensors, its scheduler and its pipelines. It is a persistent kernel with a TMA warp, an MMA warp, four epilogue warps, pairs of CTAs and two accumulators. gau-nernst's last kernel, v6, from the article [tcgen05 for dummies](https://gau-nernst.github.io/tcgen05/), has the same design, and is set beside it wherever the two differ. Only the pinned file is traced, never the article's description of v6.
 
 Where gau-nernst's v6 is mentioned, the facts come from reading [`matmul_v6.cu`](https://github.com/gau-nernst/learn-cuda/blob/3b90ac9b3f624bdf1f6f78d02dcd533675d36573/02e_matmul_sm100/matmul_v6.cu), which has no licence, so it is described and not quoted.
 

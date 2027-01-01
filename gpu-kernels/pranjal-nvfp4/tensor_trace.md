@@ -96,7 +96,7 @@ for (int t = cluster_id; t < total_tiles; t += num_clusters) {
 | `y_b` | first row of B for this CTA: `(n_grp × 2 + m_pair) × 128` |
 | `a_s`, `b_s` | `smem + offset + slot × 16,384` |
 
-Both loads use `.cta_group::2`, and both pass their barrier's address with bit 24 cleared. That bit picks the CTA within the cluster's shared memory window, so the completed bytes are counted on the even CTA's barrier. gau-nernst's {doc}`v6 <../gau-nernst>` uses the same trick for the same reason.
+Both loads use `.cta_group::2`, and both pass their barrier's address with bit 24 cleared. That bit picks the CTA within the cluster's shared memory window, so the completed bytes are counted on the even CTA's barrier. gau-nernst's {doc}`v6 <../gau-nernst/tensor_trace>` uses the same trick for the same reason.
 
 ### From shared memory to the MMA
 

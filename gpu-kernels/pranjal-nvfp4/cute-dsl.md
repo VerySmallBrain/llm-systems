@@ -12,7 +12,7 @@
 
 This page pairs two representations of one kernel.
 
-**Representation 1** is Pranjal Shankhdhar's [`gemm9.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm9.cuh) at fast.cu commit `2dfe5e2`, built for a GB300 (`sm_103a`), the kernel taken apart on the pages before this one. It is taken as working, as the {doc}`article <../pranjal-nvfp4>` reports.
+**Representation 1** is Pranjal Shankhdhar's [`gemm9.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/gb300/nvfp4/gemm9.cuh) at fast.cu commit `2dfe5e2`, built for a GB300 (`sm_103a`), the kernel taken apart on the pages before this one. It is taken as working, as [the article](https://cudaforfun.substack.com/p/outperforming-cublas-on-nvfp4) reports.
 
 **Representation 2** is the CuTe DSL, in two files from NVIDIA at CUTLASS commit `3476ddb`. This page calls them by their chips:
 
@@ -527,7 +527,7 @@ The order of the tiles doesn't disturb this, because the warp that multiplies ne
 | Multiplies per tile | 84 + 2 = 86 | 88 | 128 |
 | Zeros loaded for K past the end, per tile | 3,072 bytes of scales | 77,824 bytes | none |
 
-- **The chip:** a tile of 8,192 takes a third fewer multiplies than with the B200 file. By the {doc}`article's table <../pranjal-nvfp4>`, one of 96 takes no more cycles than one of 64 at this shape.
+- **The chip:** a tile of 8,192 takes a third fewer multiplies than with the B200 file. By [the article's](https://cudaforfun.substack.com/p/outperforming-cublas-on-nvfp4) table in *The K=96 MMA*, one of 96 takes no more cycles than one of 64 at this shape.
 - **The author:** NVIDIA's GB300 file rounds K up to a whole group. TMA fills whatever lies past the matrix with zeros, a zero adds nothing, and the answer is the same. Pranjal stops at the last value, and finishes with K = 64 because 512 isn't a multiple of 96. Those two go back to the ordinary descriptor: bit 31 and bit 52 clear, and a scale id of `00`. This is the article's Optimisation 8.
 
 **Match, again.** All three overwrite the accumulator on the tile's first multiply, the DSL with `tiled_mma.set(tcgen05.Field.ACCUMULATE, False)` and Pranjal with `acc_pred = 0`, and all commit once per tile to the accumulator-full barrier, multicast to both CTAs.
@@ -616,7 +616,7 @@ for (int k = 0; k < EPI_BANDS; ++k) {
 :::{admonition} Mix-up
 :class: mixup
 
-**First version:** the two overlapping accumulators, {doc}`Optimisation 3 <../pranjal-nvfp4>` of the article, look like Pranjal's own design.
+**First version:** the two overlapping accumulators, [Optimisation 3](https://cudaforfun.substack.com/p/outperforming-cublas-on-nvfp4) of the article, look like Pranjal's own design.
 
 **Corrected:** both of NVIDIA's files do the same for a 256-wide tile, with the same reversed order for accumulator 0 and the same early release after the second read.
 
@@ -649,7 +649,7 @@ for (int k = 0; k < EPI_BANDS; ++k) {
 **Where they differ.**
 
 - **Both GB300 kernels** spend no shared memory on C. The B200 file keeps 32,768 bytes for it, the size of one more slot of A and B. So the inputs get 228,864 bytes in place of 194,560, and the epilogue has no TMA store to wait for. The price is that the stores are spread out: a warp's 32 threads write to 32 different rows of C at once. The GB300 file can go through TMA too, with `--use_tma_store`, but its own description gives the direct store as how the kernel works, and its overlapping accumulators come only with that.
-- **The author:** the cache hint. Pranjal marks the written lines to be the first thrown out of the L2, so that C, which nobody reads again, doesn't push out A and B. That is Optimisation 5 of the {doc}`article <../pranjal-nvfp4>`. In the code's comments the hint needs a 256-bit store, which Optimisation 4 had already brought in. Both kernels have that one: 8 × 32 bits and 4 × 64 are the same 32 bytes.
+- **The author:** the cache hint. Pranjal marks the written lines to be the first thrown out of the L2, so that C, which nobody reads again, doesn't push out A and B. That is Optimisation 5 of [the article](https://cudaforfun.substack.com/p/outperforming-cublas-on-nvfp4). In the code's comments the hint needs a 256-bit store, which Optimisation 4 had already brought in. Both kernels have that one: 8 × 32 bits and 4 × 64 are the same 32 bytes.
 - **The author:** the right-hand edge of C. Pranjal tests every 16 values against N, and falls back to 8 and then to single values at the edge. The GB300 file tests only where a band of 32 starts, then stores all of it.
 
 **What that last one costs.** With N a multiple of 32, nothing. With any other N that NVIDIA's own check lets through, the last band of each row runs over its end. Pranjal's kernel gets every value right at the same size.

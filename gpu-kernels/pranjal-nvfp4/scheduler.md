@@ -76,7 +76,7 @@ Each CTA loads half of B's 256 rows, but stores all 256 columns of its own 128 r
 
 `table[t]` is the tile for step `t`, written as `m_row + n_col × 32`. Before Optimisation 9 the table was simply `t`, which goes down M first. The host builds it in five steps.
 
-**1. Which side each SM is on.** A probe times one dependent atomic from every SM to one address. The times fall into two groups, the near side and the far side of the L2 (see the {doc}`article <../pranjal-nvfp4>`, section 12).
+**1. Which side each SM is on.** A probe times one dependent atomic from every SM to one address. The times fall into two groups, the near side and the far side of the L2 (see [the article](https://cudaforfun.substack.com/p/outperforming-cublas-on-nvfp4), *The L2 is Actually Two Caches*).
 
 **2. Which SMs each cluster lands on.** A small kernel with the same cluster shape, block size and shared memory as the GEMM records the SM of every CTA:
 

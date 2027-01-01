@@ -1,6 +1,8 @@
 # Sizes and buffers
 
-These pages take apart the last kernel of the article, [`matmul_11.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh): first its sizes, then its tensors, its scheduler and its pipelines. They follow the code at commit `2dfe5e2`, not the article's description of it.
+These pages take apart the last kernel of Pranjal Shankhdhar's article [Outperforming cuBLAS on H100: a Worklog](https://cudaforfun.substack.com/p/outperforming-cublas-on-h100-a-worklog), [`matmul_11.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh): first its sizes, then its tensors, its scheduler and its pipelines. They follow the code at commit `2dfe5e2`, not the article's description of it.
+
+The article builds up to it in eleven kernels, and the kernel numbers on these pages are the article's: kernel *n* is the file `matmul_n.cuh`. `matmul_11.cuh` is included from [`matmul.cu`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul.cu), which provides `bf16`, `CEIL_DIV`, `cudaCheck` and the CUDA headers. It has to be compiled with `-DNDEBUG`, as the repository's Makefile does. With asserts on, line 575 stops the build, because it checks a variable `loc` that the file never declares.
 
 Every buffer here has a fixed size, and those sizes decide how far the producer can run ahead of the consumers. So they come first.
 
@@ -97,7 +99,7 @@ The article says kernel 5 dropped from five stages to three because of shared me
 
 ### How much latency three stages hide
 
-The producer can be at most three K steps ahead of the slower of the two CTAs' consumers. One K step is four `wgmma` per consumer. At the 703 cycles kernel 3 measured for one $B_K = 64$ chunk of a $128 \times 128$ tile, the $128 \times 256$ chunk here is roughly twice that, so three stages hold a few thousand cycles of work. That covers a load (1,415 cycles measured) with room to spare, but not much more: a stalled load still shows up after two or three steps.
+The producer can be at most three K steps ahead of the slower of the two CTAs' consumers. One K step is four `wgmma` per consumer. At the 703 cycles kernel 3 measured for one $B_K = 64$ chunk of a $128 \times 128$ tile (the article's section *Profiling*), the $128 \times 256$ chunk here is roughly twice that, so three stages hold a few thousand cycles of work. That covers a load (1,415 cycles measured) with room to spare, but not much more: a stalled load still shows up after two or three steps.
 
 ## Registers
 
@@ -184,3 +186,16 @@ __device__ __forceinline__ void wgmma(float d[WGMMA_N/16][8], bf16* sA, bf16* sB
 - **240 registers** per consumer leave room for the 128 accumulators and the loop state, which is why one consumer per 64 rows is needed.
 - **Pairs along M** make A and B reused equally, 16 times each.
 - **4 cluster tiles per cluster** at size 4096 means each SM starts and stores four times; the time between those is what the persistent design and the asynchronous store hide.
+
+:::{admonition} Where the code and the article differ
+:class: my-word
+
+- **The loop of kernel 3.** The article says the store is 6.4 times slower than the work done once per chunk, and that the load and compute loop runs 128 times. In `matmul_3.cuh` with $K = 4096$ and $B_K = 64$, the loop runs $4096 / 64 = 64$ times. $4572 / 703 \approx 6.5$ matches the store against the Tensor Core time alone; against a load it is $4572 / 1415 \approx 3.2$, the figure kernel 6 uses.
+- **The start of kernel 6.** The article says the first attempt at kernel 6 fell from 640 TFLOP/s to 400, though it measured kernel 5 at 631.
+- **The SMs of kernel 6.** It first launches 132 blocks, one per SM, and only later settles on 128. The code of kernel 6, and of every kernel after it, has `NUM_SM = 128`, so four SMs stay idle by design.
+- **The gain of kernel 7.** The article calls this a 10% boost, to 704 TFLOP/s. From 660 it is 6.7%.
+:::
+
+## Licence
+
+The code on this page and the next three is from [fast.cu](https://github.com/pranjalssh/fast.cu), copyright (c) 2024 Pranjal Shankhdhar, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-fast-cu).

@@ -9,7 +9,7 @@
 - NVIDIA's kernel gives an accumulator back without waiting for its last read to finish. NVIDIA's own manual says that it must wait, so that is a bug, in [a box in stage 5](#5-hand-over-an-accumulator).
 :::
 
-This page pairs two representations of one kernel. **Representation 1** is gau-nernst's [`matmul_v6.cu`](https://github.com/gau-nernst/learn-cuda/blob/3b90ac9b3f624bdf1f6f78d02dcd533675d36573/02e_matmul_sm100/matmul_v6.cu) at learn-cuda commit `3b90ac9`, the last version in {doc}`tcgen05 for dummies <../gau-nernst>`. It is taken as working, as the article reports. Its repository has no licence, so its code is described and linked here, never quoted. **Representation 2** is NVIDIA's [`dense_gemm_persistent.py`](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py) at CUTLASS commit `3476ddb`, written in the CuTe DSL. It is the file taken apart on the pages before this one, from {doc}`Sizes and buffers <sizes>` to {doc}`Pipelines <pipelines>`, so this page doesn't explain the DSL again: it sets each piece beside gau-nernst's. **The description** is Colfax Research's articles, in new words, with links to the pages of this course that follow each one.
+This page pairs two representations of one kernel. **Representation 1** is gau-nernst's [`matmul_v6.cu`](https://github.com/gau-nernst/learn-cuda/blob/3b90ac9b3f624bdf1f6f78d02dcd533675d36573/02e_matmul_sm100/matmul_v6.cu) at learn-cuda commit `3b90ac9`, the last version in [tcgen05 for dummies](https://gau-nernst.github.io/tcgen05/). It is taken as working, as the article reports. Its repository has no licence, so its code is described and linked here, never quoted. **Representation 2** is NVIDIA's [`dense_gemm_persistent.py`](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_gemm_persistent.py) at CUTLASS commit `3476ddb`, written in the CuTe DSL. It is the file taken apart on the pages before this one, from {doc}`Sizes and buffers <sizes>` to {doc}`Pipelines <pipelines>`, so this page doesn't explain the DSL again: it sets each piece beside gau-nernst's. **The description** is Colfax Research's articles, in new words, with links to the pages of this course that follow each one.
 
 Comments marked `>>` are added here.
 
@@ -53,7 +53,7 @@ python dense_gemm_persistent.py --mnkl 4096,4096,4096,1 \
 - **BF16 in and out, FP32 in between**, as in gau-nernst's. On Blackwell FP16 and BF16 share the instruction kind `f16`, and the instruction descriptor says which of the two it is.
 - **No `--use_tma_store`.** It is a switch, so leaving it out is what selects direct stores: each epilogue thread writes its own row of C to global memory. With it on, C would take four stages of shared memory, and 6 input stages would fit in place of 7.
 
-CUTLASS has a second candidate, the tutorial [`fp16_gemm_3.py`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/python/CuTeDSL/cute/blackwell/tutorial/tutorial_gemm/fp16_gemm_3.py) that the {doc}`article's page <../gau-nernst>` quotes beside v6. It has the pair tile, the six warps and the two accumulators too, but FP16, 6 input stages and TMA stores are fixed in the file.
+CUTLASS has a second candidate, the tutorial [`fp16_gemm_3.py`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/python/CuTeDSL/cute/blackwell/tutorial/tutorial_gemm/fp16_gemm_3.py). It has the pair tile, the six warps and the two accumulators too, but FP16, 6 input stages and TMA stores are fixed in the file.
 
 With these settings NVIDIA's kernel was compiled here without a GPU, and its PTX read. `matmul_v6.cu` was compiled with nvcc 13.5. The two right-hand columns are what the compilers produced, or sizes that the kernels work out:
 
@@ -381,7 +381,7 @@ The operand descriptors, apart from the address, differ in one field:
 
 **Corrected:** a comment in the code says that it is implied to be 1 here, with the 128-byte swizzle. [NVIDIA's manual](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tcgen05-majorness-supported-by-strides) says the same: with K contiguous and a swizzle, the field is "not used, assumed to be 1". The kernel's test compares its result with PyTorch's, and it is taken as working. NVIDIA's library fills in the 1 all the same.
 
-**The trap:** without a swizzle the same field does matter. That is where the article's first kernel got stuck, and its page shows {doc}`what the offset means there <../gau-nernst>`, in section 2.3.
+**The trap:** without a swizzle the same field does matter. That is where the article's first kernel got stuck, and its section [Decipher tcgen05](https://gau-nernst.github.io/tcgen05/#decipher-tcgen05) shows what the offset means there: the step from one 16-byte column of K to the next, which is the height of the tile times 16 bytes.
 :::
 
 ## 5. Hand over an accumulator

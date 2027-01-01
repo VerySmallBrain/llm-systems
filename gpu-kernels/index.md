@@ -66,6 +66,8 @@ Two sets of notes sit beside them:
 - **Lei Mao's CUDA GEMM Optimization**, on the same kernels as walkthrough 1: a {doc}`preface on the variable names <cuda-gemm/names>`, then {doc}`the intermediate implementations <cuda-gemm/lead-up>`, with the six earlier kernels on one page, most advanced first, and the {doc}`final version <cuda-gemm/rung-5>`.
 - **`dense_blockscaled_gemm_persistent.py`**, the full kernel behind Blackwell 4: its {doc}`complete source <block-scaled/source>`, then four pages: {doc}`sizes <block-scaled/sizes>`, {doc}`tensor trace <block-scaled/tensor_trace>`, {doc}`scheduler <block-scaled/scheduler>` and {doc}`pipelines <block-scaled/pipelines>`.
 
+Walkthroughs 5 to 7 take apart only the last kernel of each article. The steps that lead up to it are in the article itself, linked in the table.
+
 Walkthrough 6 can't quote its own code, because its repository has no licence. Its pages trace NVIDIA's {doc}`dense_gemm_persistent.py <gau-nernst/source>` instead, which has the same design. That file is the plain version of the block-scaled kernel in walkthrough 4.
 
 Walkthrough 4 comes before the other three because it is written in NVIDIA's CuTe DSL: its pages show the library's framework, its layouts, TMA atoms, pipelines and tile scheduler, before the three kernels that do the same by hand. Each of the three also has a page that sets it beside NVIDIA's CuTe DSL version, stage by stage: {doc}`the H100 one <pranjal-h100/cute-dsl>`, {doc}`gau-nernst's B200 one <gau-nernst/cute-dsl>` and {doc}`the GB300 one <pranjal-nvfp4/cute-dsl>`.
@@ -137,8 +139,6 @@ Pipelines <block-scaled/pipelines>
 :hidden:
 :caption: Pranjal Shankhdhar: H100
 
-Outperforming cuBLAS on H100 <pranjal-h100>
-Complete source <pranjal-h100/source>
 Sizes and buffers <pranjal-h100/sizes>
 Tensor trace <pranjal-h100/tensor_trace>
 Scheduler <pranjal-h100/scheduler>
@@ -149,7 +149,6 @@ Beside NVIDIA's CuTe DSL <pranjal-h100/cute-dsl>
 :hidden:
 :caption: gau-nernst
 
-tcgen05 for dummies <gau-nernst>
 Complete source <gau-nernst/source>
 Sizes and buffers <gau-nernst/sizes>
 Tensor trace <gau-nernst/tensor_trace>
@@ -161,8 +160,6 @@ Beside NVIDIA's CuTe DSL <gau-nernst/cute-dsl>
 :hidden:
 :caption: Pranjal Shankhdhar: NVFP4
 
-Outperforming cuBLAS on NVFP4 <pranjal-nvfp4>
-Complete source <pranjal-nvfp4/source>
 Sizes and buffers <pranjal-nvfp4/sizes>
 Tensor trace <pranjal-nvfp4/tensor_trace>
 Scheduler <pranjal-nvfp4/scheduler>

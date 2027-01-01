@@ -58,7 +58,7 @@ So the odd CTA's `ab_ready` and `sf_ready` are never used. Its loads count on th
 3. The MMA warp waits on `ready`, then issues the MMAs or the copies that read the slot.
 4. After the last of them, the MMA warp issues `tcgen05.commit` to `free`, multicast to both CTAs. It arrives when everything issued before it has finished, not when the commit is issued. The commit usually comes right after that last operation. The exception is the second A/B slot of each group: its last reader is step 5, but its commit waits until the next scale copies have been issued. The code's comment calls that a measured placement (line 811).
 
-The A/B and scale rings run on their own, with separate slots and phases. In one group the MMA warp waits 3 times on `ab_ready` and 4 times on `sf_ready`, interleaved in the order its eight steps need them (see the {doc}`article's section 4 <../pranjal-nvfp4>`).
+The A/B and scale rings run on their own, with separate slots and phases. In one group the MMA warp waits 3 times on `ab_ready` and 4 times on `sf_ready`, interleaved in the order its eight steps need them (see [the table in the MMA warp's section](#mma-warp-warp-4)).
 
 ### Two spellings of the barrier wait
 
@@ -472,7 +472,7 @@ if (wg == 0) {
 }
 ```
 
-That is the same race that gau-nernst's {doc}`v5 <../gau-nernst>` left open and v6 closed with a cluster barrier: neither CTA may free tensor memory while the other could still use it.
+That is the same race that gau-nernst's [v5](https://gau-nernst.github.io/tcgen05/#2-sm-mma) left open and v6 closed with a cluster barrier: neither CTA may free tensor memory while the other could still use it.
 
 ## Backpressure
 
