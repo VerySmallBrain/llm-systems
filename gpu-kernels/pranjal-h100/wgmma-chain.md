@@ -281,5 +281,10 @@ The order is different in each of 8 rows. Here are 8 rows of A, one under the ot
 :target: ../../_images/swizzle.svg
 ```
 
-Nothing in the loops changes, because the swizzle is set in two other places. For TMA, it is a setting in the tensor maps, `tensorMapA` and `tensorMapB`. The CPU makes those before the kernel starts. For `wgmma`, it is one bit in the descriptor, which tells the hardware how a tile is laid out. The `wgmma` function builds that just before it issues the instruction. The two have to agree, so that `wgmma` undoes the shuffle TMA made.
+Nothing in the loops changes, because the swizzle is set in two other places:
+
+- **For TMA**, it is a setting in the tensor maps, `tensorMapA` and `tensorMapB`. The CPU makes those before the kernel starts, in [`create_tensor_map`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L32-L50), and the setting is `CU_TENSOR_MAP_SWIZZLE_128B`. C's tensor map has `CU_TENSOR_MAP_SWIZZLE_NONE`.
+- **For `wgmma`**, it is one bit in the descriptor, which tells the hardware how a tile is laid out. The `wgmma` function builds that in [`make_smem_desc`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L10-L18), just before it issues the instruction. The line `desc |= 1llu << 62` switches the bit on.
+
+The two have to agree, so that `wgmma` undoes the shuffle TMA made.
 :::
