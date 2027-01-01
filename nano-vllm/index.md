@@ -4,7 +4,7 @@ How a small inference engine serves a language model, file by file. The examples
 
 | Part | Question it answers |
 |---|---|
-| {doc}`Methodology <methodology>` | How were the chapters written, and how are changes to them checked? |
+| {doc}`Prompt methodology <methodology>` | How were the chapters written, and how are changes to them checked? |
 | {doc}`Layers <layernorm>` | What does each basic calculation do, and how is it split across GPUs? |
 | {doc}`Model <qwen3>` | How do the layers combine into Qwen3, and how do pretrained weights reach them? |
 | {doc}`Engine <sequence>` | How are requests tracked, given cache space, scheduled and run? |
@@ -12,10 +12,11 @@ How a small inference engine serves a language model, file by file. The examples
 
 ```{toctree}
 :hidden:
+:caption: Prompt methodology
 
 Original draft, with all source files <draft>
-Methodology: one-shot prompt <methodology>
-Methodology: redlining <redline>
+One-shot prompt <methodology>
+Redlining <redline>
 ```
 
 ```{toctree}
