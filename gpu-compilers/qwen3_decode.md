@@ -199,7 +199,7 @@ jit_step = TinyJit(step)
 
 ### When the logits are not numbers
 
-`argmax()` in this line picks the next token. It is written with the operations of this book: find the maximum $M$ of the $n$ logits, mark every logit that is equal to it, and give each marked position $i$ the weight $n-i$. The largest weight belongs to the first maximum.
+`argmax()` at the end of `step()` picks the next token. It is written with the operations of this book: find the maximum $M$ of the $n$ logits, mark every logit that is equal to it, and give each marked position $i$ the weight $n-i$. The largest weight belongs to the first maximum.
 
 $$
 \operatorname{argmax}(\ell)=n-\max_i\bigl[\ell_i=M\bigr]\,(n-i),\qquad M=\max_i\ell_i
