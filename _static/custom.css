@@ -225,6 +225,8 @@ html[data-theme="dark"] .bd-article div.admonition.tg-side { background: #1f2c22
 /* A chapter made of pages needs no contents list on the right: the labels do that job. The text, code and boxes get a wider column instead. */
 .bd-content:has(.page-box) .bd-sidebar-secondary, body:has(.page-box) .secondary-toggle { display: none !important; }
 .bd-content:has(.page-box) .bd-article-container { max-width: 1064px !important; }
+/* The chapter title is not shown there either. It stays in the file, because the sidebar, the browser tab, search and screen readers use it. */
+.bd-article:has(.page-box) > section > h1 { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Shaded lines in a code block */
 html[data-theme] .highlight .hll { background: #fce4ee !important; display: block; margin: 0 -22px; padding: 0 22px; }
 html[data-theme="dark"] .highlight .hll { background: #43202f !important; }
