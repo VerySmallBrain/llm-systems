@@ -62,6 +62,7 @@ A model trained with LoRA has to be merged before nano-vLLM can serve it, becaus
 ```{toctree}
 :hidden:
 
+Papers: FlashAttention <papers>
 Complete source at 808211931 <source>
 ```
 
