@@ -10,9 +10,11 @@
 ```
 :::
 
-## One `wgmma` replaces the `BK_iter` loop
+:::{page} One warpgroup in code: one `wgmma` replaces the `BK_iter` loop
+:number: 4
+:intro: The first block is the main loop of {doc}`gemm_v06_vectorized <../cuda-gemm/rung-5>`, at page 1's sizes. The pink lines are what one `wgmma` replaces. The second block is the same loop with `wgmma`, which does all 16 values of K for the whole 64 × 256 block tile.
 
-The sizes are the ones in the diagram: `BM × BN = 64 × 256`, `BK = 16`, 128 threads. Below is the main loop of {doc}`gemm_v06_vectorized <../cuda-gemm/rung-5>`. The shaded lines are the chunk that one `wgmma` replaces.
+**CUDA C++**
 
 ```{code-block} cuda
 :emphasize-lines: 7-56
@@ -77,19 +79,7 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
 }
 ```
 
-Every thread runs the shaded loops for its own outputs:
-
-| Loop | Passes | Goes through | In `m64n256k16` |
-|---|---|---|---|
-| `BK_iter` | `16` | the values of K | `k16` |
-| `NLM_iter`, `NLN_iter` | `1 * 4` | the thread's layers | part of `m64n256` |
-| `TM_iter`, `TN_iter` | `8 * 4` | the outputs of one register tile | part of `m64n256` |
-
-`BK_iter` is not a layer: every pass goes through all 4 layers and adds to the same 128 outputs. There is no loop over the warps either, because all 4 run this code for their own part of the block tile.
-
-One thread does `16 * 4 * 32 = 2048` multiply-adds, and 128 threads do `262144`. That is `64 * 256 * 16`, one `wgmma`.
-
-The same loop with `wgmma`, using the helpers from Pranjal's [`matmul_11.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L20-L30):
+**With `wgmma`**
 
 ```cuda
 for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
@@ -105,17 +95,7 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
     __syncthreads();
 }
 ```
-
-What changes around it:
-
-- **No register caches.** `wgmma` reads A and B from shared memory, so `TM_reg_cache` and `TN_reg_cache` are gone.
-- **The shared tiles are turned round.** `BKBM_shared[BK][BM]` becomes `BMBK_shared[BM][BK]`, and B becomes `BNBK_shared[BN][BK]`, so the 16 values of K for one row sit side by side. `wgmma` is told how they are stored through a descriptor. Pranjal's `make_smem_desc` describes tiles that are 64 values of K wide, so a tile that is 16 wide needs its own.
-- **The accumulators keep their size but not their layout.** `TMTN_acc[1][4][8][4]` becomes `TMTN_acc[16][8]`. Both are 128 floats per thread, but the hardware decides which outputs they are, so writing C needs a different index formula.
-- **A and B are BF16.** The accumulators are still FP32.
-
-## Pranjal's sizes: 8 `wgmma` per K tile, loaded by TMA
-
-His block tile is `BM × BN = 128 × 256` with `BK = 64`. That is page 1's diagram twice down M and 4 times along K. N doesn't change.
+:::
 
 :::{page} Two warpgroups: from CUDA C++ to TMA and `wgmma`
 :number: 2
@@ -139,9 +119,11 @@ The A tile has $128 \times 64 = 8192$ values. Shared between 256 threads, that's
 The B tile is twice as big, so each thread loads 16 vectors.
 :::
 
-This time the loading is replaced too. In both blocks below, blue is the loading and pink is the multiplying.
+:::{page} Two warpgroups in code: TMA loads, 8 `wgmma` multiply
+:number: 5
+:intro: These are page 2's sizes. Blue is the loading and pink is the multiplying. In CUDA C++, all 256 threads do both. In Pranjal's kernel, one thread starts the TMA copies, and the other 2 warpgroups issue 4 `wgmma` each. His lines are from [399–420](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L399-L420) and [469–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L469-L490), without the branches and loops that do nothing at these sizes. Comments marked `>>` are added here.
 
-In CUDA C++ the main loop stays the same, with 256 threads and `BK = 64`:
+**CUDA C++**
 
 ```{code-block} cuda
 :class: tma-1-5 tma-9-9
@@ -156,14 +138,14 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
 
     // cuda_block_row_warp_idx is now 0 or 1. It picks the upper or lower 64 rows.
     for (size_t BK_iter{0U}; BK_iter < 64; ++BK_iter) {
-        // The same loops as above: 4 layers, one 8 × 4 register tile in each.
+        // The pink loops on page 4: 4 layers, one 8 × 4 register tile in each.
     }
 
     __syncthreads();   // Every thread has finished with the K tile.
 }
 ```
 
-In his kernel, [TMA](../colfax/tma.md) does the loading and 4 `wgmma` in a row do the multiplying. This is an illustration: the lines are from [399–420](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L399-L420) and [469–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L469-L490), without the branches and loops that do nothing at these sizes. Comments marked `>>` are added here.
+**Pranjal's kernel**
 
 ```{code-block} cuda
 :class: tma-1-11 tma-12-13 tma-18-19
@@ -205,38 +187,7 @@ for (int block_k_iter = 1; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) 
     if (tid < CLUSTERS) arrive_cluster(&empty[qidx], tid);
 }
 ```
-
-**Blue: what TMA replaces**
-
-| CUDA C++ | Pranjal |
-|---|---|
-| The loader: 24 vector loads on each of 256 threads | `load_async` and `load_async_multicast`: one thread starts each copy, and the hardware moves the whole tile |
-| The first `__syncthreads()` | `wait(&full[qidx], p)` |
-| The second `__syncthreads()` | `arrive_cluster(&empty[qidx], tid)`, and `wait(&empty[qidx], p)` in the loading warpgroup |
-
-`__syncthreads()` isn't enough any more. It waits for threads, and the copy isn't done by a thread: it is still running after the thread that started it has moved on. So `full[qidx]` counts the bytes that arrive, and opens when all of them have.
-
-**Pink: what `wgmma` replaces**
-
-| `k_it` | `0` | `1` | `2` | `3` |
-|---|---|---|---|---|
-| `BK_iter` it replaces | 0–15 | 16–31 | 32–47 | 48–63 |
-| `wg_idx = 0`, rows 0–63 | 1st | 2nd | 3rd | 4th |
-| `wg_idx = 1`, rows 64–127 | 1st | 2nd | 3rd | 4th |
-
-Each `wg_idx` row is one warpgroup. It issues its 4 `wgmma` in order and waits once for all of them. The two warpgroups run at the same time, and both read the same tile of B.
-
-His names beside yours:
-
-| Pranjal | CUDA GEMM Optimization |
-|---|---|
-| `block_k_iter` | `NK_iter` |
-| `k_it * WGMMA_K` | the first of the 16 `BK_iter` values |
-| `wg_idx` | `cuda_block_row_warp_idx` |
-| `sA`, `sB` | `BMBK_shared`, `BNBK_shared` |
-| `d` | `TMTN_acc` |
-
-Two things are left out here. `qidx` counts through `QSIZE = 3` spaces, so the next K tiles can load while this one is multiplied. And the first K tile has its own copy of the multiplying code just before this loop, where the first `wgmma` has `ScaleD = 0`, so it overwrites `d` instead of adding to it. That replaces setting `TMTN_acc` to zero.
+:::
 
 :::{page} The swizzle: how TMA lays out A and B in shared memory
 :number: 3
@@ -264,5 +215,5 @@ The order is different in each of 8 rows. Here are 8 rows of A, one under the ot
 :target: ../../_images/swizzle.svg
 ```
 
-Nothing in the loops changes. The swizzle is set once for TMA, in the tensor map (`CU_TENSOR_MAP_SWIZZLE_128B`), and once for `wgmma`, in its descriptor (`1llu << 62`). The two have to agree, so that `wgmma` undoes the shuffle TMA made.
+Nothing in the loops changes, because the swizzle is set in two other places. For TMA, it is a setting in the tensor maps, `tensorMapA` and `tensorMapB`. The CPU makes those before the kernel starts. For `wgmma`, it is one bit in the descriptor, which tells the hardware how a tile is laid out. The `wgmma` function builds that just before it issues the instruction. The two have to agree, so that `wgmma` undoes the shuffle TMA made.
 :::
