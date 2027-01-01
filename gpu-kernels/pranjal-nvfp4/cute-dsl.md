@@ -7,6 +7,7 @@
 - NVIDIA has written the DSL version twice, once per chip. `dense_blockscaled_gemm_persistent.py` is for the B200, and it is the file Colfax's Blackwell 4 walks through. `sm103_dense_blockscaled_gemm_persistent.py` is for the GB300, the chip `gemm9.cuh` is for.
 - Beside the GB300 file, the match is close to exact. The warp that multiplies issues the same scale copies, multiplies and releases, in the same order, with the same bits in every operand, whenever K is a multiple of 768.
 - So most of what sets `gemm9.cuh` apart from the B200 file is in NVIDIA's GB300 file too: 96 values of K per multiply, a ring of their own for the scales, groups of 768, 36 scale columns and a store straight to global memory. What is left is Pranjal's own: the order of the tiles, the end of K, the cache hint on the store, and waits without an early look.
+- The check found one bug, in the sizes NVIDIA's GB300 file accepts. It is [in a box in section 3.3](#33-registers-to-global-memory).
 :::
 
 This page pairs two representations of one kernel.
@@ -651,7 +652,34 @@ for (int k = 0; k < EPI_BANDS; ++k) {
 - **The author:** the cache hint. Pranjal marks the written lines to be the first thrown out of the L2, so that C, which nobody reads again, doesn't push out A and B. That is Optimisation 5 of the {doc}`article <../pranjal-nvfp4>`. In the code's comments the hint needs a 256-bit store, which Optimisation 4 had already brought in. Both kernels have that one: 8 × 32 bits and 4 × 64 are the same 32 bytes.
 - **The author:** the right-hand edge of C. Pranjal tests every 16 values against N, and falls back to 8 and then to single values at the edge. The GB300 file tests only where a band of 32 starts, then stores all of it.
 
-**What that last one costs.** With N a multiple of 32, nothing. The GB300 file also accepts N = 528, a multiple of 16: its check, `can_implement`, asks for 32 bytes of alignment, 16 values. Run in the simulator at $512 \times 528$, its last band of each row writes 16 values too many. They land on the first 16 columns of the next row, as zeros: 8,176 values of C come out wrong, and 16 more are written past the end of the array. Which write wins depends on the order of the tiles. Pranjal's kernel gets every value right at the same size. So for the GB300 file, as compiled here, keep N a multiple of 32.
+**What that last one costs.** With N a multiple of 32, nothing. With any other N that NVIDIA's own check lets through, the last band of each row runs over its end. Pranjal's kernel gets every value right at the same size.
+
+:::{admonition} Bug
+:class: bug
+
+**A size check looser than the code behind it.** The check in NVIDIA's GB300 file, `can_implement`, accepts any N that is a multiple of 16. The kernel's epilogue stores C in bands of 32 columns, tests only whether a band starts inside C, and then writes all of it.
+
+- **What goes wrong:** with N = 528, the last band of each row starts at column 512 and ends at 543. Its last 16 values are zeros, and they land on the first 16 columns of the next row. After the last row they land past the end of the array. Which write wins, the zeros or the right values, depends on the order of the tiles.
+- **When:** N is a multiple of 16 but not of 32, and the kernel class is called from your own code. NVIDIA's script doesn't get that far. After the check has passed N = 528, the script [promises the compiler](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/sm103_dense_blockscaled_gemm_persistent.py#L2728-L2732) that N is a multiple of 64, and the library stops it there with an error. Without that promise, or with one of 16 to match the check, nothing stops it.
+
+[Line 2466](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/sm103_dense_blockscaled_gemm_persistent.py#L2466), at fault:
+
+```python
+or not check_contigous_alignment(c_dtype, c_major == "m", (m, n, l), 32)
+# >> 32 bytes of a row of C are 16 values of 16 bits: half a band
+```
+
+The fix asks for a whole band:
+
+```python
+or not check_contigous_alignment(c_dtype, c_major == "m", (m, n, l), 64)
+# >> changed: 64 bytes are 32 values. N = 528 is now refused, 512 and 544 are not
+```
+
+**How sure:** the kernel compiles to the same code, byte for byte, with the script's promise of 64 and with one of 16. In the simulator, at 512 × 528, 8,176 of 270,336 values come out wrong and 16 more are written past the end. At N = 512, 544 and 576 none do. Nothing ran on a real GPU.
+
+Found by Claude.
+:::
 
 ## 4. Keep every SM busy, then finish
 
@@ -729,6 +757,7 @@ NVIDIA's grid is the number of clusters the driver says can run at once, passed 
 - **Read from the PTX.** Every instruction named on this page, the thread counts, every barrier's arrival count, the expected bytes, the descriptors, and the second accumulator's columns 208 and 220.
 - **Run, in a simulator.** There was no GPU here. A simulator written for this page runs the compiled PTX of all three kernels for one pair of CTAs: every thread, both CTAs' shared and tensor memory, the barriers, and the tensor-memory instructions as the manual describes them. At $512 \times 512$ with K = 1,280, 1,536 and 8,192, each kernel gave all 262,144 values right and wrote each one exactly once. At K = 1,280 that also held in six more runs, with loads landing in random order, multiplies finishing late and the warps taking their turns in other orders.
 - **The simulator can tell right from wrong.** The "Without it" counts above are the same runs with one thing broken. All of them failed.
+- **The sizes of C.** NVIDIA's GB300 file was also compiled the way its script does it, with the sizes left open and N promised to be a multiple of 64. It gives 0 wrong values at N = 512, 544 and 576, and 8,176 at N = 528, a size the script itself stops at.
 - **Assembled.** `.block16` against `.scale_vec::4X`, and `.collector::a::discard` against nothing: the same machine code. A TMA load with and without `.cta_group::2`: different.
 - **Read in the manual.** PTX ISA 9.5: the absolute address mode, the descriptor tables, the block-scaling figures, and the list of instruction pairs the pipeline keeps in order.
 - **Read on Colfax's site.** The articles in the first table, for every point this page takes from them.

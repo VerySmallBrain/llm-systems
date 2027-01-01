@@ -6,7 +6,7 @@
 - The same H100 GEMM written twice: Pranjal's `matmul_11.cuh` spells out every Hopper instruction by hand, and NVIDIA's CuTe DSL example `dense_gemm_persistent.py` asks a library for each piece. Colfax's Hopper articles explain what both are doing.
 - Run with Pranjal's settings, NVIDIA's kernel compiles to the same tile (128 × 256 × 64), the same `m64n256k16` instruction, the same two consumer warpgroups, the same 2 × 1 cluster with B multicast, and a wgmma descriptor that is bit for bit the same.
 - They differ in how many stages they keep, how the output tile leaves, how the multicast is split, how tiles are handed out and how the pipeline is started and ended.
-- NVIDIA's kernel has four waits or fences around the output tile and the exit that Pranjal's leaves out. The article's results show they don't bite in its run. [Section 10](#10-what-matmul_11-leaves-out-and-what-covers-it) says what each one is for, what stands in for it, and the lines that add it.
+- NVIDIA's kernel has four waits or fences around the output tile and the exit that Pranjal's leaves out. The article's results show they don't bite in its run. [Section 10](#10-what-matmul_11-leaves-out-and-what-covers-it) says what each one is for, what stands in for it, and the lines that add it. The bugs among them are [in boxes](#three-bugs-to-recognise).
 :::
 
 This page pairs two representations of one kernel. **Representation 1** is Pranjal Shankhdhar's [`matmul_11.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh) at fast.cu commit `2dfe5e2`, the kernel taken apart on the pages before this one. It is taken as working, as the article reports. **Representation 2** is NVIDIA's [`dense_gemm_persistent.py`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/python/CuTeDSL/cute/hopper/kernel/dense_gemm/dense_gemm_persistent.py) at CUTLASS commit `c01754f`, written in the CuTe DSL, CUTLASS's Python language for kernels. **The description** is Colfax Research's four Hopper tutorials, in new words, with links to the pages of this course that follow each one.
@@ -967,6 +967,107 @@ asm volatile("cp.async.bulk.wait_group 0;");            // >> 3. thread 128 wait
 asm volatile("barrier.cluster.arrive;\n" : :);          // >> 3 and 4. nobody leaves until all threads
 asm volatile("barrier.cluster.wait;\n" : :);            //    of both CTAs have got here
 ```
+
+### Three bugs to recognise
+
+PTX's own rules make bugs of rows 1, 2 and 4, and each is of a type that is easy to write again in another kernel. Row 3 shares a box with row 4, because the same lines close both. Each box can be read without the rest of the page. "In the simulator" means the runs described [below](#both-kernels-in-a-simulator).
+
+:::{admonition} Bug
+:class: bug
+
+**A missing memory fence.** The threads write a tile of C into shared memory and TMA copies it out. Nothing in `matmul_11.cuh` makes sure that TMA sees what the threads wrote.
+
+- **What goes wrong:** ordinary stores and TMA reach shared memory by two separate paths, which PTX calls the generic proxy and the async proxy. `bar.sync` makes the threads wait for each other, but it doesn't join the two paths. So TMA may copy what the buffer held before the stores, and old values end up in C.
+- **When:** in any tile, if the stores haven't landed by the time TMA reads. It didn't show in the article's run.
+
+[Lines 525–530](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L525-L530), at fault:
+
+```cpp
+asm volatile("bar.sync 1, 256;\n");     // >> orders the threads, not the two paths to memory
+
+if (threadIdx.x == 128) {
+    store_async(&tensorMapC, (bf16*)&sC[0], num_block_m*BM, num_block_n*BN);
+    asm volatile("cp.async.bulk.commit_group;");
+}
+```
+
+The fix is one line, run by every thread that wrote:
+
+```cpp
+asm volatile("fence.proxy.async.shared::cta;");   // >> added
+asm volatile("bar.sync 1, 256;\n");
+```
+
+**How sure:** the rule is PTX's, and both Colfax's and NVIDIA's kernels have the fence. In the simulator, when TMA sees a store only after a fence, all 262,144 values of C are wrong without the line and none with it. Nothing ran on a real GPU.
+
+Found by Claude.
+:::
+
+:::{admonition} Bug
+:class: bug
+
+**A wait in the wrong threads.** Before the next tile is written into the C buffer, TMA has to be finished reading the last one. In `matmul_11.cuh` all 256 consumer threads run that wait, but it holds only one of them.
+
+- **What goes wrong:** `cp.async.bulk.wait_group` waits for the copies that the same thread committed. Only thread 128 commits one. The other 255 have nothing to wait for, go straight on, and can write the next tile over values that TMA hasn't read yet. The old tile's place in C then gets values of the new tile.
+- **When:** if a store is still reading when the next tile's epilogue starts. In the article's run the 64 K steps of the next tile lie in between, which is plenty of time. A short K leaves much less.
+
+[Line 492](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L492) is at fault, because of [lines 527–530](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L527-L530):
+
+```cpp
+asm volatile("cp.async.bulk.wait_group 0;");      // >> run by all 256 threads
+
+// ... the ST stores to sC ...
+
+if (threadIdx.x == 128) {                         // >> but only this one has a copy to wait for
+    store_async(&tensorMapC, (bf16*)&sC[0], num_block_m*BM, num_block_n*BN);
+    asm volatile("cp.async.bulk.commit_group;");
+}
+```
+
+The fix holds the other 255 threads until thread 128 has finished waiting:
+
+```cpp
+asm volatile("cp.async.bulk.wait_group 0;");
+asm volatile("bar.sync 1, 256;\n");               // >> added
+```
+
+**How sure:** both halves are PTX's rules: whose copies the wait covers, and that changing the source of a copy still under way is undefined. In the simulator, with the store as late as the kernel allows, 119,666 of 262,144 values are wrong without the line and none with it. Nothing ran on a real GPU.
+
+Found by Claude.
+:::
+
+:::{admonition} Bug
+:class: bug
+
+**Leaving before the work is done.** A block of `matmul_11.cuh` ends while two things can still be on their way: its own last copy of C out of shared memory, and its partner's last signals into it.
+
+- **What goes wrong:** once a block has ended, its shared memory can go to the next block on that SM. A late copy then stores that block's data into C. A late signal from the other CTA of the cluster lands on that block's memory, and may count as an arrival on one of its barriers.
+- **When:** only if another block is waiting for the SM. The kernel always starts 128 blocks, so on an H100 SXM with 132 SMs, and nothing else running, none is. On a PCIe H100, with 114, some are.
+
+At fault are [the last lines of the kernel](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L527-L533), which wait for nothing:
+
+```cpp
+            if (threadIdx.x == 128) {
+                store_async(&tensorMapC, (bf16*)&sC[0], num_block_m*BM, num_block_n*BN);
+                asm volatile("cp.async.bulk.commit_group;");
+            }
+        }       // >> after the last tile the loop ends
+    }
+}               // >> and so does the block
+```
+
+The fix goes just before the kernel's last brace, where every thread of both CTAs passes:
+
+```cpp
+asm volatile("cp.async.bulk.wait_group 0;");      // >> added: thread 128 waits for its last copy
+asm volatile("barrier.cluster.arrive;\n" : :);    // >> added: then nobody leaves until all threads
+asm volatile("barrier.cluster.wait;\n" : :);      //    of both CTAs have got here
+```
+
+**How sure:** PTX requires the wait for the partner. About the block's own last copy it is less clear: Colfax leaves that wait out on purpose, and NVIDIA's kernel has it. In the simulator, with the other two bugs fixed, a late store and memory that is gone at the exit, 131,072 of 262,144 values are wrong without these lines and none with them. Up to 6 of the partner's signals per cluster arrived after the block had gone, and none do with the lines. Nothing ran on a real GPU.
+
+Found by Claude.
+:::
 
 ### Both kernels in a simulator
 
