@@ -186,10 +186,6 @@ for (int block_k_iter = 1; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) 
 
 **`k_it` takes the place of `BK_iter`.** `BK_iter` goes through the K tile 1 value at a time, in 64 passes. `k_it` goes through it 16 values at a time, in 4 passes: `k_it = 0` does what `BK_iter` 0 to 15 did, `k_it = 1` does 16 to 31, and so on. Each pass is one `wgmma`. `warpgroup_commit_batch()` puts all 4 in one group, so there is one `warpgroup_wait()` for all of them. Then `arrive_cluster(&empty[qidx], tid)` takes the place of your second `__syncthreads()`: it says that this warpgroup has finished with the K tile.
 
-**`qidx` picks one of 3 spaces.** In CUDA C++, shared memory holds one K tile, so the next one can't be loaded until every thread has finished with this one. Pranjal keeps room for `QSIZE = 3` of them, and `qidx` says which of the 3 spaces a K tile is in. `sA` is 3 tiles of A in a row, and `sB` is 3 tiles of B. So `qidx * BK * BM` jumps to the right tile of A, and `qidx * BK * BN` to the right tile of B. It is one more jump, in front of the ones above. Each space also has its own two barriers, `full[qidx]` and `empty[qidx]`.
-
-**The loader runs ahead.** Both loops count `qidx` in the same order, 0, 1, 2, 0, 1, 2, but each loop has its own copy. While K tile 0 is being multiplied in space 0, K tiles 1 and 2 can already be loading into spaces 1 and 2. K tile 3 needs space 0 again, so `wait(&empty[qidx], p)` holds the loader back until everyone has finished with K tile 0. `p` flips each time `qidx` goes back to 0, so that a wait can tell this lap from the last one.
-
 **`ScaleD = 0` replaces setting `TMTN_acc` to zero.** In CUDA C++, `TMTN_acc` is set to zero before the loop, and every pass adds to it with `+=`. Here `d` is your `TMTN_acc`, and it is never set to zero. Instead, each `wgmma` is told what to do with it by `ScaleD`, the second number in `wgmma<WGMMA_N, 1, 1, 1, 0, 0>`. With 1, it adds to `d`, like `+=`. With 0, it ignores what was in `d` and overwrites it, like `=`.
 
 **The first K tile has its own code.** Only the very first `wgmma` of a block tile needs `ScaleD = 0`. It is fixed when the code is compiled, so Pranjal writes the first K tile out separately, just before this loop: its first `wgmma` has `ScaleD = 0`, and its other 3 have 1. That is why the second loop starts at `block_k_iter = 1`, while the loading loop starts at 0.
@@ -216,4 +212,38 @@ for (int block_k_iter = 1; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) 
 ```
 
 **Nothing in the loops changes.** The swizzle is set in two other places. For TMA, it is a setting in the tensor maps. The CPU makes `tensorMapA` and `tensorMapB` before the kernel starts, in [`create_tensor_map`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L32-L50), and the setting is `CU_TENSOR_MAP_SWIZZLE_128B`. C's tensor map has `CU_TENSOR_MAP_SWIZZLE_NONE`. For `wgmma`, it is one bit in the descriptor, which tells the hardware how a tile is laid out. The `wgmma` function builds it in [`make_smem_desc`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L10-L18), just before it issues the instruction, and the line `desc |= 1llu << 62` switches the bit on. The two have to agree, so that `wgmma` undoes the shuffle TMA made.
+:::
+
+:::{page} The pipeline: two loops, kept in step by `full` and `empty`
+:number: 6
+:intro: In CUDA C++, the same threads load a K tile and then multiply it, so one loop does both. Pranjal gives the two jobs to different threads, so each job has its own loop, and they run at the same time. Shared memory holds 3 K tiles instead of 1, and each space has two barriers that keep the loops in step.
+
+**Pranjal's kernel** (lines [364–365](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L364-L365), [384–387](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L384-L387) and [423–427](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L423-L427), trimmed)
+
+```{code-block} cuda
+:class: tma-1-4
+:emphasize-lines: 4-8,10-11
+
+int wg_idx = threadIdx.x / 128;
+int tid = threadIdx.x % 128;
+
+if (wg_idx == 0) {
+    if (tid == 0) {
+        // ...
+    }
+} else {
+    --wg_idx;
+    // ...
+}
+```
+
+**The thread's number decides its job.** The kernel has 384 threads, which is 3 warpgroups. `wg_idx` says which one a thread is in. Warpgroup 0 does the loading, and only its first thread has anything to do. Warpgroups 1 and 2 do the multiplying. `--wg_idx` turns their 1 and 2 into 0 and 1, which is the `wg_idx` that picks the upper or lower 64 rows on page 5. The two `// ...` are page 5's two loops.
+
+**`qidx` picks one of 3 spaces.** In CUDA C++, shared memory holds one K tile, so the next one can't be loaded until every thread has finished with this one. Pranjal keeps room for `QSIZE = 3` of them, and `qidx` says which of the 3 spaces a K tile is in. `sA` is 3 tiles of A in a row, and `sB` is 3 tiles of B. So `qidx * BK * BM` jumps to the right tile of A, and `qidx * BK * BN` to the right tile of B. It is one more jump, in front of the ones on page 5. Each space also has its own two barriers, `full[qidx]` and `empty[qidx]`.
+
+**The loader runs ahead.** Both loops count `qidx` in the same order, 0, 1, 2, 0, 1, 2, but each loop has its own copy. While K tile 0 is being multiplied in space 0, K tiles 1 and 2 can already be loading into spaces 1 and 2. K tile 3 needs space 0 again, so `wait(&empty[qidx], p)` holds the loader back until everyone has finished with K tile 0.
+
+**`full` holds back the multiplying, and `empty` holds back the loading.** `full[qidx]` opens when all the bytes of a K tile have arrived, so nobody multiplies a tile that is still loading. `empty[qidx]` opens when everyone has finished with the K tile, so the loader never copies over a tile that is still in use. Everyone means 4 warpgroups: 2 in this block, and 2 in the block that shares its tile of B.
+
+**`p` says which lap it is.** Each barrier is used again every 3 K tiles. Say K tile 3 is being multiplied, and the loader already wants to load K tile 6. Both loops are at space 0, but the multiplying is on its second lap and the loader is on its third. A wait has to know which opening it is waiting for, or the loader could take the one from an earlier lap as its own. `p` flips each time `qidx` goes back to 0, so that a wait can tell this lap from the last one.
 :::
