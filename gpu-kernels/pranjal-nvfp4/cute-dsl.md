@@ -17,7 +17,7 @@ This page pairs two representations of one kernel.
 **Representation 2** is the CuTe DSL, in two files from NVIDIA at CUTLASS commit `3476ddb`. This page calls them by their chips:
 
 - **The B200 file** is [`dense_blockscaled_gemm_persistent.py`](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/dense_blockscaled_gemm_persistent.py), written for `sm_100a`. It has its own pages in this course, from {doc}`Sizes and buffers <../block-scaled/sizes>` to {doc}`Pipelines <../block-scaled/pipelines>`, so the DSL isn't explained again here.
-- **The GB300 file** is [`sm103_dense_blockscaled_gemm_persistent.py`](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/sm103_dense_blockscaled_gemm_persistent.py), written for `sm_103a`. NVIDIA calls it experimental. CUTLASS's C++ has a kernel of the same design, in `sm103_blockscaled_mma_warpspecialized.hpp` and example 89.
+- **The GB300 file** is [`sm103_dense_blockscaled_gemm_persistent.py`](https://github.com/NVIDIA/cutlass/blob/3476ddb7bd6ca4161a0169103ceaa20ce0eb891f/examples/python/CuTeDSL/blackwell/sm103_dense_blockscaled_gemm_persistent.py), written for `sm_103a`. Its {doc}`complete source <source>` is the first page of this group. NVIDIA calls it experimental. CUTLASS's C++ has a kernel of the same design, in `sm103_blockscaled_mma_warpspecialized.hpp` and example 89.
 
 Both are needed. The B200 file is the one with an article and pages behind it. The GB300 file is the one that shows which differences are Pranjal's and which are the chip's.
 

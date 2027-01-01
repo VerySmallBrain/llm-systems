@@ -70,7 +70,7 @@ Walkthroughs 5 to 7 take apart only the last kernel of each article. The steps t
 
 Walkthrough 6 can't quote its own code, because its repository has no licence. Its pages trace NVIDIA's {doc}`dense_gemm_persistent.py <gau-nernst/source>` instead, which has the same design. That file is the plain version of the block-scaled kernel in walkthrough 4.
 
-Walkthrough 4 comes before the other three because it is written in NVIDIA's CuTe DSL: its pages show the library's framework, its layouts, TMA atoms, pipelines and tile scheduler, before the three kernels that do the same by hand. Each of the three also has a page that sets it beside NVIDIA's CuTe DSL version, stage by stage: {doc}`the H100 one <pranjal-h100/cute-dsl>`, {doc}`gau-nernst's B200 one <gau-nernst/cute-dsl>` and {doc}`the GB300 one <pranjal-nvfp4/cute-dsl>`.
+Walkthrough 4 comes before the other three because it is written in NVIDIA's CuTe DSL: its pages show the library's framework, its layouts, TMA atoms, pipelines and tile scheduler, before the three kernels that do the same by hand. Each of the three also has a page that sets it beside NVIDIA's CuTe DSL version, stage by stage: {doc}`the H100 one <pranjal-h100/cute-dsl>`, {doc}`gau-nernst's B200 one <gau-nernst/cute-dsl>` and {doc}`the GB300 one <pranjal-nvfp4/cute-dsl>`. And each of them starts with the complete source of the NVIDIA file it is set beside: {doc}`the Hopper file <pranjal-h100/source>`, {doc}`the Blackwell one <gau-nernst/source>` and {doc}`the one for the GB300 <pranjal-nvfp4/source>`.
 
 ## Still to settle
 
@@ -139,6 +139,7 @@ Pipelines <block-scaled/pipelines>
 :hidden:
 :caption: Pranjal Shankhdhar: H100
 
+Complete source <pranjal-h100/source>
 Sizes and buffers <pranjal-h100/sizes>
 Tensor trace <pranjal-h100/tensor_trace>
 Scheduler <pranjal-h100/scheduler>
@@ -160,6 +161,7 @@ Beside NVIDIA's CuTe DSL <gau-nernst/cute-dsl>
 :hidden:
 :caption: Pranjal Shankhdhar: NVFP4
 
+Complete source <pranjal-nvfp4/source>
 Sizes and buffers <pranjal-nvfp4/sizes>
 Tensor trace <pranjal-nvfp4/tensor_trace>
 Scheduler <pranjal-nvfp4/scheduler>
@@ -167,4 +169,4 @@ Pipelines <pranjal-nvfp4/pipelines>
 Beside NVIDIA's CuTe DSL <pranjal-nvfp4/cute-dsl>
 ```
 
-The `dense_blockscaled_gemm_persistent.py` pages quote [CUTLASS](https://github.com/NVIDIA/cutlass), and its Complete source page reproduces one file of it in full, copyright (c) 2025 - 2026 NVIDIA CORPORATION & AFFILIATES, used under its [BSD-3-Clause licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-cutlass).
+The pages of walkthroughs 4 to 7 quote [CUTLASS](https://github.com/NVIDIA/cutlass), and each of their four Complete source pages reproduces one file of it in full, copyright (c) 2025 - 2026 NVIDIA CORPORATION & AFFILIATES, used under its [BSD-3-Clause licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-cutlass).
