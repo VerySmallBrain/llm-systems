@@ -140,6 +140,8 @@ return (1 + (self * (-1/math.log(2))).exp2()).reciprocal()
 
 So $h=e\cdot\sigma(e)\cdot g$, with $\sigma(e)=1/u$ and $u=1+2^{-e/\ln2}=1+e^{-e}$.
 
+**In and out.** The check passed $e$ and $g$ of shape $(5,40)$ in 32 bits: $e$ is twice a standard normal, so its values run from $-6.3$ to $4.7$, and $g$ is a standard normal. Every operation here is elementwise, so no shape changes: $h$ is $(5,40)$, the gradient $D$ that arrives at $h$ is $(5,40)$, and so are $de$ and $dg$. Each of the 200 features is computed on its own, as Section 1.1 says. This chapter's own example has $e$ and $g$ at $(1,5,11008)$ in `bfloat16`.
+
 **Backward, one rule at a time**, with $D$ the gradient arriving at $h$.
 
 1. `MUL`, $h=f\cdot g$: $g$ receives $D\,f$. This is Section 1.3's $dg$.

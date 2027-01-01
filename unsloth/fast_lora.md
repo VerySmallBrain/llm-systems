@@ -272,6 +272,8 @@ def lora(x, W, A, B, s): return x @ W.T + (x @ A.T) @ (s * B.T)
 y = lora(lora(X, Wg, Ag, Bg, s).silu() * lora(X, Wu, Au, Bu, s), Wd, Ad, Bd, s)
 ```
 
+**In and out.** The check passed $X$ of shape $(1,5,64)$ in 32 bits, 5 tokens of 64 hidden features; $W_g$ and $W_u$ of $(128,64)$ and $W_d$ of $(64,128)$, expanded from 4 bits; $A$ of $(4,\text{in})$ and $B$ of $(\text{out},4)$ for rank 4; and $s=2$. In one projection, $XA^T$ narrows $(1,5,64)$ to $Z$, $(1,5,4)$, and $Z(sB^T)$ widens it to $(1,5,\text{out})$, which is added to $XW^T$. The gate and the up projection give $(1,5,128)$ each, and the down projection brings their product back to $Y$, $(1,5,64)$. The backward pass receives $\bar Y$, $(1,5,64)$, and returns $\bar X$, $(1,5,64)$, and six adapter gradients, each of the shape of its $A$ or $B$. This chapter's own example has $X$ at $(1,5,4096)$, rank 16 and an MLP of 11,008.
+
 **Backward.** `x @ W.T` is a `RESHAPE` and an `EXPAND` of each input, a `MUL` and a sum over the shared features. Its two rules are {doc}`the ones that gradient.py follows <../gpu-compilers/gradient>`: the multiplication hands each input the other one, and the copy made by `EXPAND` becomes a sum. For $Y=XM^T$ that gives $\bar X=\bar YM$ and $\bar M=\bar Y^TX$. Applied to the three products of one projection, with $Z=XA^T$:
 
 $$

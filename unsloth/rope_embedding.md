@@ -122,6 +122,8 @@ return (x1 * cos - x2 * sin).cat(x2 * cos + x1 * sin, dim=-1)
 
 `chunk()` is two `SHRINK`s, each cutting 8 features out of 16, and `cat()` is a `STACK`. Written for one pair, with $c=\cos\phi$ and $s=\sin\phi$: $y_1=c\,x_1-s\,x_2$ and $y_2=s\,x_1+c\,x_2$, Section 1.1's rotation.
 
+**In and out.** The check passed $q$ of shape $(1,5,4,16)$ in 32 bits, 5 positions and 4 heads of 16 features, and `cos` and `sin` of shape $(1,5,1,8)$: one row for each of the positions 0 to 4, with the angles $p\,\theta_i$ for $\theta=10000$. `chunk()` cuts $(1,5,4,16)$ into two halves of $(1,5,4,8)$, and `cat()` joins the two rotated halves back into $(1,5,4,16)$. The 1 on the head axis of the table lets one row of angles serve all 4 heads of its position. A table of $(1,5,8)$ would line up its 5 positions with the 4 heads, and tinygrad stops with a shape mismatch. The backward pass receives $dy$, $(1,5,4,16)$, and returns $dq$ of the same shape. This chapter's own example has $Q$ at $(1,5,32,128)$ in `bfloat16`.
+
 **Backward, one rule at a time.**
 
 1. `STACK` hands each half its own part of the gradient, $dy_1$ and $dy_2$.

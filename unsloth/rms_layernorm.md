@@ -143,6 +143,8 @@ out = x * (x.square().mean(-1, keepdim=True) + self.eps).rsqrt() * self.weight
 
 In the graph that is eight operations: `MUL` for $x_jx_j$, a sum and a `MUL` by $\frac1H$ for the mean, `ADD` for $\epsilon$, `SQRT`, `RECIP`, then two `MUL`s by $x$ and by $w$. With $s=\frac1H\sum_jx_j^2$, $q=\sqrt{s+\epsilon}$ and $a=1/q$, these are the $a$ and $y_i=a\,x_iw_i$ of Section 1.1.
 
+**In and out.** The check below passed $x$ of shape $(5,96)$ in 32 bits, 5 tokens of 96 features drawn from a standard normal, $w$ of shape $(96)$ with values near 1, $1+0.1$ times a standard normal, and $\epsilon=10^{-5}$. The mean removes the feature axis, $(5,96)\longrightarrow(5,1)$: one $a$ per token. `keepdim=True` keeps it as a column, so that $a$ multiplies all 96 features of its own token. Without it, $a$ would be $(5)$, and tinygrad stops with `shape mismatch: objects cannot be broadcast to a single shape ((5, 96), (5,))`. $y$ is $(5,96)$ again. The backward pass receives $dy$, $(5,96)$, and returns $dx$, $(5,96)$, and, when asked, $dw$, $(96)$. This chapter's own example has the same roles at $(1,5,4096)$ in `bfloat16`.
+
 **Backward, one rule at a time.** Each step below is one entry of the rule table, applied from the output back.
 
 1. `MUL` by $w$ and by $x$: $x_i$ receives $a\,w_i\,dy_i$ directly. $a$ is one number copied to all $H$ features, and a copy in the forward pass is a sum in the backward pass, so $a$ receives $\bar a=\sum_jx_jw_j\,dy_j$.

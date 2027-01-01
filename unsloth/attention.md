@@ -126,6 +126,8 @@ if causal: scores = (Tensor.arange(k.shape[1]) <= Tensor.arange(q.shape[0]).unsq
 return (scores.softmax(-1) @ v).transpose(0, 1)
 ```
 
+**In and out.** The check passed $q$ of shape $(7,4,16)$, 7 tokens and 4 query heads of 16 features, and $k$ and $v$ of $(7,2,16)$, 2 key heads, all in 32 bits from a standard normal, with the scale $\tau=16^{-1/2}=0.25$. `repeat_interleave()` copies each key head for its two query heads, $(7,2,16)\longrightarrow(7,4,16)$, and the transposes put the head first, $(4,7,16)$. The scores are $(4,7,7)$, one row of 7 keys for each query of each head, and the mask sets the 21 entries above the diagonal of each head to $-\infty$. Softmax keeps $(4,7,7)$, the product with $v$ gives $(4,7,16)$, and the last transpose returns $O$ to $(7,4,16)$. Without the copy, $(4,7,16)$ would meet $(2,16,7)$, and tinygrad stops with a shape mismatch. The backward pass receives $dO$, $(7,4,16)$, and returns $dq$, $(7,4,16)$, and $dk$ and $dv$, $(7,2,16)$ each.
+
 **Backward.** Each formula of the notes comes from rules that every other box uses.
 
 - $dV=P^TdO$ and $dP=dO\,V^T$: the multiplication and the sum of $P\,V$.

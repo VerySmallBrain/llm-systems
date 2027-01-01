@@ -125,6 +125,8 @@ return -unreduced.sum() / loss_mask.sum()
 
 `log_softmax()` is $x_j-m-\log\sum_ke^{x_k-m}$, with the row's largest logit $m$ detached. So the loss is Section 1.4's average of $\ell_i=\text{lse}_i-x_{i,y_i}$ over the rows that count.
 
+**In and out.** The check passed logits $x$ of shape $(5,50)$ in 32 bits, 3 times a standard normal, and labels $(-100,3,17,42,-100)$ in `int32`, so $n=3$ rows count. `log_softmax()` keeps the shape, $(5,50)$. The one-hot rows are $(5,50)$, and the sum over classes gives one log-probability per row, $(5,)$. `where()` sets the two ignored rows to 0, and the sum divided by $n$ gives the loss, one number. Without the mask, a label of $-100$ matches no class, so its row already adds 0, but the division is by 5 instead of 3: on these logits, tinygrad's loss was then $0.6$ times the right one. The backward pass starts from the loss, with a gradient of 1, and returns $dx$ of shape $(5,50)$, whose first and last rows are 0. This chapter's own example has logits of $(5,32000)$, converted to 32 bits.
+
 **Backward, one rule at a time**, for one row that counts, among $n$ such rows.
 
 1. The mean: the row's loss receives $\frac1n$. `WHERE` gives an ignored row 0.
