@@ -239,8 +239,6 @@ Two things are left out here. `qidx` counts through `QSIZE = 3` spaces, so the n
 :::{page} The swizzle: how TMA lays out A and B in shared memory
 :number: 3
 
-TMA also decides how the tile is laid out in shared memory. What it shuffles is one row of the A tile, or one column of the B tile. Either one is 64 values of K, which is 128 bytes. TMA writes it as 8 pieces of 16 bytes, and changes the order of the pieces:
-
 ```{image} swizzle-tile.svg
 :alt: The K tile, with row 43 of the 128 by 64 A tile and column 150 of the 64 by 256 B tile marked. Each is pulled out as 8 pieces, in order and then as it lands in shared memory. In row 43, piece k goes to place k XOR 3. In column 150, it goes to place k XOR 6. The block tile of C is not swizzled.
 :target: ../../_images/swizzle-tile.svg
@@ -248,7 +246,7 @@ TMA also decides how the tile is laid out in shared memory. What it shuffles is 
 
 **What is in one piece?**
 
-His values are BF16, so each one is 2 bytes. A piece is 8 values next to each other along K, and 8 × 2 = 16 bytes. The swizzle moves whole pieces: the 8 values inside a piece stay together, in the same order.
+Pranjal's values are BF16, so each one is 2 bytes. A piece is 8 values next to each other along K, and 8 × 2 = 16 bytes. The swizzle moves whole pieces: the 8 values inside a piece stay together, in the same order.
 
 A row has 64 values, so it has 64 / 8 = 8 pieces, and 8 × 16 = 128 bytes.
 
