@@ -258,6 +258,55 @@ There is no activation between the input and the three outputs, so Section 2.2 h
 
 The output projection reads the result of attention, which isn't available until the first three projections have been used. It can't be combined with them, and it needs only Section 2.1.
 
+:::{admonition} tinygrad beside Unsloth: LoRA and QLoRA, built by the rules
+:class: tg-side
+
+This chapter derives twelve adapter gradients and the gradient of $X$ by hand, and orders each product so that the rank, 16, is contracted first. tinygrad has no rule for a matrix product. It sees a multiplication and a sum, and {doc}`their two rules <../gpu-compilers/qwen3_training>` give every one of these gradients. Everything in this box ran on tinygrad v0.15.0 alone, with no PyTorch and no Triton loaded.
+
+**Forward.** One LoRA projection, in PEFT's layout, $W$ of shape (out, in), $A$ of shape $(r,\text{in})$ and $B$ of shape $(\text{out},r)$:
+
+```python
+# tinygrad — one LoRA projection, as matmul_lora() computes it
+def lora(x, W, A, B, s): return x @ W.T + (x @ A.T) @ (s * B.T)
+# the MLP
+y = lora(lora(X, Wg, Ag, Bg, s).silu() * lora(X, Wu, Au, Bu, s), Wd, Ad, Bd, s)
+```
+
+**Backward.** `x @ W.T` is a `RESHAPE` and an `EXPAND` of each input, a `MUL` and a sum over the shared features. Its two rules are {doc}`the ones that gradient.py follows <../gpu-compilers/gradient>`: the multiplication hands each input the other one, and the copy made by `EXPAND` becomes a sum. For $Y=XM^T$ that gives $\bar X=\bar YM$ and $\bar M=\bar Y^TX$. Applied to the three products of one projection, with $Z=XA^T$:
+
+$$
+\bar Z=s\,\bar YB,\qquad \bar A=\bar Z^TX=s\,(\bar YB)^TX,\qquad \bar B=s\,\bar Y^TZ,\qquad \bar X=\bar YW+\bar ZA,
+$$
+
+the formulas of Sections 2.1 and 2.3, in PEFT's layout instead of the transposed one that `fast_lora.py` works in. The chain through the gate is {doc}`the SwiGLU box <swiglu>`, and the two paths into $X$ are added by {doc}`the rule for a value used twice <../gpu-compilers/gradient>`, Section 2.4.
+
+**Which product first?** The rules say nothing about order. For one projection of a $48\times64$ weight at rank 4 and 5 tokens, tinygrad's first kernel for $\bar A$ built $\bar YB$, a $(5,4)$ array, and its second multiplied that by $X$. That is the order in which the graph holds them: $B$ multiplies $Z$ in the forward pass, so $B$ meets $\bar Y$ first in the backward pass. Written as `x @ (A.T @ (2.0 * B.T))` instead, the same forward gave a first kernel that built $\bar Y^TX$, a $48\times64$ array. So the rank-first order of Section 1.2 comes from how the forward pass is written, not from a cost estimate.
+
+**QLoRA: the frozen 4-bit weight.** Build the weight inside the graph, as the expansion of {doc}`utils.py <utils>` does:
+
+```python
+# tinygrad — a 4-bit weight: look up each index's level, multiply by its block's scale
+W = (NF4[k.cast(dtypes.int32)].reshape(-1, 64) * m.reshape(-1, 1)).reshape(out_f, in_f)
+```
+
+- **The indices $k$ get no gradient.** They are integers, and the walk skips integers. Asking for one anyway stops with tinygrad's error `only float Tensors have gradient`.
+- **The scales $m$ could get one.** They are floats, and asked for, tinygrad returns a gradient of shape (48,) for a $48\times64$ weight. They stay frozen only because nobody asks, as PEFT doesn't ask for them.
+- **The gradient still flows through $W$.** $\bar X=\bar YW+\ldots$ needs the expanded $W$, whatever its storage. Unsloth calls `fast_dequantize()` a second time in the backward pass for this term, and frees the result. tinygrad expanded $W$ once, in a kernel that writes all $48\times64$ values, and used that array for both $Y$ and $\bar X$. So tinygrad kept the 16-bit weight for the whole step, which is the memory that QLoRA exists to save.
+
+**Kernels.** The MLP's forward and backward pass together, with weights already expanded, were 20 kernels. One projection with its 4-bit weight expanded inside the graph was 8. Unsloth uses library calls for every product and one Triton kernel for SwiGLU.
+
+**Checked** against PyTorch's autograd in 64 bits: hidden size 64, MLP size 128, rank 4, $s=2$, 5 tokens, and the expanded weights given to both sides. Each entry is the largest difference divided by the largest value of the reference, the worst over the listed gradients.
+
+| | tinygrad | Unsloth's functions |
+|---|---|---|
+| `LoRA_MLP`: $y$ | $3.4\times10^{-7}$ | $2.8\times10^{-7}$ |
+| `LoRA_MLP`: $\bar X$ and the six adapter gradients | $2.7\times10^{-7}$ | $2.4\times10^{-7}$ |
+| `LoRA_QKV`: $\bar X$ and the six adapter gradients | $2.0\times10^{-7}$ | $1.9\times10^{-7}$ |
+| `LoRA_W`: $\bar X$, $\bar A$ and $\bar B$ | $2.3\times10^{-7}$ | $2.3\times10^{-7}$ |
+
+Unsloth's functions ran with `quant_state` set to `None`, so `fast_dequantize()` returned the weight unchanged: both sides multiplied by the same expanded numbers, and bitsandbytes' own 4-bit code, which needs a GPU, was not run. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
+:::
+
 ## Source code and implementation
 
 ```python

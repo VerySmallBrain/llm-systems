@@ -129,6 +129,63 @@ Now multiply this gradient by the input, feature by feature, and add. The result
 
 **Why is the gradient at right angles to the input?** Making $x$ twice as long doubles its root mean square as well, so the output stays the same. Moving along $x$ can't change the loss, and the gradient has nothing in that direction. The subtraction in Section 1.3 is what removes it. With $\epsilon$ included, this is very nearly true instead of exactly.
 
+:::{admonition} tinygrad beside Unsloth: the same gradient, built by rules
+:class: tg-side
+
+The derivation above is Unsloth's, worked out by hand and written into a Triton kernel. tinygrad gets the same formula without anyone deriving it: it applies {doc}`one small rule for each operation <../gpu-compilers/qwen3_training>` to the forward pass. Everything in this box ran on tinygrad v0.15.0 alone, with no PyTorch and no Triton loaded.
+
+**Forward.** The RMSNorm of the {doc}`Qwen3 chapter <../gpu-compilers/qwen3>`, one line:
+
+```python
+# qwen3_tinygrad.py — RMSNorm.__call__()
+out = x * (x.square().mean(-1, keepdim=True) + self.eps).rsqrt() * self.weight
+```
+
+In the graph that is eight operations: `MUL` for $x_jx_j$, a sum and a `MUL` by $\frac1H$ for the mean, `ADD` for $\epsilon$, `SQRT`, `RECIP`, then two `MUL`s by $x$ and by $w$. With $s=\frac1H\sum_jx_j^2$, $q=\sqrt{s+\epsilon}$ and $a=1/q$, these are the $a$ and $y_i=a\,x_iw_i$ of Section 1.1.
+
+**Backward, one rule at a time.** Each step below is one entry of the rule table, applied from the output back.
+
+1. `MUL` by $w$ and by $x$: $x_i$ receives $a\,w_i\,dy_i$ directly. $a$ is one number copied to all $H$ features, and a copy in the forward pass is a sum in the backward pass, so $a$ receives $\bar a=\sum_jx_jw_j\,dy_j$.
+2. `RECIP`, $a=1/q$: $\bar q=-\bar a\,a^2$.
+3. `SQRT`, $q=\sqrt{s+\epsilon}$: $\overline{s+\epsilon}=\bar q/(2q)=-\bar a\,a^3/2$.
+4. `ADD` passes it on unchanged, and the mean gives each square $x_j^2$ the share $-\bar a\,a^3/(2H)$.
+5. `MUL`, $x_i\cdot x_i$: both inputs are the same node, so $x_i$ receives $x_i\cdot(-\bar a\,a^3/2H)$ twice, and the two are added.
+
+Adding the two paths,
+
+$$
+dx_i=a\,w_i\,dy_i-\frac{a^3x_i}{H}\sum_jx_jw_j\,dy_j,
+$$
+
+which is Section 1.3's result, term for term. The "one number" that makes the large matrix disappear is $\bar a$. tinygrad finds it for the same reason as the hand derivation: `keepdim=True` makes $a$ one number per token, and its gradient is one sum per token.
+
+**Kernels.** For 5 tokens of 96 features, in C for a CPU without optimisations, tinygrad writes four kernels for $y$ and $dx$ together.
+
+| tinygrad kernel | What it computes | In Unsloth |
+|---|---|---|
+| `r_5_96` | $q=\sqrt{s+\epsilon}$ for each token, stored | the forward kernel stores $r=1/q$ |
+| `E_5_96` | $y=x/q\cdot w$ | the forward kernel |
+| `r_5_96` | $\sum_jx_jw_j\,dy_j$, times $-\frac1{2Hq^3}$, for each token | the backward kernel's `rowsum_dY_normed` |
+| `E_5_96` | $dx$ | the backward kernel, written over `dY` |
+
+The last kernel ends in `((val8*val9)/val6)+alu1+alu1`: $w_i\,dy_i/q$, plus the same term twice, the two contributions of step 5. Unsloth does the same work in two kernels, because each of its programs holds a whole token and keeps the sum in its registers. tinygrad stores $q$ and divides by it where Unsloth stores $1/q$ and multiplies.
+
+**Unsloth asks for $dx$ only, and so can tinygrad.** The norm's weight is frozen, so `Fast_RMS_Layernorm.backward()` returns `None` for it. tinygrad computes only the gradients it is asked for. Asked for $w$ as well, it adds one kernel, which sums $dy\cdot\hat x$ over the tokens.
+
+**Qwen3's norm on each head.** {doc}`Qwen3 <../gpu-compilers/qwen3>` normalises every query head and key head, which Llama doesn't. It is the same function over the last 16 features, and Unsloth's kernel handles it as rows of 16: both were run on 5 tokens with 4 heads.
+
+**Checked.** Both sides received the same inputs, in 32 bits, and were compared with PyTorch's autograd in 64 bits. Each entry is the largest difference divided by the largest value of the reference.
+
+| | tinygrad | Unsloth's kernels |
+|---|---|---|
+| $y$, 5 tokens of 96 features | $7.8\times10^{-8}$ | $9.8\times10^{-8}$ |
+| $dx$ | $1.2\times10^{-7}$ | $1.3\times10^{-7}$ |
+| $dw$, which Unsloth doesn't compute | $7.1\times10^{-8}$ | |
+| $dq$ through the norm on 4 heads of 16 | $7.9\times10^{-8}$ | $7.9\times10^{-8}$ |
+
+96 isn't a power of two, so Unsloth's program of 128 lanes masks 32 of them. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side), and Unsloth's kernels ran through Triton's interpreter on a CPU.
+:::
+
 ## Source code and implementation
 
 ```python

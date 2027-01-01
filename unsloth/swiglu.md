@@ -121,6 +121,59 @@ $$
 
 This is only safe if every input to an element is read before any result for that element is written.
 
+:::{admonition} tinygrad beside Unsloth: the gate's derivative, built by the rules
+:class: tg-side
+
+Section 1.2 differentiates $f=e\,\sigma(e)$ by hand and simplifies the result to $\sigma(1-f)+f$, so that the kernel can reuse $h$. tinygrad only knows that SiLU is a product, an exponential, an addition and a reciprocal, and {doc}`the rule for each <../gpu-compilers/qwen3_training>`. Everything in this box ran on tinygrad v0.15.0 alone, with no PyTorch and no Triton loaded.
+
+**Forward.**
+
+```python
+# qwen3_tinygrad.py — Qwen3MLP.__call__()
+return self.down_proj(gate.silu() * up)
+```
+
+```python
+# tinygrad, mixin/elementwise.py — sigmoid(), which silu() multiplies by x
+return (1 + (self * (-1/math.log(2))).exp2()).reciprocal()
+```
+
+So $h=e\cdot\sigma(e)\cdot g$, with $\sigma(e)=1/u$ and $u=1+2^{-e/\ln2}=1+e^{-e}$.
+
+**Backward, one rule at a time**, with $D$ the gradient arriving at $h$.
+
+1. `MUL`, $h=f\cdot g$: $g$ receives $D\,f$. This is Section 1.3's $dg$.
+2. `MUL`, $f=e\cdot\sigma$: $e$ receives $D\,g\,\sigma$ directly, and $\sigma$ receives $D\,g\,e$.
+3. `RECIP`, $\sigma=1/u$: $u$ receives $-D\,g\,e\,\sigma^2$.
+4. `ADD`, then `EXP2` and `MUL` by $-1/\ln2$: $2^{-e/\ln2}$ is $u-1$, and its rule multiplies by itself and by $\ln2$, which the $-1/\ln2$ cancels. So $e$ receives $D\,g\,e\,\sigma^2(u-1)$. Since $u-1=(1-\sigma)/\sigma$, that is $D\,g\,e\,\sigma(1-\sigma)$.
+
+Adding the two contributions to $e$:
+
+$$
+de=D\,g\,\big(\sigma+e\,\sigma(1-\sigma)\big)=D\,g\,\big(\sigma(1-f)+f\big),
+$$
+
+Section 1.3's $de$, in the form before Unsloth's last simplification. The kernel that tinygrad wrote keeps that form, with $u$ as `alu11`:
+
+```c
+*(((float*)(val0))+Lidx0) = ((alu12/alu11)+(((val4*alu12)/alu11)*(1.0f-(1.0f/alu11))));
+```
+
+`alu12` is $g\,D$ and `val4` is $e$. On a CPU, $e^{-e}$ is the polynomial of {doc}`the exp, sin and sqrt chapter <../gpu-compilers/transcendental>`.
+
+**Kernels and memory.** Unsloth computes $h$, $dg$ and $de$ in one backward kernel and writes them over its three inputs, Section 2.1. tinygrad writes three kernels, for $h$, $de$ and $dg$, each into a new array. The kernel for $dg=D\cdot\text{SiLU}(e)$ has exactly the form of the forward kernel $h=\text{SiLU}(e)\cdot g$ with other arrays, so tinygrad compiles it once and runs it twice.
+
+**Checked** against PyTorch's autograd in 64 bits, on 5 rows of 40 features with $e$ between about $-6.3$ and $4.7$. Each entry is the largest difference divided by the largest value of the reference.
+
+| | tinygrad | Unsloth's kernels |
+|---|---|---|
+| $h$ | $8.0\times10^{-8}$ | $8.0\times10^{-8}$ |
+| $de$ | $1.3\times10^{-7}$ | $1.9\times10^{-7}$ |
+| $dg$ | $3.5\times10^{-8}$ | $4.3\times10^{-8}$ |
+
+Both ran in 32 bits. The chapter's point about where `bfloat16` is rounded is not tested here. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
+:::
+
 ## Source code and implementation
 
 ```python

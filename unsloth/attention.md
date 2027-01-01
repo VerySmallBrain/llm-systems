@@ -110,6 +110,44 @@ $$
 
 **Why is this exact?** $L_i$ is the full log-denominator of row $i$, not a running one. Subtracting it gives the final probability directly, with no second pass over the row.
 
+:::{admonition} tinygrad beside Unsloth: attention's backward pass, built by the rules
+:class: tg-side
+
+Unsloth hands attention to a library, so it derives nothing here. The {doc}`FlashAttention notes <papers>` derive the backward pass by hand: $dV=P^TdO$, $dP=dO\,V^T$, $dS=P\circ(dP-D\mathbf 1^T)$, $dQ=\tau\,dS\,K$ and $dK=\tau\,dS^TQ$. tinygrad writes attention as ordinary operations and differentiates them with {doc}`its rules <../gpu-compilers/qwen3_training>`. Everything in this box ran on tinygrad v0.15.0 alone, with no PyTorch and no Triton loaded.
+
+**Forward.** The attention of the {doc}`Qwen3 chapter <../gpu-compilers/qwen3>`:
+
+```python
+# qwen3_tinygrad.py — flash_attn()
+repeat = q.shape[1] // k.shape[1]
+k, v = [t.repeat_interleave(repeat, dim=1).transpose(0, 1) for t in (k, v)]
+scores = q.transpose(0, 1) @ k.transpose(1, 2) * scale
+if causal: scores = (Tensor.arange(k.shape[1]) <= Tensor.arange(q.shape[0]).unsqueeze(1)).where(scores, -float("inf"))
+return (scores.softmax(-1) @ v).transpose(0, 1)
+```
+
+**Backward.** Each formula of the notes comes from rules that every other box uses.
+
+- $dV=P^TdO$ and $dP=dO\,V^T$: the multiplication and the sum of $P\,V$.
+- $dS=P\circ(dP-D\mathbf 1^T)$: softmax is $e^{S-m}\cdot\frac1{\sum e^{S-m}}$. The `RECIP` of the sum sends every entry of the row the same number, which is $D_i$, and `EXP2` multiplies by $P$. The maximum $m$ is detached, as in the loss.
+- The mask: `WHERE` gives a masked score no gradient, where the notes' $P_{ij}=0$ does the same.
+- $dQ$ and $dK$: the product of $Q$ and $K^T$, with `MUL` by the scale $\tau$.
+- The shared key heads: `repeat_interleave()` is an `EXPAND`, so each key head receives the sum of the gradients of its two query heads. The notes treat one head, and Llama-2-7B has no shared heads. Qwen3 and Mistral do.
+
+**What tinygrad keeps.** The notes explain that FlashAttention doesn't store $P$ and rebuilds it from $L_i=\text{lse}_i$. tinygrad doesn't know that trick. For 7 tokens, it wrote 11 kernels for the forward and backward pass together. It stores the scores $S$, each row's maximum and the reciprocal of each row's sum, and five of the kernels compute the exponentials again from them, so $P$ itself is never stored. It does store $dP$ and $dS$, each as large as $S$. It doesn't tile the rows or keep a running maximum, so this is not FlashAttention: every array of scores sits in memory whole, $n\times n$ for each head.
+
+**Checked** against the notes' formulas written out in 64 bits, one head at a time: 7 tokens, 4 query heads, 2 key heads, 16 features and the causal mask. Each entry is the largest difference divided by the largest value of the reference.
+
+| | tinygrad |
+|---|---|
+| $O$ | $5.3\times10^{-8}$ |
+| $dQ$ | $1.3\times10^{-7}$ |
+| $dK$, summed over the 2 query heads of each key head | $1.5\times10^{-7}$ |
+| $dV$, the same | $5.9\times10^{-8}$ |
+
+xFormers and flash-attn need an NVIDIA GPU, so there is no Unsloth column. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
+:::
+
 ## Source code and implementation
 
 ### Attend within one head

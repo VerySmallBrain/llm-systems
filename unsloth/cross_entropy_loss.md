@@ -101,6 +101,58 @@ $$
 
 Consequently, the gradient of each supervised row is divided by 3, and an ignored row has a gradient of zero.
 
+:::{admonition} tinygrad beside Unsloth: the logits' own gradient, built by the rules
+:class: tg-side
+
+Unsloth's kernel writes $dC/dx=p-\text{onehot}$ straight from Section 1.3's result, with no logarithm and no division by $p_y$. tinygrad reaches the same numbers through the logarithm and the exponential, using {doc}`their rules <../gpu-compilers/qwen3_training>`. Everything in this box ran on tinygrad v0.15.0 alone, with no PyTorch and no Triton loaded.
+
+**Forward.** tinygrad's own loss, with Unsloth's rule for ignored labels:
+
+```python
+# tinygrad — the loss over the rows whose label isn't -100
+loss = logits.sparse_categorical_crossentropy(labels, ignore_index=-100)
+```
+
+```python
+# tinygrad, mixin/op.py — sparse_categorical_crossentropy(), shortened
+log_probs = self.log_softmax()
+loss_mask = Y.ne(ignore_index)
+y = Y.unsqueeze(-1)._one_hot_along_dim(self.shape[-1], dim=-1)
+loss = (log_probs * y).sum(-1)
+unreduced = loss_mask.where(loss, 0)
+return -unreduced.sum() / loss_mask.sum()
+```
+
+`log_softmax()` is $x_j-m-\log\sum_ke^{x_k-m}$, with the row's largest logit $m$ detached. So the loss is Section 1.4's average of $\ell_i=\text{lse}_i-x_{i,y_i}$ over the rows that count.
+
+**Backward, one rule at a time**, for one row that counts, among $n$ such rows.
+
+1. The mean: the row's loss receives $\frac1n$. `WHERE` gives an ignored row 0.
+2. `MUL` by the one-hot row and the sum over classes: $\log p_y$ receives $-\frac1n$, every other $\log p_j$ receives 0.
+3. $\log p_j=x_j-m-\text{lse}$: $x_y$ receives $-\frac1n$ directly, and $\text{lse}$ receives $+\frac1n$.
+4. `LOG2` and `MUL` by $\ln2$: the sum of exponentials $S$ receives $\frac1{nS}$. The sum copies it to every class, and `EXP2` multiplies by $e^{x_j-m}$. So $x_j$ receives $\frac1n\,e^{x_j-m}/S=\frac1n\,p_j$.
+5. $m$ is detached and receives nothing. It doesn't need to, because every $p_j$ is unchanged when the whole row moves.
+
+$$
+dx_j=\frac1n\big(p_j-\mathbf 1_{\{j=y\}}\big),
+$$
+
+Section 1.3 and 1.4 together. The division by $p_y$ that Section 1.3 avoids never appears here either: the rule for $\log$ divides by $S$, a sum of exponentials relative to the largest, which is at least 1.
+
+**Kernels.** For 5 rows of 50 classes, tinygrad writes six. In order, they find each row's largest logit, count the labels that aren't $-100$, add up the exponentials, compute the loss, give each row its factor, $\frac1{nS}$ or 0, and finally write $dx$, computing every exponential again from the stored maximum and sum. Unsloth does the same in two: its forward kernel stores one number per row, $\text{lse}$, and its backward kernel computes each $p_j=e^{x_j-\text{lse}}$ again from it. Both recompute the probabilities rather than store them. Unsloth writes $dx$ over the logits. tinygrad writes a new array.
+
+**An empty batch behaves the same.** With every label $-100$, tinygrad's loss is $0/0$, NaN, and every gradient is 0, as the check at the end of this chapter reports for Unsloth.
+
+**Checked** against PyTorch's `cross_entropy` with `ignore_index=-100` in 64 bits, on 5 rows of 50 classes with labels $(-100, 3, 17, 42, -100)$. Each entry is the largest difference divided by the largest value of the reference.
+
+| | tinygrad | Unsloth's kernels |
+|---|---|---|
+| loss | $2.6\times10^{-8}$ | $9.3\times10^{-8}$ |
+| $dx$ | $9.3\times10^{-8}$ | $3.2\times10^{-7}$ |
+
+The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
+:::
+
 ## Source code and implementation
 
 ```python

@@ -207,3 +207,9 @@ html[data-theme="dark"] { --rope-0: #94a3b8; --rope-1: #60a5fa; --rope-2: #2dd4b
 .bd-article details.toggle[open] > summary::before { transform: rotate(90deg); }
 .bd-article details.toggle > summary:hover { background: var(--pst-color-surface); }
 .bd-article details.toggle > div[class*="highlight-"] { margin: 8px 0 0; }
+
+/* "tinygrad beside Unsloth" boxes: a Notion green callout, placed next to a hand derivation */
+.bd-article div.admonition.tg-side { background: #edf3ec; }
+html[data-theme="dark"] .bd-article div.admonition.tg-side { background: #1f2c22; }
+.bd-article div.admonition.tg-side > .admonition-title { font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.75; }
+.bd-article div.admonition.tg-side table { margin-bottom: 12px; }

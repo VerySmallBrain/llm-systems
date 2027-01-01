@@ -107,6 +107,45 @@ Take the token $T_2$, at position 2, and its first pair, $j=0$. The frequency of
 
 The two results differ only in the sign of the sine term.
 
+:::{admonition} tinygrad beside Unsloth: rotating back, found by the rules
+:class: tg-side
+
+Unsloth's backward pass for RoPE is the forward kernel with the sine negated, `sin1 = -sin1`, chosen by hand because a rotation's transpose is its inverse. tinygrad has no rule for rotations. It reaches the same result from the rules for multiplication, addition and moving data, {doc}`listed here <../gpu-compilers/qwen3_training>`. Everything in this box ran on tinygrad v0.15.0 alone, with no PyTorch and no Triton loaded.
+
+**Forward.** The rotation of the {doc}`Qwen3 chapter <../gpu-compilers/qwen3>`:
+
+```python
+# qwen3_tinygrad.py — RotaryEmbedding.apply()
+x1, x2 = x.chunk(2, dim=-1)
+return (x1 * cos - x2 * sin).cat(x2 * cos + x1 * sin, dim=-1)
+```
+
+`chunk()` is two `SHRINK`s, each cutting 8 features out of 16, and `cat()` is a `STACK`. Written for one pair, with $c=\cos\phi$ and $s=\sin\phi$: $y_1=c\,x_1-s\,x_2$ and $y_2=s\,x_1+c\,x_2$, Section 1.1's rotation.
+
+**Backward, one rule at a time.**
+
+1. `STACK` hands each half its own part of the gradient, $dy_1$ and $dy_2$.
+2. `MUL` and `ADD`: $x_1$ appears in $y_1$ with $c$ and in $y_2$ with $s$, so it receives $c\,dy_1+s\,dy_2$. $x_2$ appears with $-s$ and with $c$, so it receives $-s\,dy_1+c\,dy_2$.
+3. `SHRINK`: each half's gradient is padded back to 16 features with zeros, and the two padded halves are added.
+
+$$
+\begin{bmatrix}dx_1\\dx_2\end{bmatrix}=\begin{bmatrix}c&s\\-s&c\end{bmatrix}\begin{bmatrix}dy_1\\dy_2\end{bmatrix},
+$$
+
+the rotation by $-\phi$ of Section 1.2. Nobody told tinygrad that the matrix was a rotation. The transpose came out of step 2: each input collects the coefficients it was multiplied by, which is what a transpose is.
+
+**Kernels.** One for the forward pass and one for the backward pass, as in Unsloth. The forward kernel computes both halves in one loop and picks the formula with `(Lidx0<1)?...:...`, which is the `STACK`. The backward kernel reads with conditions such as `(7<Lidx2)?...:0.0f`, the zeros of step 3. Unsloth writes its result over its input. tinygrad writes a new array.
+
+**Checked** against PyTorch's autograd in 64 bits, for 5 positions, 4 heads of 16 features and the table of $\theta=10000$. Each entry is the largest difference divided by the largest value of the reference.
+
+| | tinygrad | Unsloth's kernel |
+|---|---|---|
+| rotated $q$ | $4.0\times10^{-8}$ | $6.4\times10^{-8}$ |
+| $dq$ | $7.0\times10^{-8}$ | $7.0\times10^{-8}$ |
+
+Unsloth's kernel was given the table the way Hugging Face builds it, each half of the angles repeated, and it reads only the first half. The programs are in [side_by_side](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/side_by_side).
+:::
+
 ## Source code and implementation
 
 ```python
