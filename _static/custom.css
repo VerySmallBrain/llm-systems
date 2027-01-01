@@ -230,6 +230,8 @@ html[data-theme="dark"] .bd-article div.admonition.tg-side { background: #1f2c22
 .bd-article div.admonition.page-box .page-intro { display: block; margin-top: 6px; font-size: 14px; font-weight: 400; line-height: 21px; }
 /* Room between a drawing and the text under it */
 .page-box > a.image-reference + p { margin-top: 24px; }
+/* And between a table and the text under it */
+.bd-article div.admonition.page-box .pst-scrollable-table-container { margin-bottom: 16px; }
 /* Shaded lines in a code block */
 html[data-theme] .highlight .hll { background: #fce4ee !important; display: block; margin: 0 -22px; padding: 0 22px; }
 html[data-theme="dark"] .highlight .hll { background: #43202f !important; }
