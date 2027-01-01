@@ -5,3 +5,174 @@
 :alt: Two columns zoom in side by side, from the matrix C to the outputs one thread writes. On the left is CUDA C++, where thread 101 finds its block tile, warp, layer, place in the layer and row of its register tile, and the five jumps add up to row 1546, column 1508. Beside it, the 64 by 16 tile of A and the 16 by 256 tile of B meet at the block tile of C, sharing the side K. On the right is one wgmma m64n256k16 instruction, which covers the whole 64 by 256 block tile, so every warp, layer, thread and register tile is coloured.
 :target: ../../_images/wgmma-chain.svg
 ```
+
+## One `wgmma` replaces the `BK_iter` loop
+
+The sizes are the ones in the diagram: `BM × BN = 64 × 256`, `BK = 16`, 128 threads. Below is the main loop of {doc}`gemm_v06_vectorized <../cuda-gemm/rung-5>`. The shaded lines are the chunk that one `wgmma` replaces.
+
+```{code-block} cuda
+:emphasize-lines: 7-56
+
+for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
+    load_data_to_shared_memory_transposed_vectorized<T, BN, BM, BK>(
+        A, lda, B, ldb, BKBM_shared, BKBN_shared, NK_iter,
+        cuda_block_linear_thread_idx, M, N, K);
+    __syncthreads();
+
+#pragma unroll
+    for (size_t BK_iter{0U}; BK_iter < BK; ++BK_iter) {
+#pragma unroll
+        for (size_t NLM_iter{0U}; NLM_iter < NLM_PER_WM; ++NLM_iter) {
+            size_t const cuda_block_row_idx{
+                cuda_block_row_warp_idx * WM +
+                NLM_iter * LM +
+                layer_row_thread_idx * TM};
+
+#pragma unroll
+            for (size_t TM_vec_iter{0U}; TM_vec_iter < NV_PER_TM;
+                 ++TM_vec_iter) {
+                *reinterpret_cast<int4*>(
+                    &TM_reg_cache[NLM_iter][TM_vec_iter * NE_PER_VEC]) =
+                    *reinterpret_cast<int4 const*>(&BKBM_shared[BK_iter]
+                        [cuda_block_row_idx + TM_vec_iter * NE_PER_VEC]);
+            }
+        }
+#pragma unroll
+        for (size_t NLN_iter{0U}; NLN_iter < NLN_PER_WN; ++NLN_iter) {
+            size_t const cuda_block_col_idx{
+                cuda_block_col_warp_idx * WN +
+                NLN_iter * LN +
+                layer_col_thread_idx * TN};
+
+#pragma unroll
+            for (size_t TN_vec_iter{0U}; TN_vec_iter < NV_PER_TN;
+                 ++TN_vec_iter) {
+                *reinterpret_cast<int4*>(
+                    &TN_reg_cache[NLN_iter][TN_vec_iter * NE_PER_VEC]) =
+                    *reinterpret_cast<int4 const*>(&BKBN_shared[BK_iter]
+                        [cuda_block_col_idx + TN_vec_iter * NE_PER_VEC]);
+            }
+        }
+#pragma unroll
+        for (size_t NLM_iter{0U}; NLM_iter < NLM_PER_WM; ++NLM_iter) {
+#pragma unroll
+            for (size_t NLN_iter{0U}; NLN_iter < NLN_PER_WN; ++NLN_iter) {
+#pragma unroll
+                for (size_t TM_iter{0U}; TM_iter < TM; ++TM_iter) {
+#pragma unroll
+                    for (size_t TN_iter{0U}; TN_iter < TN; ++TN_iter) {
+                        TMTN_acc[NLM_iter][NLN_iter][TM_iter][TN_iter] +=
+                            TM_reg_cache[NLM_iter][TM_iter] *
+                            TN_reg_cache[NLN_iter][TN_iter];
+                    }
+                }
+            }
+        }
+    }
+    __syncthreads();
+}
+```
+
+Every thread runs the shaded loops for its own outputs:
+
+| Loop | Passes | Goes through | In `m64n256k16` |
+|---|---|---|---|
+| `BK_iter` | `16` | the values of K | `k16` |
+| `NLM_iter`, `NLN_iter` | `1 * 4` | the thread's layers | part of `m64n256` |
+| `TM_iter`, `TN_iter` | `8 * 4` | the outputs of one register tile | part of `m64n256` |
+
+`BK_iter` is not a layer: every pass goes through all 4 layers and adds to the same 128 outputs. There is no loop over the warps either, because all 4 run this code for their own part of the block tile.
+
+One thread does `16 * 4 * 32 = 2048` multiply-adds, and 128 threads do `262144`. That is `64 * 256 * 16`, one `wgmma`.
+
+The same loop with `wgmma`, using the helpers from Pranjal's [`matmul_11.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L20-L30):
+
+```cuda
+for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
+    // Load BMBK_shared[64][16] and BNBK_shared[256][16].
+    __syncthreads();
+
+    warpgroup_arrive();
+    // All 128 threads issue this together. 16 values of K, 64 × 256 outputs.
+    wgmma<BN, 1, 1, 1, 0, 0>(TMTN_acc, &BMBK_shared[0][0], &BNBK_shared[0][0]);
+    warpgroup_commit_batch();
+    warpgroup_wait();   // Finished, so the shared tiles can be overwritten.
+
+    __syncthreads();
+}
+```
+
+What changes around it:
+
+- **No register caches.** `wgmma` reads A and B from shared memory, so `TM_reg_cache` and `TN_reg_cache` are gone.
+- **The shared tiles are turned round.** `BKBM_shared[BK][BM]` becomes `BMBK_shared[BM][BK]`, and B becomes `BNBK_shared[BN][BK]`, so the 16 values of K for one row sit side by side. `wgmma` is told how they are stored through a descriptor. Pranjal's `make_smem_desc` describes tiles that are 64 values of K wide, so a tile that is 16 wide needs its own.
+- **The accumulators keep their size but not their layout.** `TMTN_acc[1][4][8][4]` becomes `TMTN_acc[16][8]`. Both are 128 floats per thread, but the hardware decides which outputs they are, so writing C needs a different index formula.
+- **A and B are BF16.** The accumulators are still FP32.
+
+## Pranjal's sizes: 8 `wgmma` per K tile
+
+His block tile is `BM × BN = 128 × 256` with `BK = 64`. That is the diagram twice down M and 4 times along K. N doesn't change.
+
+In CUDA C++ the loop above stays the same, with 256 threads and `BK = 64`:
+
+```cuda
+// cuda_block_row_warp_idx is now 0 or 1. It picks the upper or lower 64 rows.
+for (size_t BK_iter{0U}; BK_iter < 64; ++BK_iter) {
+    // The same loops as above: 4 layers, one 8 × 4 register tile in each.
+}
+```
+
+In his kernel, that loop is 4 `wgmma` in a row. These are [lines 469–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L469-L490). Comments marked `>>` are added here.
+
+```{code-block} cuda
+:emphasize-lines: 15-19
+
+for (int block_k_iter = 1; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) {
+    if (qidx == QSIZE) {qidx = 0; p ^= 1; };
+    // >> The K tile has arrived: A is 128 × 64, B is 64 × 256.
+    wait(&full[qidx], p);
+    warpgroup_arrive();
+    // >> One pass: each warpgroup has 64 rows.
+    #pragma unroll
+    for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
+        // >> Start at row 64 * wg_idx of this K tile of A.
+        bf16 *wgmma_sA = sA + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
+        bf16 *wgmma_sB = sB + qidx*BK*BN;
+        // >> One pass: BK = 64.
+        #pragma unroll
+        for (int bk = 0; bk < BK; bk += 64) {
+            // >> Four passes: 16 values of K each.
+            #pragma unroll
+            for (int k_it = 0; k_it < 64/WGMMA_K; ++k_it) {
+                wgmma<WGMMA_N, 1, 1, 1, 0, 0>(d[m_it], &wgmma_sA[k_it*WGMMA_K], &wgmma_sB[k_it*WGMMA_K]);
+            }
+            wgmma_sA += 64*BM;
+            wgmma_sB += 64*BN;
+        }
+    }
+    // >> All 4 go in one group, with one wait.
+    warpgroup_commit_batch();
+    warpgroup_wait();
+    if (tid < CLUSTERS) arrive_cluster(&empty[qidx], tid);
+}
+```
+
+| `k_it` | `0` | `1` | `2` | `3` |
+|---|---|---|---|---|
+| `BK_iter` it replaces | 0–15 | 16–31 | 32–47 | 48–63 |
+| `wg_idx = 0`, rows 0–63 | 1st | 2nd | 3rd | 4th |
+| `wg_idx = 1`, rows 64–127 | 1st | 2nd | 3rd | 4th |
+
+Each `wg_idx` row is one warpgroup. It issues its 4 `wgmma` in order and waits once for all of them. The two warpgroups run at the same time, and both read the same tile of B.
+
+His names beside yours:
+
+| Pranjal | CUDA GEMM Optimization |
+|---|---|
+| `block_k_iter` | `NK_iter` |
+| `k_it * WGMMA_K` | the first of the 16 `BK_iter` values |
+| `wg_idx` | `cuda_block_row_warp_idx` |
+| `sA`, `sB` | `BMBK_shared`, `BNBK_shared` |
+| `d` | `TMTN_acc` |
+
+Two things are outside this loop. The loading is done by a third warpgroup. The first K tile has its own copy of this code just before it, where the first `wgmma` has `ScaleD = 0`, so it overwrites `d` instead of adding to it. That replaces setting `TMTN_acc` to zero.

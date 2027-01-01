@@ -218,3 +218,8 @@ html[data-theme="dark"] .bd-article div.admonition.tg-side { background: #1f2c22
 .bd-article-container:has(img.full-page) { max-width: 1420px !important; }
 .bd-content:has(img.full-page) .bd-sidebar-secondary { display: none; }
 img.full-page { width: 100%; max-width: 1356px; }
+/* On such a page, text and code keep the normal column width */
+.bd-article:has(img.full-page) > section > :not(:has(img.full-page)):not(img) { max-width: 832px; }
+/* Shaded lines in a code block */
+html[data-theme] .highlight .hll { background: #fce4ee !important; display: block; margin: 0 -22px; padding: 0 22px; }
+html[data-theme="dark"] .highlight .hll { background: #43202f !important; }
