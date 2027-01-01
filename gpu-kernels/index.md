@@ -140,6 +140,7 @@ Pipelines <block-scaled/pipelines>
 :caption: Pranjal Shankhdhar: H100
 
 Complete source <pranjal-h100/source>
+From CUDA C++ to wgmma <pranjal-h100/wgmma-chain>
 Sizes and buffers <pranjal-h100/sizes>
 Tensor trace <pranjal-h100/tensor_trace>
 Scheduler <pranjal-h100/scheduler>

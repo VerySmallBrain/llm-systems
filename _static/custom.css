@@ -213,3 +213,8 @@ html[data-theme="dark"] { --rope-0: #94a3b8; --rope-1: #60a5fa; --rope-2: #2dd4b
 html[data-theme="dark"] .bd-article div.admonition.tg-side { background: #1f2c22; }
 .bd-article div.admonition.tg-side > .admonition-title { font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.75; }
 .bd-article div.admonition.tg-side table { margin-bottom: 12px; }
+
+/* A page made of one large diagram: let it use the width of the window */
+.bd-article-container:has(img.full-page) { max-width: 1420px !important; }
+.bd-content:has(img.full-page) .bd-sidebar-secondary { display: none; }
+img.full-page { width: 100%; max-width: 1356px; }
