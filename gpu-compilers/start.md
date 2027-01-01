@@ -148,4 +148,4 @@ After step 2, the reads of $X$ and $W$ look like this. `%1` is $i$, `%3` is $j$ 
 
 The three positions in the C are already there. The remaining steps add the total, the reads and the order.
 
-{doc}`Trace 1 <trace_projection>` shows the full graph after every step. Read it after the chapters, or keep it open beside them.
+{doc}`The full trace <trace_projection>` shows the full graph after every step. Read it after the chapters, or keep it open beside them.

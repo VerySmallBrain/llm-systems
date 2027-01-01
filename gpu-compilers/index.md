@@ -43,9 +43,11 @@ No knowledge of compilers is needed. The chapters share one small example: two t
 | {doc}`Speed and GPUs <postrange>` | How can the same arithmetic run faster, and on many threads? |
 | {doc}`Training <gradient>` | How is the backward pass built from the forward graph? |
 | {doc}`A whole model <qwen3>` | What does the compiler make of nano-vLLM's Qwen3, and are its choices good? Where do its exponentials come from, how are its sums shared on a GPU, and how does it train and decode? |
-| {doc}`Traces <trace_projection>` | What does the whole graph look like after each step? |
+| {doc}`The full trace <trace_projection>` | What does the whole graph look like after each step? |
 
-**What is left out:** the parts of these files that the example never reaches, and everything about running a finished kernel. That includes tensor cores, which only {doc}`the first page <motivation>` shows, several GPUs, image textures, search over kernels and the device drivers.
+Most chapters about one file have the same order. They open with the idea in equations, go through the code with values in its comments, and close with a full trace of the normal case and of the cases where something different happens. The last part follows one product through every step.
+
+**What is left out:** the parts of these files that the example never reaches, and everything about running a finished kernel. Tensor cores appear on {doc}`the first page <motivation>` and in {doc}`Qwen3 on a GPU <qwen3_gpu>`, as something that the compiler uses, but the code that chooses them isn't explained. Also left out are several GPUs, image textures, search over kernels and the device drivers.
 
 ## Try it
 
@@ -68,9 +70,11 @@ DEV=CPU NOOPT=1 DEBUG=4 python3 example.py
 DEV=CPU NOOPT=1 VIZ=1 python3 example.py
 ```
 
+The CUDA kernels can be looked at without a GPU, and with one more step they can also be run. The section "Run the whole model without a GPU" in {doc}`Qwen3 on a GPU <qwen3_gpu>` shows how.
+
 ## How it was written
 
-This book is a first draft that Claude, an AI model, wrote in one pass from the source code. It was written after studying how the {doc}`nano-vLLM <../nano-vllm/index>` course explains its code. A program compared every quoted line with the source, and the graphs, kernels and results were recorded from real runs. {doc}`How this book was made <method>` describes the steps, the checks and what they can't catch.
+This book was written by Claude, an AI model, from the source code. It was written after studying how the {doc}`nano-vLLM <../nano-vllm/index>` course explains its code. A program compared every quoted line with the source, and the graphs, kernels and results were recorded from real runs. On 1 January 2027 every chapter was checked again from the beginning, by running the code behind its claims. {doc}`How this book was made <method>` describes the steps, the checks and what they can't catch.
 
 ```{toctree}
 :hidden:
@@ -129,10 +133,9 @@ Qwen3: decoding with a length that changes <qwen3_decode>
 
 ```{toctree}
 :hidden:
-:caption: Part VII, Traces
+:caption: Part VII, The full trace
 
-Trace 1: one projection <trace_projection>
-Trace 2: a stored result <trace_staged>
+One projection, from tensor to C <trace_projection>
 ```
 
 ```{toctree}

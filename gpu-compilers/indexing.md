@@ -321,7 +321,7 @@ float val3 = (*(((float*)(val1))+((Lidx1*3)+Lidx0)));    // X[i*3 + k]
 float val4 = (*(((float*)(val2))+((Lidx0<<3)+Lidx2)));   // W[k*8 + j]
 ```
 
-{doc}`Trace 1 <trace_projection>` follows the same numbers through the whole compiler.
+{doc}`The full trace <trace_projection>` follows the same numbers through the whole compiler.
 
 ## Edge case 1: flatten after a transpose
 

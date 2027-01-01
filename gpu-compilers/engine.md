@@ -12,7 +12,7 @@ Source file: [uop/ops.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tiny
 
 ## The idea
 
-In step 2 of {doc}`Trace 1 <trace_projection>`, $X$ goes through two reshapes in a row, and they become one:
+In step 2 of {doc}`the full trace <trace_projection>`, $X$ goes through two reshapes in a row, and they become one:
 
 $$
 \begin{aligned}

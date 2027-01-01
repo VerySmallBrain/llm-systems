@@ -1,4 +1,4 @@
-# Trace 1: one projection, from tensor to C
+# The full trace: one projection, from tensor to C
 
 :::{admonition} Overview
 :class: overview
