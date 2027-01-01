@@ -18,14 +18,23 @@ This page follows the questions that started the compiler course. They came up w
 The GPU kernel course has NVIDIA's dense kernels, written in CuTe DSL and CUDA C++. How does that map to anything that is in nano-vLLM?
 :::
 
-A dense kernel is a matrix product, $C=AB$, a GEMM in the library's name. Six of the operations in a Qwen3 layer are matrix products: the packed query, key and value projection, the output projection, and the gate, up and down projections of the MLP. They do most of a layer's arithmetic. The rest is norms, the rotation, softmax and SiLU, which are small next to them.
+A dense kernel is a matrix product, $C=AB$, a GEMM in the library's name. Seven of the operations in a Qwen3 layer are matrix products: the query, key and value projections, the output projection, and the gate, up and down projections of the MLP. nano-vLLM packs them into four calls. They do most of a layer's arithmetic. The rest is norms, the rotation, softmax and SiLU, which are small next to them.
 
 nano-vLLM writes none of these products itself. Its linear layers end in one call:
 
 ```python
-# nano-vLLM, layers/linear.py — ReplicatedLinear.forward()
+# nano-vLLM, layers/linear.py — ColumnParallelLinear.forward(), which qkv_proj and gate_up_proj inherit
 return F.linear(x, self.weight, self.bias)
 ```
+
+`o_proj` and `down_proj` are `RowParallelLinear`, whose `forward()` makes the same call and then adds the results of the GPUs with `all_reduce()` when the model is split across several. For $N$ tokens of Qwen3-0.6B on one GPU, the four calls take and return these shapes, with each weight stored as (outputs, inputs):
+
+| Call | Input | Weight | Output |
+|---|---|---|---|
+| `qkv_proj` | $(N,1024)$ | $(4096,1024)$: 2,048 rows for the 16 query heads, 1,024 each for the 8 key and 8 value heads | $(N,4096)$ |
+| `o_proj` | $(N,2048)$, the 16 heads joined | $(1024,2048)$ | $(N,1024)$ |
+| `gate_up_proj` | $(N,1024)$ | $(6144,1024)$: gate and up, 3,072 rows each | $(N,6144)$ |
+| `down_proj` | $(N,3072)$, SiLU of the gate times up | $(1024,3072)$ | $(N,1024)$ |
 
 On an NVIDIA GPU, PyTorch hands `F.linear` to NVIDIA's matrix library, cuBLAS. To nano-vLLM that call is a black box, in the same way that {doc}`FlashAttention is <../nano-vllm/attention>`. The kernels in the GPU kernel course are what is inside such a box: {doc}`Lei Mao's CUDA GEMM <../gpu-kernels/cuda-gemm/lead-up>` and {doc}`Simon Boehm's kernels <../gpu-kernels/boehm>` build one by hand from a naive loop, and the {doc}`Colfax pages <../gpu-kernels/colfax/hopper-1>` follow NVIDIA's own for Hopper and Blackwell.
 
@@ -89,7 +98,7 @@ a = Tensor.empty(256, 256, dtype=dtypes.half); b = Tensor.empty(256, 256, dtype=
 (a @ b).realize()
 ```
 
-`a @ b` adds a multiplication and a sum to the graph. Nothing runs yet. At `realize()`, the passes of this course turn the graph into loops, choose splits for them, and the renderer prints text. `DEBUG=4` shows that text. This is the start of what tinygrad v0.15.0 printed, for an RTX 4090, on a computer without a GPU. Lines left out are marked.
+`a @ b` adds a multiplication and a sum to the graph. Nothing runs yet. At `realize()`, the passes of this course turn the graph into loops, choose splits for them, and the renderer prints text. `DEBUG=4` shows that text. The inputs `a` and `b` are $(256,256)$ in 16 bits, made with `Tensor.empty()` because only the text is wanted, and the product is $(256,256)$ in 16 bits too. In the kernel, `data1_65536` is `a`, `data2_65536` is `b` and `data0_65536` receives the product, 65,536 values each. The sums inside are kept in 32 bits, `float buf0[64]`. This is the start of what tinygrad v0.15.0 printed, for an RTX 4090, on a computer without a GPU. Lines left out are marked.
 
 ```c
 extern "C" __global__ void __launch_bounds__(128) r_4_2_4_32_2_2_2_4_4_16(half* data0_65536, half* data1_65536, half* data2_65536) {
@@ -163,7 +172,7 @@ for k_tile in range(k_tile_cnt):
 | What a person writes | `a @ b` | the kernel: which threads load, which multiply, the tiles, the stages of the buffer and every wait |
 | Who chooses the tiles | rules of thumb, or `BEAM` search, from four kinds of change | the author, with CuTe's layouts to describe them |
 | Where $A$ and $B$ wait | in registers, read straight from global memory | in shared memory, in several stages, loaded by TMA |
-| Tensor cores | `mma.sync`, one warp, $16	imes8	imes16$ | `tcgen05.mma` on Blackwell, with the accumulator in tensor memory |
+| Tensor cores | `mma.sync`, one warp, $16\times8\times16$ | `tcgen05.mma` on Blackwell, with the accumulator in tensor memory |
 | Pipelining | none: each step reads, then multiplies | the two loops above: loading and multiplying overlap, with a barrier for each stage |
 | Lines for one product | 1 | the file has 3,152 |
 

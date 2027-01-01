@@ -80,6 +80,20 @@ $$
 
 and each of the first five positions predicts the token after it. The loss is the mean cross-entropy over those five predictions.
 
+The weights are in 32 bits: each norm weight is $1$ plus $0.1$ times a standard normal, and every other weight is $0.2$ times one, with the seed 3 of `qwen3_train.py`. These are the shapes on the way to the loss.
+
+| Step | Before | After |
+|---|---|---|
+| the lookup in the table | 6 token ids, `int32`, and the table, $(128,64)$ | $(6,64)$, one row per position |
+| two layers and the final norm | $(6,64)$ | $(6,64)$ |
+| the output layer, the same table transposed | $(6,64)$ | logits, $(6,128)$ |
+| `logits[:-1]` | $(6,128)$ | $(5,128)$ |
+| cross-entropy against `ids[1:]`, 5 ids | $(5,128)$ | the loss, one number |
+
+`logits[:-1]` drops the last position because its next token isn't in the input. Without it, six predictions would meet five targets.
+
+The backward pass starts from the loss, with $\overline{\text{loss}}=1$, and ends at 18 gradients, each of the shape of its weight. They are the table, $(128,64)$; in each layer, the packed projection $(128,64)$, the output projection $(64,64)$, the gate and up projection $(192,64)$, the down projection $(64,96)$ and four norm weights, $(64)$ twice and $(16)$ twice; and the final norm, $(64)$.
+
 ### 2.2 Build, realise and update
 
 The gradients are 18 new graphs built from the loss graph by the rules. Nothing is calculated until the loss and all 18 gradients are realised together. The compiler then cuts the combined graph into kernels like any other.

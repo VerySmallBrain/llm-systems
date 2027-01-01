@@ -53,6 +53,17 @@ So `cos()` is a subtraction followed by `SIN`, and there is no `COS`.
 
 In Qwen3, every exponential, sine, cosine and reciprocal square root therefore reaches the compiler as one of three operations: `EXP2`, `SIN` or `SQRT`. `LOG2` appears only in the loss, which {doc}`Qwen3: one training step <qwen3_training>` adds.
 
+For the five-token prefill of {doc}`the Qwen3 chapter <qwen3>`'s small model, these are the tensors that reach the three operations.
+
+| Operation | Where | Input | Its values |
+|---|---|---|---|
+| `SIN` | `cos()` and `sin()` of the rotary table, once when the model is built | the angles $p\,\theta_i$, $(64,8)$ | 0 to 63 |
+| `EXP2` | softmax, in each layer | the scores, $(4,5,5)$ | at most 0 once the row's largest score is subtracted, and $-\infty$ where the causal mask hides a key |
+| `EXP2` | SiLU, in each layer | the gate, $(5,96)$ | either sign |
+| `SQRT` | each norm | the mean square plus $\epsilon$: $(5,1)$ for the two norms of a layer, $(5,4,1)$ and $(5,2,1)$ for the query and key heads | above 0 |
+
+Each output has the shape of its input. The sums that follow, over the keys in softmax and over the features in a norm, are ordinary additions.
+
 ## Replace an operation the device doesn't have
 
 :::{admonition} Question

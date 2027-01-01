@@ -30,6 +30,8 @@ $$
 r_t=\frac{1}{\sqrt{\frac1{1024}\sum_{j=0}^{1023}x_{t,j}^2+\epsilon}}.
 $$
 
+This section uses the width of Qwen3-0.6B, 1,024 features, for one norm rendered on its own. The input is $x$ of shape $(5,1024)$ in 32 bits, the five tokens of the prompt as they reach the first norm. The output is $r$ of shape $(5,1)$, one number per token, which the norm then multiplies into every feature of its token. The sum over $j$ is the step that removes the 1,024: $(5,1024)\longrightarrow(5,1)$.
+
 There are 5 outputs and 5,120 squares. With one thread per output, each of five threads adds 1,024 squares one after another, while a GPU can run thousands of threads at once.
 
 ### 1.2 Split the sum into parts
@@ -50,7 +52,7 @@ One more step is needed. Threads don't run in step, so the thread that adds coul
 
 ### 1.4 Only when the outputs are few
 
-Splitting a sum costs a barrier and a second sum. It helps only when there are too few outputs to keep the GPU busy. tinygrad's rule of thumb splits a sum when the kernel has at most 2,048 outputs. These are the outputs of the kernels of one Qwen3 layer, for 5 tokens and the chapter's small model:
+Splitting a sum costs a barrier and a second sum. It helps only when there are too few outputs to keep the GPU busy. tinygrad's rule of thumb splits a sum when the kernel has at most 2,048 outputs. These are the outputs of the kernels of one Qwen3 layer, for 5 tokens and the chapter's small model, which has 64 hidden features where Qwen3-0.6B has 1,024:
 
 | Kernel | Outputs, 5 tokens | At most 2,048? |
 |---|---|---|
@@ -59,7 +61,7 @@ Splitting a sum costs a barrier and a second sum. It helps only when there are t
 | gate and up projection, 192 features | 960 | yes |
 | down projection, 64 features | 320 | yes |
 
-A decode step has one token, so when Qwen3 generates text, every projection is a split sum.
+A decode step has one token, and a render of one such step of the small model gave every projection as a split sum of 16 threads. In Qwen3-0.6B a projection has more outputs: the packed projection has 4,096, which is more than 2,048. At one token it is split all the same, by the matrix-times-vector rule of the next section, in 8 parts: rendered on its own, $(1,1024)$ times a $(4096,1024)$ weight gave `r_256_8_4_4_128`, with shared memory.
 
 ## Source code and implementation
 
@@ -126,7 +128,7 @@ The barrier is added by a later pass, for every load from shared memory that dep
 return after.src[0].after(UOp(Ops.BARRIER, src=after.src[1:]))
 ```
 
-This is the kernel, for 5 tokens and 1,024 features. `gidx0` is the token and `lidx0` is $\ell$.
+This is the kernel, for 5 tokens and 1,024 features. Its input `data1_5120` is $x$, the 5 × 1,024 floats one token after another, and its output `data0_5` receives the 5 values of $r$. `gidx0` is the token and `lidx0` is $\ell$.
 
 ```c
 extern "C" __global__ void __launch_bounds__(16) r_5_16_64(float* data0_5, float* data1_5120) {
@@ -173,7 +175,7 @@ On a GPU, `sqrt` stays one instruction. On a CPU, {doc}`the same square root <tr
 
 #### Check by running
 
-The kernel above was compiled with `g++` under the CPU emulator from the GPU kernel course, which starts 16 real threads for each block and makes `__syncthreads()` a real barrier. On 5 rows of 1,024 values, the largest difference from $\frac{1}{\sqrt{\text{mean}+\epsilon}}$ computed in 64 bits was $6.9\times10^{-8}$ of the value. With the `__syncthreads()` line deleted, the same run was wrong by a factor of up to 3, because thread 0 added parts that other threads hadn't written yet. The barrier is not optional.
+The kernel above was compiled with `g++` under the CPU emulator from the GPU kernel course, which starts 16 real threads for each block and makes `__syncthreads()` a real barrier. On 5 rows of 1,024 values, $x_i=\sin(0.37\,i)+0.01\,(i\bmod7)$ for $i$ from 0 to 5,119, the largest difference from $\frac{1}{\sqrt{\text{mean}+\epsilon}}$ computed in 64 bits was $6.9\times10^{-8}$ of the value. With the `__syncthreads()` line deleted, the same run was wrong by a factor of up to 3, because thread 0 added parts that other threads hadn't written yet. The barrier is not optional.
 
 ## The whole layer on a GPU
 

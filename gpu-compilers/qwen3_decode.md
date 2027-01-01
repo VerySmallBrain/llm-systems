@@ -28,6 +28,8 @@ $$
 s_j=\tau\,q\cdot k_j,\qquad j=0,\ldots,p,\qquad o=\sum_{j=0}^{p}\operatorname{softmax}(s)_j\,v_j.
 $$
 
+One decode step takes one token id at position $p$ and returns the id of the next token. In each of the 2 layers, the new token's query is $(1,4,16)$, 4 heads of 16 features. The step writes its key and its value, $(1,2,16)$ each, into row $p$ of the two caches, which are $(64,2,16)$, one row for each position up to 64. Attention then reads rows $0$ to $p$, $(p+1,2,16)$, gives each of the 4 query heads $p+1$ scores, $(4,1,p+1)$, and returns $o$, $(1,4,16)$ again. After the last layer, the logits are $(1,128)$, and their largest entry is the next token.
+
 The formula is the same at every step. Only the length $p+1$ changes. In the Qwen3 chapter, `context.cached_slots` is a list of the slots $0,\ldots,p$, so the gathered keys have shape $(p+1,2,16)$, and $p+1$ is a number written into the graph. A new number is a new graph.
 
 ### 1.2 Give the length a name
@@ -38,7 +40,7 @@ $$
 \text{start\_pos}\in\{0,\ldots,63\}.
 $$
 
-The keys become the first $\text{start\_pos}+1$ rows of the cache, a shape whose size is an expression, not a number. The compiler writes the loop over keys with the Variable as its bound, and the value arrives as one more argument of the kernel. {doc}`symbolic.py <symbolic>` already simplifies such expressions, because the size of every range in this book is a graph node, and a node can be a constant or a Variable.
+The keys become the first $\text{start\_pos}+1$ rows of the cache, $(\text{start\_pos}+1,2,16)$, a shape whose size is an expression, not a number, and the scores become $(4,1,\text{start\_pos}+1)$. The compiler writes the loop over keys with the Variable as its bound, and the value arrives as one more argument of the kernel. {doc}`symbolic.py <symbolic>` already simplifies such expressions, because the size of every range in this book is a graph node, and a node can be a constant or a Variable.
 
 ### 1.3 Count what is compiled
 
@@ -66,7 +68,7 @@ Each step still runs the Python of the model, which builds a graph of about 960 
 
 ### 2.2 Record once, replay after
 
-`TinyJit` wraps the function of one step. On the first call it runs the function normally. On the second it records the list of kernels that ran and the buffers they used. From the third call on, it doesn't run the function at all: it runs the recorded kernels with the new inputs and the new value of each Variable.
+`TinyJit` wraps the function of one step, whose inputs are the token, a tensor of one `int32`, and the bound Variable, and whose output is the next token. On the first call it runs the function normally. On the second it records the list of kernels that ran and the buffers they used. From the third call on, it doesn't run the function at all: it runs the recorded kernels with the new inputs and the new value of each Variable.
 
 | Step, in ms on one CPU | Fixed length | Variable | Variable and `TinyJit` |
 |---|---|---|---|
