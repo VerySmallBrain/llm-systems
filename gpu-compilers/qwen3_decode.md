@@ -199,7 +199,7 @@ jit_step = TinyJit(step)
 
 ## What this chapter leaves out
 
-tinygrad's own decode loop in `llm/` also uses a Variable for the number of new tokens, so that one prefill kernel serves prompts of different lengths, and `function()`, which compiles a whole model as one call. The times are from one CPU, with the kernels compiled by clang, and a replayed step still runs 38 kernels. On a GPU the times would be different.
+tinygrad's own decode loop in `llm/` also uses a Variable for the number of new tokens, so that one prefill kernel serves prompts of different lengths, and `function()`, which compiles a whole model as one call. The times are from one CPU, with the kernels compiled by clang, and a replayed step still runs 38 kernels. On a GPU the times would be different. The CUDA kernels of the Variable version were run on a CPU by {doc}`the emulator of the GPU chapter <qwen3_gpu>`, and they gave the same eight tokens.
 
 ## Complete source code
 

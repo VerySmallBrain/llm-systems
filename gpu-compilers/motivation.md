@@ -8,7 +8,7 @@
 - That list is much shorter than what NVIDIA's kernels do. What tinygrad gains is that it sees the whole model at once, so it can join steps that a library keeps apart.
 :::
 
-This page follows the questions that started the compiler course. They came up while reading the NVIDIA kernels from the Colfax articles, and each answer raised the next question. Each answer was checked against tinygrad v0.15.0's source and against kernels that tinygrad generated for an NVIDIA GPU, compiled but not run.
+This page follows the questions that started the compiler course. They came up while reading the NVIDIA kernels from the Colfax articles, and each answer raised the next question. Each answer was checked against tinygrad v0.15.0's source and against kernels that tinygrad generated for an NVIDIA GPU. NVIDIA's compiler accepted them, and a CPU emulator ran them. They were not run on a GPU.
 
 ## How do the dense kernels map to nano-vLLM?
 
@@ -18,9 +18,19 @@ This page follows the questions that started the compiler course. They came up w
 The GPU kernel course has NVIDIA's dense kernels, written in CuTe DSL and CUDA C++. How does that map to anything that is in nano-vLLM?
 :::
 
-A dense kernel is a matrix product, $C=AB$, a GEMM in the library's name. Seven of the operations in a Qwen3 layer are matrix products: the query, key and value projections, the output projection, and the gate, up and down projections of the MLP. nano-vLLM packs them into four calls. They do most of a layer's arithmetic. The rest is norms, the rotation, softmax and SiLU, which are small next to them.
+A dense kernel is a matrix product, $C=AB$, a GEMM in the library's name. Seven of the operations in a Qwen3 layer are matrix products with a weight: the query, key and value projections, the output projection, and the gate, up and down projections of the MLP. nano-vLLM packs them into four calls.
 
-nano-vLLM writes none of these products itself. Its linear layers end in one call:
+Attention contains two more products, $QK^\top$ for the scores and $PV$ for the output, where $P$ is the softmax of the scores. FlashAttention calculates both inside its own kernel, so they never appear as a call in nano-vLLM. After the last layer, the LM head is one more product, with the embedding table as its weight.
+
+The four calls do most of a layer's arithmetic, up to a certain length. For each token of Qwen3-0.6B they take
+
+$$
+\underbrace{4096\times1024}_{\text{qkv}}+\underbrace{1024\times2048}_{\text{o}}+\underbrace{6144\times1024}_{\text{gate, up}}+\underbrace{1024\times3072}_{\text{down}}=15{,}728{,}640
+$$
+
+multiplications. That number doesn't depend on the other tokens. The two products inside attention do: for every key that a query sees, 16 heads multiply 128 features twice, which is $2\times16\times128=4{,}096$ multiplications. At 3,840 keys, $3{,}840\times4{,}096=15{,}728{,}640$, attention has caught up with the four calls. The rest of the layer is norms, the rotation, softmax and SiLU, which are small next to either.
+
+nano-vLLM writes none of the kernels for these products itself. Its linear layers end in one call:
 
 ```python
 # nano-vLLM, layers/linear.py — ColumnParallelLinear.forward(), which qkv_proj and gate_up_proj inherit
@@ -75,9 +85,25 @@ This picture is for NVIDIA GPUs only. On an AMD or Apple GPU, tinygrad and Trito
 Every lane ends in the same two languages.
 
 - **PTX** is NVIDIA's assembly language in text, one version for all of its chips. Each lane's compiler writes PTX: NVRTC for tinygrad's CUDA C, libNVVM after CuTe DSL's MLIR passes, nvcc for C++, and LLVM for Triton. tinygrad also has a second renderer, `PTXRenderer`, which writes PTX directly without CUDA C.
-- **SASS** is the machine code of one chip. `ptxas` turns PTX into SASS. When tinygrad runs on NVIDIA's own driver, it hands the PTX to the driver, `cuModuleLoadData()`, and the driver compiles it while loading. CuTe DSL and Triton call `ptxas` and load the finished code.
+- **SASS** is the machine code of one chip. `ptxas` turns PTX into SASS. CuTe DSL and Triton call `ptxas` and load the finished code.
 
-**cuBLAS joins the picture late.** Its kernels are compiled by NVIDIA before it ships. The copy of `libcublasLt.so.13` that PyTorch installs here holds 5,286 compiled SASS images, for chips from `sm_75` to `sm_121`, and 290 in PTX. So when nano-vLLM calls `F.linear`, nothing is compiled: a finished kernel for the chip is picked and launched.
+tinygrad gets to SASS in one of two ways, because it can drive an NVIDIA GPU in two ways.
+
+| | `DEV=CUDA` | `DEV=NV` |
+|---|---|---|
+| Who talks to the GPU | NVIDIA's CUDA driver library | tinygrad's own driver code, without that library |
+| What NVRTC is asked for | PTX | a cubin, which is SASS |
+| Who turns PTX into SASS | the driver, inside `cuModuleLoadData()`, while loading | NVRTC itself, before anything is loaded |
+
+`NV` comes before `CUDA` in tinygrad's list of devices. So a program that names no device on a machine with an NVIDIA GPU normally takes the second way.
+
+```python
+# renderer/cstyle.py — CUDARenderer.__init__(), used for both devices
+# dev is "CUDA" or "NV". Only CUDA asks for PTX.
+self.compiler = (NVCCCompiler if use_nvcc else NVRTCCompiler)(arch, ptx=iface.startswith("MOCK") or dev == "CUDA")
+```
+
+**cuBLAS joins the picture late.** Its kernels are compiled by NVIDIA before it ships. The copy of `libcublasLt.so.13` that PyTorch 2.16 installs here, version 13.4.3.11, holds 5,585 compiled SASS images for chips from `sm_75` to `sm_121`, 1,199 of them different from each other, and 290 in PTX. So when nano-vLLM calls `F.linear`, nothing is compiled: a finished kernel for the chip is picked and launched.
 
 **Where the lanes differ is at the top.** In the three blue lanes, a person decided every tile, every copy and every wait, and the compiler below translates those decisions. In the green lane, the person wrote `x @ w`, and tinygrad's compiler made the decisions. The rest of this page shows the difference on real code.
 
@@ -211,6 +237,10 @@ __device__ float4 __WMMA_8_16_16_f16_f32(half8 a, half4 b, float4 c){
 ```
 
 Its changes were a tensor core, two splits into registers and one into threads. The loop over the shared dimension has 16 steps. Each step reads its pieces of $A$ and $B$ straight from the GPU's main memory into registers and issues 16 tensor core instructions. There is no shared memory and no `__syncthreads()` in the whole function.
+
+**Does it calculate the right product?** The amount of work can be checked by counting. There are 2 × 4 blocks of 128 threads, which is 32 warps of 32 threads. Each warp issues 16 instructions in each of 16 steps, so the kernel issues $32\times16\times16=8{,}192$ of them. One instruction multiplies a $16\times16$ piece by a $16\times8$ piece, which is $16\times8\times16=2{,}048$ multiplications. Together that is $8{,}192\times2{,}048=16{,}777{,}216=256^3$, exactly the number that the product needs.
+
+The result was checked with {doc}`the CPU emulator of the GPU chapter <qwen3_gpu>`, which starts one real thread for each GPU thread and lets the 32 threads of a warp exchange their pieces at every `mma.sync`. On two random $256\times256$ matrices in 16 bits, it issued the same 8,192 instructions, and the largest error was 0.029, for results as large as 73.8. 16-bit floats near 73.8 are 0.0625 apart, so an error of up to 0.031 is only the rounding of the result.
 
 That is the level of {doc}`the register-tiled kernels <../gpu-kernels/cuda-gemm/lead-up>` in the CUDA GEMM pages, with a tensor core added, and without their shared memory.
 

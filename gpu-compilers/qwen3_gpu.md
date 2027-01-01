@@ -5,14 +5,14 @@
 
 - On a GPU, every output number gets its own thread. An RMSNorm has only one output per token, $\frac{1}{\text{RMS}}$, so one thread would add up all 1,024 squares alone.
 - tinygrad splits such a sum among 16 threads. Each adds its own part, writes it into memory that the block shares, waits for the others, and one thread adds the 16 parts.
-- The compiler does this only when a kernel has few outputs. In Qwen3 with five tokens, that is every norm and every projection: 7 of the 23 different kernels.
+- The compiler does this only when a kernel has few outputs. In Qwen3 with five tokens, that is every norm and every projection: 7 of the 17 different kernels.
 :::
 
 Source files: [codegen/opt/heuristic.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/codegen/opt/heuristic.py), [codegen/\_\_init\_\_.py](https://github.com/tinygrad/tinygrad/blob/v0.15.0/tinygrad/codegen/__init__.py).
 
 {doc}`gpudims.py <gpudims>` turns loops into threads for the one product that the book follows, where every output has a thread and the sum over $k$ stays a loop inside it. That works because the product has 16 outputs and a sum of only 3. A layer of Qwen3 has the opposite shape in many places. This chapter runs the model from {doc}`the Qwen3 chapter <qwen3>` for an NVIDIA GPU and follows the one kernel where the difference is clearest, the $\frac{1}{\text{RMS}}$ of the first norm.
 
-The kernels were generated with `DEV=NULL:CUDA:sm_89`, which renders for an RTX 4090 without one, and compiled to PTX by NVIDIA's own compiler, NVRTC. They were not run on a GPU. The kernel below was also run on a CPU by a small emulator that starts one real thread for each GPU thread.
+The kernels were generated with `DEV=NULL:CUDA:sm_89`, which renders for an RTX 4090 without one, and compiled to PTX by NVIDIA's own compiler, NVRTC. They were not run on a GPU. They were run on a CPU, by a small emulator that starts one real thread for each GPU thread, and the last section says what came out.
 
 ## Share one sum between threads
 
@@ -175,7 +175,7 @@ On a GPU, `sqrt` stays one instruction. On a CPU, {doc}`the same square root <tr
 
 #### Check by running
 
-The kernel above was compiled with `g++` under the CPU emulator from the GPU kernel course, which starts 16 real threads for each block and makes `__syncthreads()` a real barrier. On 5 rows of 1,024 values, $x_i=\sin(0.37\,i)+0.01\,(i\bmod7)$ for $i$ from 0 to 5,119, the largest difference from $\frac{1}{\sqrt{\text{mean}+\epsilon}}$ computed in 64 bits was $6.9\times10^{-8}$ of the value. With the `__syncthreads()` line deleted, the same run was wrong by a factor of up to 3, because thread 0 added parts that other threads hadn't written yet. The barrier is not optional.
+The kernel above was compiled with `g++` under a CPU emulator, which starts 16 real threads for each block and makes `__syncthreads()` a real barrier. On 5 rows of 1,024 values, $x_i=\sin(0.37\,i)+0.01\,(i\bmod7)$ for $i$ from 0 to 5,119, the largest difference from $\frac{1}{\sqrt{\text{mean}+\epsilon}}$ computed in 64 bits was $6.9\times10^{-8}$ of the value. With the `__syncthreads()` line deleted, the same run was wrong by a factor of up to 3, because thread 0 added parts that other threads hadn't written yet. The barrier is not optional.
 
 ## The whole layer on a GPU
 
@@ -185,7 +185,7 @@ The kernel above was compiled with `g++` under the CPU emulator from the GPU ker
 Which of Qwen3's kernels become split sums?
 :::
 
-With five tokens and the chapter's small model (64 hidden features, 4 query heads and 2 key heads of 16 features), the model gives 23 different CUDA kernels. 7 of them use shared memory, and each of the 7 is a split sum of 16 threads.
+With five tokens and the chapter's small model (64 hidden features, 4 query heads and 2 key heads of 16 features), one forward pass with its logits launches 36 kernels, 17 of them different. 7 of the 17 use shared memory, and each of the 7 is a split sum of 16 threads.
 
 | Kernel | What it computes | Threads share |
 |---|---|---|
@@ -200,8 +200,69 @@ The names give the sizes. `r_5_192_16_4` is a sum (`r`) with 5 tokens, 192 outpu
 
 The attention kernels have no split sum. A row of scores has only five keys, so each output keeps its loop.
 
+## A longer prompt, and the type of the weights
+
+:::{admonition} Question
+:class: question
+
+Five tokens are few. What changes with 64 tokens, and does it matter whether the weights have 32 bits or the 16 bits of `bfloat16`?
+:::
+
+With 64 tokens there are enough outputs. A projection to 64 features has $64\times64=4{,}096$ of them, above the limit of 2,048, so no projection is a split sum any more. Only the norms and the two softmax sums still are: the first norm has 64 outputs, which divides by 16, so the matrix-times-vector rule splits it, in 8 parts with the thread in the low part of $j$.
+
+What the projections get instead depends on the type.
+
+| 64 tokens, small model | 32 bits | `bfloat16` |
+|---|---|---|
+| Kernels launched | 36 | 32 |
+| Different kernels | 17 | 16 |
+| Kernels launched with tensor cores | 0 | 9 |
+| Instruction | | `mma.sync...m16n8k16...f32.bf16.bf16.f32` |
+
+**In 32 bits there is no tensor core that a CUDA device may use.** The `mma` instruction for 32-bit inputs, TF32, rounds them to 10 bits of fraction. `postrange.py` therefore skips it on `"CUDA"` and `"NV"` unless `ALLOW_TF32=1` is set. Rendering with `DEV=NULL` shows other kernels, because the check looks at the device's name, and `NULL` is neither. The table comes from a device that is called `CUDA`, the emulator of the next section.
+
+**In `bfloat16`, the type that Qwen3 is published in, they appear.** The nine launches are the packed projection, the attention scores, the gate and up projection and the down projection in each of the 2 layers, and the logits. Each of these kernels adds up in 32 bits, as the `f32` at both ends of the instruction's name says. {doc}`The Qwen3 chapter <qwen3>` shows that this changes the last digits of the result.
+
+The output projection stays without. Its input features are 4 heads of 16, so its sum runs over two ranges, and the rule of thumb tries a tensor core only for a kernel with one summed range:
+
+```python
+# codegen/opt/heuristic.py — hand_coded_optimizations()
+# packed projection: one summed range of 64. Output projection: heads and features, two ranges.
+if USE_TC > 0 and (len(k.axes_of(reduce=True)) == 1 or (TC_OPT.value >= 1)):
+```
+
+## Run the whole model without a GPU
+
+:::{admonition} Question
+:class: question
+
+Compiling a kernel shows that it is valid CUDA. How can its *results* be checked on a computer without an NVIDIA GPU?
+:::
+
+CUDA C is C++ with a few additions, so a C++ compiler can build a kernel once those additions have a meaning. [cuda_on_cpu](https://github.com/VerySmallBrain/llm-systems/tree/main/gpu-compilers/source/cuda_on_cpu) gives them one in about 75 lines of C++:
+
+| In the kernel | On the CPU |
+|---|---|
+| a block of 16 threads | 16 real threads |
+| `blockIdx`, `threadIdx` | two variables that each thread has for itself |
+| `__shared__` memory | one `static` array that all threads of the block see |
+| `__syncthreads()` | a barrier that waits for all threads of the block |
+| `mma.sync` | the 32 threads of a warp put their pieces together, multiply, and each takes its own four results |
+| `half`, `nv_bfloat16` | 16-bit floats that are rounded after every operation |
+
+A second file registers this as a tinygrad device with the name `CUDA`. tinygrad then chooses, splits and renders every kernel as it would for an RTX 4090. Each one is first compiled by NVRTC, so it must be valid CUDA, and then built with `g++` and run.
+
+| Program | Kernel launches | Different names | With `__syncthreads()` | Result |
+|---|---|---|---|---|
+| `qwen3_decode.py var`, eight new tokens | 409 | 44 | 15 | 85, 16, 66, 98, 16, 10, 16, 66, the same as on a CPU |
+| `qwen3_train.py`, one training step | 207 | 50 | 13 | loss 6.3480, then 3.1111, the same |
+| `tg_side.py`, the forward and backward passes beside Unsloth's | 146 | 47 | 11 | largest difference from 64-bit PyTorch $3.4\times10^{-7}$, the same |
+| The $256\times256$ product in 16 bits from {doc}`the first page <motivation>` | 1 | 1 | 0 | largest error 0.029 for results up to 73.8 |
+
+The logits of a five-token prefill of the small model were also compared with nano-vLLM's own classes, on the same random weights. The largest logit was 10.721, and the largest difference $5.6\times10^{-6}$.
+
+**What this shows, and what it doesn't.** It shows that the kernels read and write the right places, that the split sums meet correctly, and that the tensor core kernels put their pieces in the right order. Without the barrier, the check in the first section failed, so it can notice a mistake. It can't show speed. It also can't show a mistake that depends on how a real GPU orders its memory, and `exp2()` and `sin()` are the CPU's versions, not NVIDIA's approximations. A run on a GPU is still missing.
+
 ## What this chapter leaves out
 
-**Longer prompts.** With 64 tokens, the first norm has 64 outputs, which divides by 16, so the matrix-times-vector rule splits it instead, in 8 parts with the thread in the low part of $j$. The projections have 4,096 outputs or more, and get tensor cores. Rendering with `DEV=NULL` also lets those 32-bit products use the TF32 tensor cores, which round the inputs to 10 bits of fraction. On a real CUDA device, `postrange.py` skips TF32 unless `ALLOW_TF32=1`, because its check compares the device's name with `"CUDA"` and `"NV"`, and the name here is `NULL`. So the 64-token kernels on this computer are not the ones a real GPU would get.
-
-Warps, the groups of 32 threads that NVIDIA GPUs run together, and the `WARP` range type that tinygrad has for them. Tensor cores, which {doc}`the opening page <motivation>` shows for a larger product in 16 bits. How fast any of these kernels is: they were compiled, and run only on a CPU.
+Warps, the groups of 32 threads that NVIDIA GPUs run together, appear here only inside the tensor core instruction. tinygrad has a range type for them, `WARP`. How fast any of these kernels is isn't known: they were compiled, and run only on a CPU.

@@ -117,6 +117,8 @@ The same model was written in PyTorch, in 64 bits, with the same weights, and di
 
 $1.3\times10^{-6}$ is the rounding of 32-bit arithmetic through two layers.
 
+**On CUDA kernels the step gives the same losses.** tinygrad's CUDA kernels for this program, the forward and the backward pass, were run on a CPU by {doc}`the emulator of the GPU chapter <qwen3_gpu>`. The program launched 207 kernels, and the loss again fell from 6.3480 to 3.1111.
+
 **Can the check fail?** With the sign of one rule reversed, `RECIP` returning $+\bar c\,c^2$, the largest difference rose to 47 times the gradient itself. So the comparison notices a wrong rule.
 
 ## Where Qwen3 is not Llama
@@ -257,7 +259,7 @@ Both lines read `self.embed_tokens`, the same node. `compute_gradient()` reaches
 
 ## What this chapter leaves out
 
-An optimiser with state, such as Adam, and learning-rate schedules. The step here is plain gradient descent, which is enough to check the gradients. Training in 16 bits and the memory that the backward pass needs are not measured.
+An optimiser with state, such as Adam, and learning-rate schedules. The step here is plain gradient descent, which is enough to check the gradients. Training in 16 bits and the memory that the backward pass needs are not measured. {doc}`The Qwen3 chapter <qwen3>` runs only the forward pass in `bfloat16`.
 
 ## Complete source code
 
