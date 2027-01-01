@@ -125,21 +125,76 @@ $$
 | 16 | $Q_{2,0,16}$ | $Q_{2,0,80}$ |
 | 63 | $Q_{2,0,63}$ | $Q_{2,0,127}$ |
 
-**Two scalar feature values are the coordinates of ONE vector in a two-dimensional plane. They are not two vectors being rotated relative to one another.** The feature-index difference of 64 is a fixed pairing convention; it is not a token-position difference. The planes are coordinate subspaces of the same 128-dimensional head.
+Consider pair 16 in the table.
+
+$$
+u_{2,0,16}=
+\begin{pmatrix}
+Q_{2,0,16}\\
+Q_{2,0,80}
+\end{pmatrix}.
+$$
+
+The first feature occupies position 16 within the first half of the head. The second feature occupies position $80-64=16$ within the second half. Together, they constitute pair 16.
+
+The two feature indices are always 64 apart, whichever pair we select. What changes from one pair to another is **their common position within their respective halves**, denoted by $j$. In this split, we can read $j$ directly from the first feature index or subtract 64 from the second. The separation of 64 tells us which features to pair. Both belong to the same token.
+
+**The two scalar feature values are the coordinates of a single vector in a two-dimensional plane.** Each of the 64 planes is a coordinate subspace of the same 128-dimensional head.
+
+Having constructed this vector, how far should we rotate it?
 
 ### 1.4 Determine the rotation angle — two independent notions of position
 
-The rotation angle is determined before inspecting either feature value:
+For our selected vector $u_{2,0,16}$, we have already established three indices.
+
+| Index | Value | Interpretation |
+| --- | --- | --- |
+| $p$ | 2 | Position of “sat” within the token sequence |
+| $h$ | 0 | First query head |
+| $j$ | 16 | Position of the feature pair within the head |
+
+Only two of these indices determine the rotation angle.
+
+**The feature-pair position $j$ determines the angular frequency** $\theta_j$. This is the additional rotation, in radians, prescribed for every one-position advance in the token sequence.
 
 $$
-\theta_j=\mathrm{base}^{-2j/d},\qquad \phi_{p,j}=p\theta_j.
+\theta_j=\mathrm{base}^{-2j/d}.
 $$
 
-Here $\theta_j$ is the fixed angular frequency in radians per token advance; $\phi_{p,j}$ is the actual angle in radians.
+**The token position $p$ determines how many such increments are applied.** The resulting rotation angle in radians is
+
+$$
+\phi_{p,j}=p\theta_j.
+$$
+
+For pair 16, substituting the Qwen3-0.6B parameters $\mathrm{base}=10^6$ and $d=128$ gives
+
+$$
+\theta_{16}=(10^6)^{-2(16)/128}=10^{-1.5}\approx 0.031623.
+$$
+
+Since “sat” occupies position $p=2$, we apply two such increments.
+
+$$
+\phi_{2,16}=2\theta_{16}\approx 0.063246\text{ radians}.
+$$
+
+For the first query head of “sat”, we therefore rotate
+
+$$
+\boxed{\begin{pmatrix}Q_{2,0,16}\\Q_{2,0,80}\end{pmatrix}
+\quad\text{by}\quad 0.063246\text{ radians}}
+$$
+
+Notice that we have determined the rotation angle without inspecting either of the numerical feature values.
+
+Let us now examine how each of the two positions independently influences this angle.
 
 ### Token position within the prompt and completion
 
-Hold the feature-pair index $j$ fixed. Moving from token position $p$ to $p+1$ increases the rotation angle by $\theta_j$:
+Keep the feature-pair index fixed at $j=16$ and examine the corresponding pair in the first query head of each successive token. The frequency stays the same, so each step adds approximately $0.031623$ radians to the prescribed rotation.
+
+For any fixed pair $j$, moving from token position $p$ to $p+1$ increases the rotation angle by $\theta_j$.
 
 $$
 \phi_{p+1,j}-\phi_{p,j}=\theta_j.
@@ -163,7 +218,7 @@ These are rotation angles, not the final orientations of the actual feature vect
 
 ### Feature-pair position within the head
 
-Now hold token position fixed and vary $j$. Substituting the actual model parameters gives
+Return to the token “sat” at position $p=2$ and its first query head $h=0$. This time, keep the token position fixed and vary $j$ across the 64 feature pairs constructed in §1.3. For each pair, the frequency is
 
 $$
 \theta_j=(10^6)^{-2j/128}=10^{-6j/64}.
