@@ -12,7 +12,7 @@
 
 :::{page} One warpgroup in code: one `wgmma` replaces the `BK_iter` loop
 :number: 4
-:intro: The first block is the main loop of {doc}`gemm_v06_vectorized <../cuda-gemm/rung-5>`, at page 1's sizes. The pink lines are what one `wgmma` replaces. The second block is the same loop with `wgmma`, which does all 16 values of K for the whole 64 × 256 block tile.
+:intro: The first block is the main loop of {doc}`gemm_v06_vectorized <../cuda-gemm/rung-5>`, at page 1's sizes. The pink lines are what one `wgmma` replaces. The second block is the same loop with `wgmma`, which does all 16 values of K for the whole 64 × 256 block tile. Its `// ...` is where the loader goes.
 
 **CUDA C++**
 
@@ -79,18 +79,6 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
 }
 ```
 
-Every thread runs the shaded loops for its own outputs:
-
-| Loop | Passes | Goes through | In `m64n256k16` |
-|---|---|---|---|
-| `BK_iter` | `16` | the values of K | `k16` |
-| `NLM_iter`, `NLN_iter` | `1 * 4` | the thread's layers | part of `m64n256` |
-| `TM_iter`, `TN_iter` | `8 * 4` | the outputs of one register tile | part of `m64n256` |
-
-`BK_iter` is not a layer: every pass goes through all 4 layers and adds to the same 128 outputs. There is no loop over the warps either, because all 4 run this code for their own part of the block tile.
-
-One thread does `16 * 4 * 32 = 2048` multiply-adds, and 128 threads do `262144`. That is `64 * 256 * 16`, one `wgmma`.
-
 **With `wgmma`**
 
 ```cuda
@@ -106,17 +94,6 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
     __syncthreads();
 }
 ```
-
-The helper functions are from Pranjal's [`matmul_11.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L20-L30). The `// ...` stands for the loader, which fills `BMBK_shared[64][16]` and `BNBK_shared[256][16]`.
-
-All 128 threads issue the `wgmma` together. It does 16 values of K and 64 × 256 outputs. `warpgroup_wait()` returns when it has finished, so the shared tiles can be overwritten.
-
-What changes around it:
-
-- **No register caches.** `wgmma` reads A and B from shared memory, so `TM_reg_cache` and `TN_reg_cache` are gone.
-- **The shared tiles are turned round.** `BKBM_shared[BK][BM]` becomes `BMBK_shared[BM][BK]`, and B becomes `BNBK_shared[BN][BK]`, so the 16 values of K for one row sit side by side. `wgmma` is told how they are stored through a descriptor. Pranjal's `make_smem_desc` describes tiles that are 64 values of K wide, so a tile that is 16 wide needs its own.
-- **The accumulators keep their size but not their layout.** `TMTN_acc[1][4][8][4]` becomes `TMTN_acc[16][8]`. Both are 128 floats per thread, but the hardware decides which outputs they are, so writing C needs a different index formula.
-- **A and B are BF16.** The accumulators are still FP32.
 :::
 
 :::{page} Two warpgroups: from CUDA C++ to TMA and `wgmma`
