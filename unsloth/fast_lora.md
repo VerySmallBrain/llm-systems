@@ -778,7 +778,7 @@ The two paths appear in the order of the equation. The first `torch.matmul()` co
 
 The expanded weight is needed for one multiplication only. `del W` removes the last reference to it, so its memory can be reused before the adapters are applied. The 4-bit weight remains in the layer.
 
-The adapters are stored in `float32`, so that small updates aren't lost to rounding, and `X` is in `bfloat16`. The calls to `.to(dtype)` convert copies of the adapters for this product. The stored adapters keep their precision.
+The adapters are stored in `float32`, and `X` is in `bfloat16`. PEFT leaves them in `float32` because the base weight is stored as bytes, as {doc}`llama.py <llama>` shows. It also means that small updates aren't lost to rounding. The calls to `.to(dtype)` convert copies of the adapters for this product. The stored adapters keep their precision.
 
 ### Send the gradient back through the MLP
 

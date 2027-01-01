@@ -128,7 +128,7 @@ SUPPORTS_FOURBIT = (major > 4) or (major == 4 and minor >= 37)
 del major, minor
 ```
 
-A checkpoint whose name ends in `-bnb-4bit` was saved after quantisation. Transformers before 4.37 can only quantise weights as it loads them, not read weights that were saved quantised. So with Transformers 4.36, the name P's script uses is replaced by the 16-bit checkpoint, and `BitsAndBytesConfig` in {doc}`llama.py <llama>` rounds each weight to 4 bits as it arrives. The result in memory is the same. The download is about four times larger.
+A checkpoint whose name ends in `-bnb-4bit` was saved after quantisation. Transformers before 4.37 can only quantise weights as it loads them, not read weights that were saved quantised. So with Transformers 4.36, the name P's script uses is replaced by the 16-bit checkpoint, and `BitsAndBytesConfig` in {doc}`llama.py <llama>` rounds each weight to 4 bits as it arrives. The format in memory is the same. {doc}`llama.py <llama>` follows one weight through that rounding. The download is about four times larger.
 
 | Transformers | `model_name` after the test | Download | Weights in memory |
 | --- | --- | --- | --- |

@@ -106,7 +106,7 @@ check_tokenizer(model, tokenizer)
 return model, tokenizer
 ```
 
-Transformers builds the model and bitsandbytes stores each linear weight in 4 bits. {doc}`utils.py <utils>` explains the format and how a weight is expanded for use.
+Transformers builds the model and bitsandbytes stores each linear weight in 4 bits. {doc}`utils.py <utils>` explains the format and how a weight is expanded for use. [Follow one weight into 4 bits](#follow-one-weight-into-4-bits), below, traces how a weight gets there.
 
 **What does the test on the length do?** Suppose the user asks for 8192 positions. The limit is exceeded, `rope_scaling` becomes $8192/4096=2$, and Transformers divides every position by 2 before it calculates RoPE's angles. The model then sees position 8190 as 4095, which is inside the range it was trained on.
 
@@ -125,6 +125,146 @@ def original_apply_qkv(self, X):
 They exist so that `get_peft_model()` can later exchange them for the LoRA versions, one layer at a time.
 
 `patch_tokenizer()` and `check_tokenizer()` come from {doc}`_utils.py <_utils>`, which explains both.
+
+### Follow one weight into 4 bits
+
+`FastLlamaModel.from_pretrained()` hands the whole load to Transformers in one call, and the section above sums it up in one sentence: Transformers builds the model and bitsandbytes stores each linear weight in 4 bits. That is the step the {doc}`original nano-vLLM draft <../nano-vllm/draft>` left out for nano-vLLM, and the one its {doc}`loader.py <../nano-vllm/loader>` chapter had to trace. This section traces it here, for one weight, `model.layers.0.mlp.gate_proj.weight`, from the checkpoint to the parameter that {doc}`fast_lora.py <fast_lora>` expands.
+
+The code is Transformers 4.36.2 and bitsandbytes 0.41.3, the versions this course runs. With Transformers 4.36, {doc}`loader.py <loader>` has already replaced P's name with the 16-bit checkpoint `unsloth/llama-2-7b`. So the weight arrives in 16 bits and is rounded as it loads.
+
+**Which layers become 4-bit?** Before it reads a weight, Transformers creates the model without memory behind its parameters and replaces its linear layers.
+
+```python
+# transformers/integrations/bitsandbytes.py, version 4.36.2 — _replace_with_bnb_linear()
+# Called for every child module, recursively.
+if (isinstance(module, nn.Linear) or isinstance(module, Conv1D)) and name not in modules_to_not_convert:
+    # Check if the current key is not in the `modules_to_not_convert`
+    if not any(key in ".".join(current_key_name) for key in modules_to_not_convert):
+        with init_empty_weights():
+            # ...
+                    model._modules[name] = bnb.nn.Linear4bit(
+                        in_features,
+                        out_features,
+                        module.bias is not None,
+                        quantization_config.bnb_4bit_compute_dtype,
+                        compress_statistics=quantization_config.bnb_4bit_use_double_quant,
+                        quant_type=quantization_config.bnb_4bit_quant_type,
+                    )
+```
+
+`modules_to_not_convert` comes from `get_keys_to_not_convert()`. Llama-2 doesn't share one matrix between its embedding and its LM head, so the function returns the name of the output embedding, `["lm_head"]`. The embedding is an `nn.Embedding`, not an `nn.Linear`, and the norms contain no linear layer. So the layers replaced are the seven projections in each of the 32 layers, 224 in all.
+
+| Module | Class after loading | Weight stored as |
+| --- | --- | --- |
+| `embed_tokens` | `nn.Embedding` | `bfloat16` |
+| The seven projections, in each layer | `bnb.nn.Linear4bit` | `uint8`, two 4-bit values to a byte |
+| The two norms in each layer, and the final norm | `LlamaRMSNorm` | `bfloat16` |
+| `lm_head` | `nn.Linear` | `bfloat16` |
+
+The new layer wraps its empty weight in a parameter of bitsandbytes' own class, which carries the settings.
+
+```python
+# bitsandbytes/nn/modules.py, version 0.41.3 — Linear4bit.__init__()
+super().__init__(input_features, output_features, bias, device)
+# compress_statistics = True, quant_type = "nf4",
+# and blocksize keeps its default, 64.
+self.weight = Params4bit(self.weight.data, requires_grad=False, compress_statistics=compress_statistics, quant_type=quant_type)
+```
+
+**What value does the parameter receive?** Transformers then reads the checkpoint one tensor at a time.
+
+```python
+# transformers/modeling_utils.py, version 4.36.2 — _load_state_dict_into_meta_model()
+for param_name, param in state_dict.items():
+    # ...
+    # dtype is Unsloth's torch_dtype, torch.bfloat16.
+    if dtype is not None and torch.is_floating_point(param):
+        # ...
+            param = param.to(dtype)
+    # ...
+    set_module_kwargs["value"] = param
+    # ...
+            if "SCB" not in param_name:
+                set_module_quantized_tensor_to_device(
+                    model, param_name, param_device, value=param, fp16_statistics=fp16_statistics
+                )
+```
+
+For `model.layers.0.mlp.gate_proj.weight`, `param` is the checkpoint's $(11008,4096)$ matrix in `bfloat16`, and `param_device` is the GPU that `device_map` assigns it.
+
+```python
+# transformers/integrations/bitsandbytes.py, version 4.36.2 — set_module_quantized_tensor_to_device()
+# The empty Params4bit that Linear4bit created.
+old_value = getattr(module, tensor_name)
+# ...
+            elif isinstance(value, torch.Tensor):
+                new_value = value.to("cpu")
+            # ...
+            # blocksize, compress_statistics, quant_type, ...
+            kwargs = old_value.__dict__
+            # ...
+            elif is_4bit:
+                new_value = bnb.nn.Params4bit(new_value, requires_grad=False, **kwargs).to(device)
+
+            module._parameters[tensor_name] = new_value
+```
+
+`old_value.__dict__` holds the attributes that `Params4bit` set on the empty parameter, so the new one keeps `blocksize = 64`, `compress_statistics = True` and `quant_type = "nf4"`.
+
+**Where is it rounded?** The new parameter is on the CPU and its target is a GPU, so `.to(device)` calls `cuda()`.
+
+```python
+# bitsandbytes/nn/modules.py, version 0.41.3 — Params4bit
+def cuda(self, device):
+    # bfloat16 -> float16, then onto the GPU.
+    w = self.data.contiguous().half().cuda(device)
+    w_4bit, quant_state = bnb.functional.quantize_4bit(w, blocksize=self.blocksize, compress_statistics=self.compress_statistics, quant_type=self.quant_type)
+    self.data = w_4bit
+    self.quant_state = quant_state
+
+    return self
+
+def to(self, *args, **kwargs):
+    device, dtype, non_blocking, convert_to_format = torch._C._nn._parse_to(*args, **kwargs)
+
+    if (device is not None and device.type == "cuda" and self.data.device.type == "cpu"):
+        return self.cuda(device)
+    # ...
+```
+
+`quantize_4bit()` is quoted in {doc}`utils.py <utils>`, which explains the rounding. Its last step records the type of the tensor it was given, `dtype=A.dtype`. Every weight reaches it through `.half()`, so every one records `torch.float16`. That is the value `post_patch()` changes in the next section.
+
+| `gate_proj.weight` of layer 0 | Before `cuda()` | After `cuda()` |
+| --- | --- | --- |
+| Data | $(11008,4096)$ in `bfloat16`, 90,177,536 bytes | $(22544384,1)$ in `uint8`, 22,544,384 bytes |
+| Largest magnitude of each block of 64 | None | 704,512 values, stored in 8 bits |
+| Second level, one value for each 256 blocks | None | 2,752 values in `float32`, 11,008 bytes |
+| Average removed before the second level | None | One `float32` |
+| `quant_state.dtype` | None | `torch.float16` |
+
+Each count is the one before divided: $11008\times4096=45088768$ weights, half as many bytes, $45088768/64=704512$ blocks and $704512/256=2752$ groups.
+
+**Is the conversion to `float16` exact?** A `bfloat16` number has 8 significant bits and the exponent range of `float32`. A `float16` number has 11 significant bits, and its normal range runs from $2^{-14}$ to 65504. So every `bfloat16` value whose magnitude lies in that range has an exact `float16` equal. Below $2^{-14}\approx6.1\times10^{-5}$, `float16` has fewer significant bits, and the rounding error is at most half its smallest step, $2^{-25}\approx3\times10^{-8}$. Values below $2^{-25}$ become 0. Above 65504 a value would become infinity.
+
+The 4-bit step then rounds each weight to one of 16 levels. The two levels nearest zero, in the table in {doc}`utils.py <utils>`, are $0.0796\,m$ and $-0.0911\,m$, where $m$ is the largest magnitude in the block. A weight that the conversion changes is smaller than $2^{-14}$ and moves by at most $2^{-25}$. It can only round to a different level if it lies within $2^{-25}$ of a point halfway between two levels. The first such points are at $0.0398\,m$ and $-0.0455\,m$, so this needs
+
+$$
+0.0398\,m<2^{-14}
+\quad\Longrightarrow\quad
+m<\frac{6.1\times10^{-5}}{0.0398}\approx1.5\times10^{-3}.
+$$
+
+In a block with a larger maximum, every weight that the conversion changes rounds to zero either way.
+
+**Check by running.** `t_load4bit.py` runs Transformers 4.36.2's own `from_pretrained()` with the configuration above, and bitsandbytes 0.41.3's own Python classes, on the small Llama used throughout this course (2 layers, hidden size 64). There is no GPU, so three things stand in: the checks that a GPU exists, the one CUDA kernel that rounds to 4 bits (done in Python, with the same blocks and table), and the move of the unquantised tensors, which stay on the CPU. The second level of `quantize_4bit()` runs bitsandbytes' own CPU code. `t_unsloth4bit.py` then runs Unsloth's `FastLlamaModel.from_pretrained()` and `get_peft_model()` on top.
+
+- **Replaced layers:** 14, the seven projections of each of the 2 layers. `lm_head` stayed an `nn.Linear` and `embed_tokens` an `nn.Embedding`, both in `bfloat16`.
+- **Each weight:** arrived at `cuda()` in `bfloat16` (the file stores `float32`, and `param.to(dtype)` converted it) and was quantised from `float16`, with a block size of 64, the second level on, and NF4.
+- **Sizes:** the $(64,172)$ `down_proj` weight became 5,504 bytes, with 172 block maxima and one second-level value, which is $11008/2$, $11008/64$ and $\lceil172/256\rceil$.
+- **The recorded type:** `torch.float16` in every `quant_state` before `post_patch()`, and `torch.bfloat16` after it.
+- **All of `bfloat16`:** every one of its 65,536 bit patterns was converted to `float16` and back. All values between $2^{-14}$ and 65504 came back unchanged, every value below $2^{-25}$ became 0, and every value above 65504 became infinity.
+
+Two things weren't run. The CUDA rounding kernel needs a GPU, so its output wasn't compared with the Python stand-in. And Unsloth's `device_map = "sequential"` asks Accelerate to place the layers on the available GPUs, so the check passed `{"": 0}` instead, which puts everything on the first.
 
 ### Correct the format of the expanded weights
 
@@ -170,7 +310,7 @@ def post_patch(model):
 
 The first half builds a new embedding and a new LM head around the existing weights. No values change. The source comment gives a problem with `torch.compile` as the reason.
 
-**What does the loop change?** `quant_state.dtype` is the format a weight is expanded into. The source comment says bitsandbytes seems to default to `float16`. The activations are in `bfloat16`, so each weight would arrive in a different 16-bit format from the data it multiplies and need another conversion. In [Unsloth's own benchmark](https://www.unsloth.ai/blog/mistral-benchmark), using `bfloat16` here cut the training time by 8.9%.
+**What does the loop change?** `quant_state.dtype` is the format a weight is expanded into. The source comment says bitsandbytes seems to default to `float16`. It isn't a setting. [`Params4bit.cuda()`](#follow-one-weight-into-4-bits) converts every weight to `float16` before it rounds it, and `quantize_4bit()` records the type it was given. The activations are in `bfloat16`, so each weight would arrive in a different 16-bit format from the data it multiplies and need another conversion. In [Unsloth's own benchmark](https://www.unsloth.ai/blog/mistral-benchmark), using `bfloat16` here cut the training time by 8.9%.
 
 ### Freeze the model and attach the adapters
 
@@ -234,6 +374,77 @@ PEFT then replaces each of the seven projections in every layer with a LoRA laye
 | `down_proj` | $(16,11008)$ | $(4096,16)$ | $241664$ |
 
 One layer has 1,249,280 trainable values and 32 layers have 39,976,960. The whole model has 6,738,415,616, so about 0.6% as many values are being trained.
+
+**What values do the adapters start with, and in which type?** PEFT creates both matrices as ordinary linear layers, fills them, and then moves them to the base layer's device.
+
+```python
+# peft/tuners/lora/layer.py, version 0.7.1 — LoraLayer.update_layer()
+# in_features = 4096, r = 16, out_features = 11008 for gate_proj.
+self.lora_A[adapter_name] = nn.Linear(self.in_features, r, bias=False)
+self.lora_B[adapter_name] = nn.Linear(r, self.out_features, bias=False)
+self.scaling[adapter_name] = lora_alpha / r
+# ...
+    self.reset_lora_parameters(adapter_name, init_lora_weights)
+
+# The 4-bit weight of the base layer.
+weight = getattr(self.get_base_layer(), "weight", None)
+if weight is not None:
+    # the layer is already completely initialized, this is an update
+    # torch.uint8 is neither, so only the device changes.
+    if weight.dtype.is_floating_point or weight.dtype.is_complex:
+        self.to(weight.device, dtype=weight.dtype)
+    else:
+        self.to(weight.device)
+```
+
+`nn.Linear` creates its weight in PyTorch's default type, `float32`. The base weight is stored as bytes, `torch.uint8`, so the test fails and the adapters keep that type. That is why {doc}`fast_lora.py <fast_lora>` finds them in `float32`.
+
+```python
+# peft/tuners/lora/layer.py, version 0.7.1 — LoraLayer.reset_lora_parameters()
+# init_lora_weights = True, the default.
+if init_lora_weights is True:
+    # initialize A the same way as the default for nn.Linear and B to zero
+    # https://github.com/microsoft/LoRA/blob/a0a92e0f26c067cf94747bdbf1ce73793fa44d19/loralib/layers.py#L124
+    nn.init.kaiming_uniform_(self.lora_A[adapter_name].weight, a=math.sqrt(5))
+# ...
+nn.init.zeros_(self.lora_B[adapter_name].weight)
+```
+
+`kaiming_uniform_()` draws each value uniformly from $(-b,b)$. PyTorch defines $b$ from a gain and the number of inputs, $n$, which for a weight of shape $(16,4096)$ is its second dimension, 4096.
+
+$$
+\text{gain}=\sqrt{\frac{2}{1+a^2}},
+\qquad
+\text{std}=\frac{\text{gain}}{\sqrt{n}},
+\qquad
+b=\sqrt{3}\,\text{std}.
+$$
+
+Substitute $a=\sqrt5$.
+
+$$
+\text{gain}=\sqrt{\frac{2}{1+5}}=\frac{1}{\sqrt3}
+\quad\Longrightarrow\quad
+b=\sqrt3\cdot\frac{1}{\sqrt3}\cdot\frac{1}{\sqrt n}
+$$
+
+$$
+\boxed{b=\frac{1}{\sqrt n}}
+$$
+
+So every $A$ with 4096 inputs starts between $-1/64$ and $1/64$, and the $A$ of `down_proj`, with 11008 inputs, between $\pm1/\sqrt{11008}\approx\pm0.0095$. The $\sqrt3$ is there because a uniform distribution on $(-b,b)$ has standard deviation $b/\sqrt3$.
+
+**What does $B=0$ do to the first step?** The adapter adds $s\,XAB$ to the output, which is zero while $B$ is zero. So the model's first forward pass gives exactly the base model's loss. In the backward pass, {doc}`fast_lora.py <fast_lora>` derives
+
+$$
+dA=s\,d\widehat W\,B^\top,
+\qquad
+dB=s\,A^\top d\widehat W .
+$$
+
+With $B=0$, $dA=0$ on the first step, and $dB$ is not zero because $A$ is random. This is the table at the end of the {doc}`trace <trace_training_step>`. If $A$ were zero too, both gradients would be zero and the adapters would never move.
+
+**Check by running.** In `t_unsloth4bit.py`, after Unsloth's `get_peft_model()` on the small Llama, `gate_proj` was PEFT's `peft.tuners.lora.bnb.Linear4bit` around bitsandbytes' `Linear4bit`, whose weight was `torch.uint8`. Its $A$, of shape $(16,64)$, was `float32`, trainable, and its largest magnitude was 0.12491, inside $1/\sqrt{64}=0.125$. The $A$ of `down_proj`, with 172 inputs, reached 0.07623, inside $1/\sqrt{172}=0.07625$. Every $B$ was exactly zero, and `layer.mlp.forward` was `apply_lora_mlp`.
 
 ### Find the layer behind three `model`s
 

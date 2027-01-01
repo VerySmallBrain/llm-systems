@@ -356,6 +356,42 @@ There is no `torch.empty()` in this function. The kernel receives `Q` as its inp
 
 **Where do the two tables come from?** Transformers builds them once, when it creates the model. Each has one row for every position and 128 columns. Row 2 of `cos` holds the cosines of the 64 angles for position 2, written out twice, because Hugging Face's own formula multiplies all 128 features at once. nano-vLLM builds the same angles in {doc}`get_rope() <../nano-vllm/rotary_embedding>`, without the repetition.
 
+**How large are the tables, and in which type?** Transformers builds them in the constructor of `LlamaRotaryEmbedding`.
+
+```python
+# transformers/models/llama/modeling_llama.py, version 4.36.2 — LlamaRotaryEmbedding
+# dim = 128, max_position_embeddings = 4096, base = 10000.
+inv_freq = 1.0 / (self.base ** (torch.arange(0, self.dim, 2).float().to(device) / self.dim))
+self.register_buffer("inv_freq", inv_freq, persistent=False)
+# ...
+self._set_cos_sin_cache(
+    seq_len=max_position_embeddings, device=self.inv_freq.device, dtype=torch.get_default_dtype()
+)
+
+def _set_cos_sin_cache(self, seq_len, device, dtype):
+    self.max_seq_len_cached = seq_len
+    t = torch.arange(self.max_seq_len_cached, device=device, dtype=self.inv_freq.dtype)
+
+    freqs = torch.outer(t, self.inv_freq)
+    # Different from paper, but it uses a different permutation in order to obtain the same calculation
+    emb = torch.cat((freqs, freqs), dim=-1)
+    self.register_buffer("cos_cached", emb.cos().to(dtype), persistent=False)
+    self.register_buffer("sin_cached", emb.sin().to(dtype), persistent=False)
+```
+
+The length is `max_position_embeddings`, which {doc}`llama.py <llama>` sets to $\max(2048,4096)=4096$ for P's script, not to the 2048 positions the script trains on. So each table is $(4096,128)$.
+
+The angles are computed in `float32`, because `inv_freq` is. The tables are then stored in the default type at the moment the model is built. `from_pretrained()` sets that default to its `torch_dtype` while it builds the model, so with Unsloth's `bfloat16` both tables are `bfloat16`, 1,048,576 bytes each. `bfloat16` keeps 8 significant bits, so a stored cosine can differ from the one computed by up to half a step:
+
+$$
+|\cos\theta|\in[\tfrac12,1)\ \Longrightarrow\ \text{step}=2^{-8},\qquad
+\text{error}\le2^{-9}\approx0.00195 .
+$$
+
+Row 2, pair 0 has $\theta=2$. The cosine computed is $-0.4161468$, and the table holds $-0.4160156$. Over the whole $(4096,128)$ table, the largest difference is exactly $2^{-9}$, and the largest relative difference is $0.0039\approx2^{-8}$, as the bound for 8 significant bits gives.
+
+In `t_unsloth4bit.py`, Unsloth's own `from_pretrained()` on the small Llama gave tables of shape $(64,16)$, its `max_position_embeddings` by its head size, in `bfloat16`, with `inv_freq` in `float32`.
+
 #### 1.1–1.2 Rotate in either direction
 
 Follow the program for row 2 and head 1. The comments marked `[F]` belong to the forward pass, where `Q` points to the queries. Those marked `[B]` belong to the backward pass, where the same argument points to their gradient. The values are those of pair 0 from Section 1.3.

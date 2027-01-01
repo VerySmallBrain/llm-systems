@@ -83,6 +83,12 @@ On a small Llama model with random weights, the loss matched Hugging Face and PE
 
 These runs corrected a memory figure in the norm chapter and the overflow threshold of `float16`. They also found behaviour of the code that no chapter described: `check_tokenizer()` skips special tokens stored as a list, `patch_tokenizer()` has a fallback that can't run and gives the model a different padding ID from the tokenizer, `get_peft_model()` asserts on an argument marked as unused, `loader.py` reads the configuration without the access token, the loss is NaN when every label is ignored, and only some install options bring FlashAttention.
 
+**A second pass** went back over the chapters with the questions from the preface of the {doc}`original nano-vLLM draft <../nano-vllm/draft>`, above all *where was this object originally constructed?* The chapters answered it for Unsloth's own objects, but not for the ones that Transformers, bitsandbytes and PEFT build, and the loading of the weights had the same gap as that draft: one sentence. The pass added three traces, each run with the real library code.
+
+- **The 4-bit weights:** {doc}`llama.py <llama>` follows one weight from the checkpoint through `Params4bit.cuda()`, which converts it to `float16` before rounding. That conversion is why every `quant_state` records `float16` until `post_patch()` changes it.
+- **The adapters:** {doc}`llama.py <llama>` shows why PEFT leaves them in `float32` and derives the range of their first values, $\pm1/\sqrt n$.
+- **The RoPE tables:** {doc}`rope_embedding.py <rope_embedding>` gives their length, 4096 rather than 2048, and the rounding from storing them in `bfloat16`.
+
 ## Where it fits
 
 | Stage | Course |

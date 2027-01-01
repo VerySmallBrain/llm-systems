@@ -30,7 +30,7 @@ loss.backward()
 optimizer.step()
 ```
 
-This is the first step of training. PEFT has just created the adapters. Every `lora_A` holds small random values and **every `lora_B` holds zeros**.
+This is the first step of training. PEFT has just created the adapters. Every `lora_A` holds small random values, between $-1/64$ and $1/64$ for a projection with 4096 inputs, and **every `lora_B` holds zeros**. {doc}`llama.py <llama>` derives the range.
 
 Gradient checkpointing is on, which is the default, so each layer runs forward twice. Three markers in the code show which pass a comment belongs to.
 
