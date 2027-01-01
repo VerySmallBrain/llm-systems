@@ -1,8 +1,47 @@
 # Complete source
 
+## Pranjal's `matmul_11.cuh`, with your names
+
+This is Pranjal Shankhdhar's [`matmul_11.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh) at commit `2dfe5e2`, complete, copyright (c) 2024 Pranjal Shankhdhar, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-fast-cu). Only the names of some variables are changed, to the ones in {doc}`Variable name changes <../cuda-gemm/names>`. No line was added or moved, so line numbers are the same as in his file.
+
+**The names that changed.** These mean the same thing in both kernels:
+
+| Pranjal | Here | What it is |
+|---|---|---|
+| `block_k_iter` | `NK_iter` | which K tile |
+| `num_blocks_k` | `NK` | how many K tiles |
+| `d` | `TMTN_acc` | the running totals in a thread's registers |
+| `sA` | `BMBK_shared` | the tiles of A in shared memory, `BM` rows with `BK` values each |
+| `sB` | `BNBK_shared` | the tiles of B in shared memory, `BN` columns with `BK` values each |
+| `wgmma_sA`, `wgmma_sB` | `wgmma_BMBK_shared`, `wgmma_BNBK_shared` | where one `wgmma` starts in those tiles |
+| `lane` | `warp_linear_thread_idx` | a thread's place in its warp |
+
+`M`, `N`, `K`, `BM`, `BN` and `BK` were already the same.
+
+**The names that stay his.** Some come close to one of yours, but aren't the same thing, so renaming them would be misleading:
+
+| Pranjal | Closest in CUDA C++ | The difference |
+|---|---|---|
+| `num_block_m`, `num_block_n` | `blockIdx.y`, `blockIdx.x` | they come from a list, and change while the block runs |
+| `wg_idx` | `cuda_block_row_warp_idx` | it counts warpgroups, which are 4 warps each |
+| `B_WG_M` | `WM` | the rows of a warpgroup, not of a warp |
+| `tid` | `cuda_block_linear_thread_idx` | the thread's place in its warpgroup, not in the block |
+| `k_it` | `BK_iter` | each step is 16 values of K, not 1 |
+
+The rest, such as `qidx`, `p`, `full`, `empty` and `rank_m`, have nothing to match in CUDA C++.
+
+**How the change was checked.** Both files were compiled for the H100 (`sm_90a`) with NVIDIA's `nvcc` 13.5, and the machine code is identical, byte for byte. It hasn't been run on a GPU.
+
+```{literalinclude} matmul_11.cuh
+:language: cuda
+:lineno-start: 1
+```
+
+## NVIDIA's `dense_gemm_persistent.py`
+
 NVIDIA's [`dense_gemm_persistent.py`](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/python/CuTeDSL/cute/hopper/kernel/dense_gemm/dense_gemm_persistent.py) for Hopper, complete and unchanged, at CUTLASS commit `c01754f`, with NVIDIA's copyright and BSD-3-Clause licence at the top.
 
-This is NVIDIA's kernel in the CuTe DSL, not Pranjal's. {doc}`Beside NVIDIA's CuTe DSL <cute-dsl>` sets it next to Pranjal's `matmul_11.cuh`, stage by stage. The four pages in between take apart `matmul_11.cuh`, whose full source is [on GitHub](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh).
+This is NVIDIA's kernel in the CuTe DSL, not Pranjal's. {doc}`Beside NVIDIA's CuTe DSL <cute-dsl>` sets it next to Pranjal's `matmul_11.cuh`, stage by stage. The four pages in between take apart `matmul_11.cuh`, whose full source is above.
 
 NVIDIA's Blackwell file on {doc}`gau-nernst's Complete source page <../gau-nernst/source>` has the same name. It is a different kernel: this one multiplies with `wgmma` and keeps its accumulators in registers, that one multiplies with `tcgen05` and keeps them in tensor memory.
 
