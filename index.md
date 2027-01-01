@@ -2,6 +2,13 @@
 
 A chess grandmaster knows around ten thousand games by heart, each one playable forwards and backwards. Not the rules of how a bishop moves, but whole games. This site is my attempt to build that library for AI. Each game is one complete idea: the mathematics of RoPE is a game, and RoPE in code is another. Each one becomes a document of its own, with the questions it answers attached, so the whole collection can be searched like a player recalls a position. The field is young, and most of its games are still locked inside companies. Open source is the part anyone can study, and this is my annotated collection of it.
 
+**To do**
+
+1. **Extend nano-vLLM into a Mini-SGLang web server:** radix cache, chunked prefill, overlap scheduling, an OpenAI-compatible server, and FlashAttention-3 and FlashInfer kernels. Later, speculative decoding from full SGLang.
+2. **Run nano-vLLM's Qwen3 on compiler code:** the tinygrad rewrite of the same model, in place of library kernels. In progress.
+3. **Extend Unsloth with reinforcement learning:** move to a later Unsloth that trains with RL, and add the RLHF maths derivations to it.
+4. **Final project, join them together:** the extended nano-vLLM serving a model that Unsloth trains with RL, as a working website where anyone can type a prompt.
+
 Working notes on how language models are trained, served and run on GPUs, organised as separate courses. Each chapter starts from a question, derives the maths, then shows the code with the tensor shapes written out.
 
 ## Courses
