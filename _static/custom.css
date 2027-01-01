@@ -223,3 +223,5 @@ img.full-page { width: 100%; max-width: 1356px; }
 /* Shaded lines in a code block */
 html[data-theme] .highlight .hll { background: #fce4ee !important; display: block; margin: 0 -22px; padding: 0 22px; }
 html[data-theme="dark"] .highlight .hll { background: #43202f !important; }
+html[data-theme] .highlight .hll.tma { background: #dcebfb !important; }
+html[data-theme="dark"] .highlight .hll.tma { background: #1c3550 !important; }
