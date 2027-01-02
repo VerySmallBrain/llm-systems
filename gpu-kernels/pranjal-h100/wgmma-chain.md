@@ -417,10 +417,6 @@ struct Schedule<2, NUM_SM, BM, BN, TM, TN> {
 };
 ```
 
-**The loader and the multiplying warpgroups read the same list, each at its own pace.** Each pair of blocks has one list, and each block first copies it into its own shared memory, `space`. A list has room for `SPACE_LEN` = 128 numbers, a size Pranjal picked that has nothing to do with the 128 blocks, so the first 128 threads copy one each. Only the first 4 are tiles, and the rest are -1. `schedule` keeps the place in the list. The loader, which is just one thread, has its own, and so does each multiplying warpgroup, whose 128 threads always move along it together. The loader runs up to 3 K tiles ahead, so it gets to the next tile of C first. But they all go through the list in the same order, so they always agree on which tile comes next.
-
-**`next` unpacks one tile from the list.** Each tile is stored as a single number, row × 65536 + column, so the row is in the upper 16 bits and the column in the lower 16. Take pair 0's last tile, 983047. `now >> 16` slides the column off the end and leaves the row, 15. `now & ((1<<16)-1)` keeps only the lower 16 bits, which is the column, 7. `next` writes both into the two variables it is given, moves its place in the list, `it`, on by one, and returns `true`. At the first -1, it returns `false`, which ends the `while` loop.
-
 **Pranjal's kernel, with your names** (lines [356–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L356-L490). The `// ...` is where C is written, which comes next)
 
 ```{code-block} cuda
