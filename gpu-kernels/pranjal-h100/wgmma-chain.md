@@ -1062,16 +1062,16 @@ store_async(&tensorMapC, (bf16*)&sC[0], grid_row_cuda_block_idx*BM, grid_col_cud
 
 **Then the same consumers go round the right loop, once.** They write the finished block tile into `sC`, thread 128 starts the copy, and they go straight back to the `wgmma`. This is how pressure gets from one loop to the other: while they are on the right, they don't multiply, so they don't report on the left. In your block-scaled kernel, other warps write the totals out, so the multiplying can carry on. Here the totals are in the consumers' own registers, `TMTN_acc`, so they have to write them out themselves.
 
-**Say one copy never finishes.** This is the same picture, for the lower block of a pair. The boxes filled with red have stopped, and nothing comes along a dashed arrow any more. Follow the numbers:
+**Say one copy never finishes.** Nothing stops straight away. This is the same picture, for the lower block of a pair, at the moment when everyone has come to a stop. The boxes filled with red have stopped, and nothing comes along a dashed arrow any more. The numbers show how it got there:
 
 ```{image} wgmma-stuck.svg
 :alt: The same two loops with one copy stuck. 1: TMA never finishes the first block tile. 2: thread 128 stops at wait_group 0. 3: the other 255 threads write into sC and stop at bar.sync. 4: neither consumer gets back to the wgmma. 5: no report from this block. 6: the producer stops with 2 of 4 reports. 7: the other block's producer stops too.
 :target: ../../_images/wgmma-stuck.svg
 ```
 
-1. TMA never finishes copying the first block tile out of `sC`. Nobody notices yet. The consumers multiply all 64 K tiles of the second one.
-2. Now the second block tile has to go into `sC`, so thread 128 stops at `wait_group 0`.
-3. The other 255 threads write over `sC` anyway, which is the bug on page 12. Then they stop at `bar.sync`, waiting for thread 128.
+1. TMA never finishes copying the first block tile out of `sC`. Nobody notices yet. The consumers carry on and multiply all 64 K tiles of the second one, because those totals go into their registers, `TMTN_acc`, and not into `sC`.
+2. Now those totals have to go into `sC`, so thread 128 stops at `wait_group 0`.
+3. The other 255 threads don't stop. They write their totals over `sC` anyway, which is the bug on page 12. Then they stop at `bar.sync`, waiting for thread 128.
 4. So neither consumer gets back to the `wgmma` for the third block tile.
 5. Without a `wgmma` there is nothing to report.
 6. The producer has loaded K tiles 0, 1 and 2, one into each place. K tile 3 has to go where K tile 0 is, and that place never gets its 4 reports. So the producer stops.
