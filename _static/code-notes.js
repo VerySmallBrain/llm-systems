@@ -1,6 +1,6 @@
-// Notes on code. A "notes" block after a code block holds lines of "code | note". The code is underlined, and the note
-// opens in a box on hover, tap or keyboard focus. A button above the code swaps the underlines for a numbered list under the
-// code, on every page, until it is pressed again. Paper always gets the numbered list. Without this script it is a plain one.
+// Notes on code. A "notes" block after a code block holds lines of "code | note". The code gets a number, and the note opens
+// in a box on hover, tap or keyboard focus. Paper gets the notes as a numbered list under the code, and without this script
+// they are a plain list.
 (() => {
   const box = document.createElement("div");
   box.className = "code-note-box"; box.id = "code-note-box"; box.setAttribute("role", "tooltip"); box.hidden = true;
@@ -30,7 +30,7 @@
       const part = document.createElement("span"); part.className = "code-note"; part.dataset.note = key;
       range.surroundContents(part);
       if (i === hits.length - 1) part.dataset.number = number;
-      if (!i) { part.tabIndex = 0; part.setAttribute("role", "button"); part.setAttribute("aria-describedby", box.id); }
+      if (!i) { part.dataset.first = number; part.tabIndex = 0; part.setAttribute("role", "button"); part.setAttribute("aria-describedby", box.id); }
       part.addEventListener("mouseenter", () => { if (!held) show(part, note); else clearTimeout(timer); });
       part.addEventListener("mouseleave", () => { if (!held) timer = setTimeout(hide, 120); });
       part.addEventListener("focus", () => { if (part.matches(":focus-visible")) show(part, note); });
@@ -40,24 +40,17 @@
       part.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); press(); } });
     });
   };
-  const root = document.documentElement, switches = [];
-  const setList = (on) => {
-    root.classList.toggle("notes-list", on);
-    switches.forEach((s) => { s.textContent = on ? "Hide the list" : "Show notes as a list"; });
-  };
-  const addSwitch = (code) => {
-    const button = document.createElement("button");
-    button.type = "button"; button.className = "code-notes-switch";
-    button.addEventListener("click", () => {
-      const on = !root.classList.contains("notes-list"), top = button.getBoundingClientRect().top;
-      setList(on);
-      scrollBy({ top: button.getBoundingClientRect().top - top, behavior: "instant" });
-      try { localStorage.setItem("code-notes", on ? "list" : "hover"); } catch {}
-    });
-    code.before(button); switches.push(button);
+  // The number goes after the code, or in front of it when the end of the code doesn't fit on the screen
+  const place = () => {
+    const ends = [...document.querySelectorAll(".code-note[data-number]")];
+    document.querySelectorAll(".code-note.in-front").forEach((p) => p.classList.remove("in-front"));
+    ends.filter((e) => {
+      const pre = e.closest("pre"), r = [...e.getClientRects()].pop();
+      return r && r.right + pre.scrollLeft > pre.getBoundingClientRect().right - 4;
+    }).forEach((e) => parts(e.dataset.note).forEach((p) => p.classList.add("in-front")));
   };
   const start = () => {
-    root.classList.add("notes-js");
+    document.documentElement.classList.add("notes-js");
     document.body.append(box);
     box.addEventListener("mouseenter", () => clearTimeout(timer));
     box.addEventListener("mouseleave", () => { if (!held) timer = setTimeout(hide, 120); });
@@ -75,10 +68,8 @@
         for (let at = pre.textContent.indexOf(code), k = 0; at >= 0; at = pre.textContent.indexOf(code, at + code.length), k++)
           mark(pre, at, at + code.length, `${l}-${i}-${k}`, note, i + 1);
       });
-      addSwitch(list.previousElementSibling);
     });
-    let saved = null; try { saved = localStorage.getItem("code-notes"); } catch {}
-    setList(saved === "list");
+    place(); addEventListener("resize", place); addEventListener("load", place); document.fonts?.ready.then(place);
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();
