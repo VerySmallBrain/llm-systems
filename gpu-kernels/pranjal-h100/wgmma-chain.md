@@ -12,92 +12,124 @@
 
 :::{page} One warpgroup in code: one `wgmma` replaces the `BK_iter` loop
 :number: 4
-:intro: The first block is the main loop of {doc}`gemm_v06_vectorized <../cuda-gemm/rung-5>`, at page 1's sizes. Its pink lines are what one `wgmma` replaces. The second block is the same loop with `wgmma`, and its pink lines are what takes their place. They do all 16 values of K for the whole 64 × 256 block tile. Its `// ...` is where the loader goes.
+:intro: The first block is {doc}`gemm_v06_vectorized <../cuda-gemm/rung-5>`, at page 1's sizes. Its pink lines are what one `wgmma` replaces. The second block is the same kernel with `wgmma`, and its pink lines are what takes their place. They do all 16 values of K for the whole 64 × 256 block tile. The loader and the shared tiles are the same in both. A comment marks each part that is left out.
 
 **CUDA C++**
 
 ```{code-block} cuda
-:emphasize-lines: 7-56
+:emphasize-lines: 19-68
 
-for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
-    load_data_to_shared_memory_transposed_vectorized<T, BN, BM, BK>(
-        A, lda, B, ldb, BKBM_shared, BKBN_shared, NK_iter,
-        cuda_block_linear_thread_idx, M, N, K);
-    __syncthreads();
+template <typename T, size_t BN, size_t BM, size_t BK, size_t WN, size_t WM,
+          size_t TN, size_t TM, size_t NT_PER_WN, size_t NT_PER_WM>
+__global__ void gemm_v06_vectorized(
+    size_t M, size_t N, size_t K, T alpha, T const* A, size_t lda,
+    T const* B, size_t ldb, T beta, T* C, size_t ldc)
+{
+    // ... sizes and thread indices
+
+    __shared__ T BKBM_shared[BK][BM];
+    __shared__ T BKBN_shared[BK][BN];
+    // ... TMTN_acc and the register caches
+
+    for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
+        load_data_to_shared_memory_transposed_vectorized<T, BN, BM, BK>(
+            A, lda, B, ldb, BKBM_shared, BKBN_shared, NK_iter,
+            cuda_block_linear_thread_idx, M, N, K);
+        __syncthreads();
 
 #pragma unroll
-    for (size_t BK_iter{0U}; BK_iter < BK; ++BK_iter) {
+        for (size_t BK_iter{0U}; BK_iter < BK; ++BK_iter) {
 #pragma unroll
-        for (size_t NLM_iter{0U}; NLM_iter < NLM_PER_WM; ++NLM_iter) {
-            size_t const cuda_block_row_idx{
-                cuda_block_row_warp_idx * WM +
-                NLM_iter * LM +
-                layer_row_thread_idx * TM};
+            for (size_t NLM_iter{0U}; NLM_iter < NLM_PER_WM; ++NLM_iter) {
+                size_t const cuda_block_row_idx{
+                    cuda_block_row_warp_idx * WM +
+                    NLM_iter * LM +
+                    layer_row_thread_idx * TM};
 
 #pragma unroll
-            for (size_t TM_vec_iter{0U}; TM_vec_iter < NV_PER_TM;
-                 ++TM_vec_iter) {
-                *reinterpret_cast<int4*>(
-                    &TM_reg_cache[NLM_iter][TM_vec_iter * NE_PER_VEC]) =
-                    *reinterpret_cast<int4 const*>(&BKBM_shared[BK_iter]
-                        [cuda_block_row_idx + TM_vec_iter * NE_PER_VEC]);
+                for (size_t TM_vec_iter{0U}; TM_vec_iter < NV_PER_TM;
+                     ++TM_vec_iter) {
+                    *reinterpret_cast<int4*>(
+                        &TM_reg_cache[NLM_iter][TM_vec_iter * NE_PER_VEC]) =
+                        *reinterpret_cast<int4 const*>(&BKBM_shared[BK_iter]
+                            [cuda_block_row_idx + TM_vec_iter * NE_PER_VEC]);
+                }
             }
-        }
-#pragma unroll
-        for (size_t NLN_iter{0U}; NLN_iter < NLN_PER_WN; ++NLN_iter) {
-            size_t const cuda_block_col_idx{
-                cuda_block_col_warp_idx * WN +
-                NLN_iter * LN +
-                layer_col_thread_idx * TN};
-
-#pragma unroll
-            for (size_t TN_vec_iter{0U}; TN_vec_iter < NV_PER_TN;
-                 ++TN_vec_iter) {
-                *reinterpret_cast<int4*>(
-                    &TN_reg_cache[NLN_iter][TN_vec_iter * NE_PER_VEC]) =
-                    *reinterpret_cast<int4 const*>(&BKBN_shared[BK_iter]
-                        [cuda_block_col_idx + TN_vec_iter * NE_PER_VEC]);
-            }
-        }
-#pragma unroll
-        for (size_t NLM_iter{0U}; NLM_iter < NLM_PER_WM; ++NLM_iter) {
 #pragma unroll
             for (size_t NLN_iter{0U}; NLN_iter < NLN_PER_WN; ++NLN_iter) {
+                size_t const cuda_block_col_idx{
+                    cuda_block_col_warp_idx * WN +
+                    NLN_iter * LN +
+                    layer_col_thread_idx * TN};
+
 #pragma unroll
-                for (size_t TM_iter{0U}; TM_iter < TM; ++TM_iter) {
+                for (size_t TN_vec_iter{0U}; TN_vec_iter < NV_PER_TN;
+                     ++TN_vec_iter) {
+                    *reinterpret_cast<int4*>(
+                        &TN_reg_cache[NLN_iter][TN_vec_iter * NE_PER_VEC]) =
+                        *reinterpret_cast<int4 const*>(&BKBN_shared[BK_iter]
+                            [cuda_block_col_idx + TN_vec_iter * NE_PER_VEC]);
+                }
+            }
 #pragma unroll
-                    for (size_t TN_iter{0U}; TN_iter < TN; ++TN_iter) {
-                        TMTN_acc[NLM_iter][NLN_iter][TM_iter][TN_iter] +=
-                            TM_reg_cache[NLM_iter][TM_iter] *
-                            TN_reg_cache[NLN_iter][TN_iter];
+            for (size_t NLM_iter{0U}; NLM_iter < NLM_PER_WM; ++NLM_iter) {
+#pragma unroll
+                for (size_t NLN_iter{0U}; NLN_iter < NLN_PER_WN; ++NLN_iter) {
+#pragma unroll
+                    for (size_t TM_iter{0U}; TM_iter < TM; ++TM_iter) {
+#pragma unroll
+                        for (size_t TN_iter{0U}; TN_iter < TN; ++TN_iter) {
+                            TMTN_acc[NLM_iter][NLN_iter][TM_iter][TN_iter] +=
+                                TM_reg_cache[NLM_iter][TM_iter] *
+                                TN_reg_cache[NLN_iter][TN_iter];
+                        }
                     }
                 }
             }
         }
+        __syncthreads();
     }
-    __syncthreads();
+
+    // ... write TMTN_acc to C
 }
 ```
 
 **With `wgmma`**
 
 ```{code-block} cuda
-:emphasize-lines: 5-8
+:emphasize-lines: 19-22
 
-for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
-    // ...
-    __syncthreads();
+template <typename T, size_t BN, size_t BM, size_t BK, size_t WN, size_t WM,
+          size_t TN, size_t TM, size_t NT_PER_WN, size_t NT_PER_WM>
+__global__ void gemm_v06_vectorized(
+    size_t M, size_t N, size_t K, T alpha, T const* A, size_t lda,
+    T const* B, size_t ldb, T beta, T* C, size_t ldc)
+{
+    // ... sizes and thread indices
 
-    warpgroup_arrive();
-    wgmma<BN, 1, 1, 1, 0, 0>(TMTN_acc, &BMBK_shared[0][0], &BNBK_shared[0][0]);
-    warpgroup_commit_batch();
-    warpgroup_wait();
+    __shared__ T BKBM_shared[BK][BM];
+    __shared__ T BKBN_shared[BK][BN];
+    // ... TMTN_acc
 
-    __syncthreads();
+    for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
+        load_data_to_shared_memory_transposed_vectorized<T, BN, BM, BK>(
+            A, lda, B, ldb, BKBM_shared, BKBN_shared, NK_iter,
+            cuda_block_linear_thread_idx, M, N, K);
+        __syncthreads();
+
+        warpgroup_arrive();
+        wgmma<BN, 1, 1, 1, 1, 1>(TMTN_acc, &BKBM_shared[0][0], &BKBN_shared[0][0]);
+        warpgroup_commit_batch();
+        warpgroup_wait();
+
+        __syncthreads();
+    }
+
+    // ... write TMTN_acc to C
 }
 ```
 
-**The shared tiles are turned round.** `BKBM_shared[BK][BM]` becomes `BMBK_shared[BM][BK]`, and B becomes `BNBK_shared[BN][BK]`, so the 16 values of K for one row sit side by side. `wgmma` is told how they are stored through a descriptor. Pranjal's `make_smem_desc` describes tiles that are 64 values of K wide, so a tile that is 16 wide needs its own.
+**Both kernels load and store the tiles the same way.** This is a step between your CUDA C++ kernel and Pranjal's, so only the multiplying changes. The loader still fills `BKBM_shared[BK][BM]` and `BKBN_shared[BK][BN]`, with the values for M or N side by side, and `wgmma` can read them like that. The last two numbers in `wgmma<BN, 1, 1, 1, 1, 1>` say how each tile is stored, one for A and one for B: 1 means M or N side by side, and 0 means K side by side. In Pranjal's kernel, TMA stores both tiles the other way round, as `BMBK_shared` and `BNBK_shared`, so he has 0 for both. `wgmma` also needs the pieces of each tile in a set order, the swizzle on page 3, and this loader doesn't do that. So this step shows what gets replaced, but it wouldn't run as it is.
 
 **The accumulators keep their size but not their layout.** `TMTN_acc[1][4][8][4]` becomes `TMTN_acc[16][8]`. Both are 128 floats per thread, but the hardware decides which outputs they are. In CUDA C++, each warp gets a 64 × 64 square of the block tile. With `wgmma`, each warp gets a strip of 16 × 256, and every thread holds 8 outputs in each of the 16 layers. So writing C needs a different index formula.
 
