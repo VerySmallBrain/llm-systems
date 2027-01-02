@@ -184,8 +184,8 @@ for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
         #pragma unroll
         for (int bk = 0; bk < BK; bk += 64) {
             #pragma unroll
-            for (int k_it = 0; k_it < 64/WGMMA_K; ++k_it) {
-                wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[k_it*WGMMA_K], &wgmma_BNBK_shared[k_it*WGMMA_K]);
+            for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
             }
             wgmma_BMBK_shared += 64*BM;
             wgmma_BNBK_shared += 64*BN;
@@ -205,7 +205,7 @@ for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
 
 **The second loop multiplies, and `wg_idx` picks the rows.** All 256 threads of the other two warpgroups run it. `wait(&full[qidx], p)` takes the place of your first `__syncthreads()`, and lets them through once the K tile has arrived. In CUDA C++, a thread reads A starting at row `cuda_block_row_warp_idx * WM + NLM_iter * LM + layer_row_thread_idx * TM`. Only the first of those three jumps is left: `wgmma_BMBK_shared` starts at row `wg_idx * 64`, and `wg_idx` is 0 or 1, just like `cuda_block_row_warp_idx`. The other two are gone because one `wgmma` covers all 64 rows, and the hardware shares them out between the threads. `wgmma_BNBK_shared` doesn't use `wg_idx`, because both warpgroups need all 256 columns. The `m_it` loop is another way to cover 128 rows, with one warpgroup doing both halves in turn. Here each half has its own warpgroup, so it runs once.
 
-**`k_it` takes the place of `BK_iter`.** `BK_iter` goes through the K tile 1 value at a time, in 64 passes. `k_it` goes through it 16 values at a time, in 4 passes, and each pass is one `wgmma`. `warpgroup_commit_batch()` puts all 4 in one group, so there is one `warpgroup_wait()` for all of them. Then `arrive_cluster` on `empty[qidx]` takes the place of your second `__syncthreads()`: it says that this warpgroup has finished with the K tile. The `bk` loop around `k_it` is for K tiles longer than 64. Here `BK` is 64, so it runs once, and the two `+=` lines have no second pass to move on to.
+**`BK_wgmma_iter` takes the place of `BK_iter`.** `BK_iter` goes through the K tile 1 value at a time, in 64 passes. `BK_wgmma_iter` goes through it 16 values at a time, in 4 passes, and each pass is one `wgmma`. `warpgroup_commit_batch()` puts all 4 in one group, so there is one `warpgroup_wait()` for all of them. Then `arrive_cluster` on `empty[qidx]` takes the place of your second `__syncthreads()`: it says that this warpgroup has finished with the K tile. The `bk` loop around `BK_wgmma_iter` is for K tiles longer than 64. Here `BK` is 64, so it runs once, and the two `+=` lines have no second pass to move on to.
 
 **`ScaleD = 0` replaces setting `TMTN_acc` to zero.** Here it is never set to zero. Instead, `ScaleD`, the second number in `wgmma<WGMMA_N, 1, 1, 1, 0, 0>`, tells each `wgmma` what to do with it. With 1, it adds to `TMTN_acc`, like `+=`. With 0, it overwrites it, like `=`. Only the very first `wgmma` of a block tile needs the 0, and the number is fixed when the code is compiled. So Pranjal writes the first K tile out separately, just before this loop, which is why the loop starts at `NK_iter = 1`.
 :::
@@ -310,8 +310,8 @@ if (wg_idx == 0) {
                 {
                     wgmma<WGMMA_N, 0, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[0], &wgmma_BNBK_shared[0]);
                     #pragma unroll
-                    for (int k_it = 1; k_it < 64/WGMMA_K; ++k_it) {
-                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[k_it*WGMMA_K], &wgmma_BNBK_shared[k_it*WGMMA_K]);
+                    for (int BK_wgmma_iter = 1; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
                     }
                     wgmma_BMBK_shared += 64*BM;
                     wgmma_BNBK_shared += 64*BN;
@@ -319,8 +319,8 @@ if (wg_idx == 0) {
                 #pragma unroll
                 for (int bk = 64; bk < BK; bk += 64) {
                     #pragma unroll
-                    for (int k_it = 0; k_it < 64/WGMMA_K; ++k_it) {
-                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[k_it*WGMMA_K], &wgmma_BNBK_shared[k_it*WGMMA_K]);
+                    for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
                     }
                     wgmma_BMBK_shared += 64*BM;
                     wgmma_BNBK_shared += 64*BN;
@@ -342,8 +342,8 @@ if (wg_idx == 0) {
                 #pragma unroll
                 for (int bk = 0; bk < BK; bk += 64) {
                     #pragma unroll
-                    for (int k_it = 0; k_it < 64/WGMMA_K; ++k_it) {
-                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[k_it*WGMMA_K], &wgmma_BNBK_shared[k_it*WGMMA_K]);
+                    for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
                     }
                     wgmma_BMBK_shared += 64*BM;
                     wgmma_BNBK_shared += 64*BN;

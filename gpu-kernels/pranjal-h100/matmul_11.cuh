@@ -445,8 +445,8 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
                     {
                         wgmma<WGMMA_N, 0, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[0], &wgmma_BNBK_shared[0]);
                         #pragma unroll
-                        for (int k_it = 1; k_it < 64/WGMMA_K; ++k_it) {
-                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[k_it*WGMMA_K], &wgmma_BNBK_shared[k_it*WGMMA_K]);
+                        for (int BK_wgmma_iter = 1; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
                         }
                         wgmma_BMBK_shared += 64*BM;
                         wgmma_BNBK_shared += 64*BN;
@@ -454,8 +454,8 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
                     #pragma unroll
                     for (int bk = 64; bk < BK; bk += 64) {
                         #pragma unroll
-                        for (int k_it = 0; k_it < 64/WGMMA_K; ++k_it) {
-                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[k_it*WGMMA_K], &wgmma_BNBK_shared[k_it*WGMMA_K]);
+                        for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
                         }
                         wgmma_BMBK_shared += 64*BM;
                         wgmma_BNBK_shared += 64*BN;
@@ -477,8 +477,8 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
                     #pragma unroll
                     for (int bk = 0; bk < BK; bk += 64) {
                         #pragma unroll
-                        for (int k_it = 0; k_it < 64/WGMMA_K; ++k_it) {
-                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[k_it*WGMMA_K], &wgmma_BNBK_shared[k_it*WGMMA_K]);
+                        for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
                         }
                         wgmma_BMBK_shared += 64*BM;
                         wgmma_BNBK_shared += 64*BN;

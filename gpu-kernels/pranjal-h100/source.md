@@ -35,6 +35,7 @@ The rest, such as `qidx`, `p`, `full`, `empty` and `rank_m`, have nothing to mat
 |---|---|---|
 | `tid` | `warpgroup_linear_thread_idx` | a thread's place in its warpgroup, counted straight through from 0 to 127. It is one level up from `warp_linear_thread_idx` |
 | `B_WG_M` | `WGM` | how many rows one warpgroup covers: `BM / 2 = 64`. It is one level up from `WM` |
+| `k_it` | `BK_wgmma_iter` | goes through `BK` one `wgmma` at a time, so 16 values of K at a time. `BK_iter` goes through it 1 value at a time |
 | `wgmma_sA`, `wgmma_sB` | `wgmma_BMBK_shared`, `wgmma_BNBK_shared` | where one `wgmma` starts in the tiles of A and B |
 
 **How the change was checked.** Both files were compiled for the H100 (`sm_90a`) with NVIDIA's `nvcc` 13.5, and the machine code is identical, byte for byte. It hasn't been run on a GPU.
