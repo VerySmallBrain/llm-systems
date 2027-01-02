@@ -12,7 +12,7 @@
 
 :::{page} One warpgroup in code: one `wgmma` replaces the `BK_iter` loop
 :number: 4
-:intro: The first block is the main loop of {doc}`gemm_v06_vectorized <../cuda-gemm/rung-5>`, with a 64 × 256 block tile and `BK = 16`. Its pink lines are what one `wgmma` replaces. The second block is the same loop with `wgmma`, and its pink lines are what takes their place. They do all 16 values of K for the whole 64 × 256 block tile. Its `// ...` is where the loader goes.
+:intro: The first block is the main loop of {doc}`gemm_v06_vectorized <../cuda-gemm/rung-5>`, at page 1's sizes. Its pink lines are what one `wgmma` replaces. The second block is the same loop with `wgmma`, and its pink lines are what takes their place. They do all 16 values of K for the whole 64 × 256 block tile. Its `// ...` is where the loader goes.
 
 **CUDA C++**
 
@@ -113,7 +113,7 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
 :target: ../../_images/tma-chain.svg
 ```
 
-**How many threads load the K tile in CUDA C++?** Start from one warpgroup of 128 threads, which covers a 64 × 256 block tile. Here M has doubled, so there are 2 warpgroups, which is 8 warps, or 256 threads. `BK` has gone up 4 times, but that adds more passes, not more threads.
+**How many threads load the K tile in CUDA C++?** Start from page 1, where one warpgroup of 128 threads covers a 64 × 256 block tile. Here M has doubled, so there are 2 warpgroups, which is 8 warps, or 256 threads. `BK` has gone up 4 times, but that adds more passes, not more threads.
 
 **The sizes give the same answer.** The block tile has $128 \times 256 = 2^{15}$ outputs. The register tile is $8 \times 4 = 2^5$, but each thread holds 4 layers of it, so that's $2^7$ outputs per thread. $2^{15} / 2^7 = 2^8 = 256$ threads.
 
@@ -122,7 +122,7 @@ for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
 
 :::{page} Two warpgroups in code: TMA loads, 8 `wgmma` multiply
 :number: 5
-:intro: With `BM = 64` and `BK = 16`, the K tile took one `wgmma`. Here `BM = 128` and `BK = 64`, so it takes 8 of the same `wgmma`: 2 down M and 4 along K. `cuda_block_row_warp_idx` is now 0 or 1, and picks the upper or lower 64 rows. Pranjal's code uses your names where there is one, such as `NK_iter` and `TMTN_acc` ({doc}`all the changes <source>`). Blue is the loading and pink is the multiplying. The `// ...` is the pink loops from page 4.
+:intro: On page 1, with `BM = 64` and `BK = 16`, the K tile took one `wgmma`. Here `BM = 128` and `BK = 64`, so it takes 8 of the same `wgmma`: 2 down M and 4 along K. `cuda_block_row_warp_idx` is now 0 or 1, and picks the upper or lower 64 rows. Pranjal's code uses your names where there is one, such as `NK_iter` and `TMTN_acc` ({doc}`all the changes <source>`). Blue is the loading and pink is the multiplying. The `// ...` is the pink loops from page 4.
 
 **CUDA C++**
 
