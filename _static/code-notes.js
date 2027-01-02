@@ -24,7 +24,7 @@
   const mark = (pre, from, to, key, note, number) => {
     const walk = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT), hits = [];
     for (let at = 0, n; (n = walk.nextNode()); at += n.length)
-      if (at < to && at + n.length > from) hits.push([n, Math.max(0, from - at), Math.min(n.length, to - at)]);
+      if (at < to && at + n.length > from && n.textContent.slice(Math.max(0, from - at), to - at).trim()) hits.push([n, Math.max(0, from - at), Math.min(n.length, to - at)]);
     hits.forEach(([n, a, b], i) => {
       const range = document.createRange(); range.setStart(n, a); range.setEnd(n, b);
       const part = document.createElement("span"); part.className = "code-note"; part.dataset.note = key;
@@ -65,8 +65,12 @@
         item.dataset.number = i + 1;
         const code = item.querySelector("code").textContent, more = item.nextElementSibling;
         const note = `<div>${item.querySelector(".code-note-text").innerHTML}</div>` + (more?.classList.contains("code-note-more") ? more.innerHTML : "");
-        for (let at = pre.textContent.indexOf(code), k = 0; at >= 0; at = pre.textContent.indexOf(code, at + code.length), k++)
-          mark(pre, at, at + code.length, `${l}-${i}-${k}`, note, i + 1);
+        const [head, tail] = code.split(" ... "), text = pre.textContent;  // "first line ... last line" marks both and what is between
+        for (let at = text.indexOf(head), k = 0, end; at >= 0; at = text.indexOf(head, end), k++) {
+          end = tail ? text.indexOf(tail, at + head.length) + tail.length : at + head.length;
+          if (tail && end < at + head.length) break;
+          mark(pre, at, end, `${l}-${i}-${k}`, note, i + 1);
+        }
       });
     });
     place(); addEventListener("resize", place); addEventListener("load", place); document.fonts?.ready.then(place);

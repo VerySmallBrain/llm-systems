@@ -1,5 +1,6 @@
 """Notes on code, for Sphinx. Straight after a code block, write one "code | note" a line in a "notes" block.
 Indented lines under a note belong to it, and can hold more paragraphs or a table.
+For a note on several lines, write the first and the last with " ... " between them.
 code-notes.js opens each note on hover or tap, or shows them all as a numbered list. Paper gets the list."""
 from docutils import nodes
 from docutils.parsers.rst import Directive
@@ -41,7 +42,9 @@ def check(app, doctree):
         for item in notes.children:
             if not isinstance(item, nodes.paragraph):
                 continue
-            if not isinstance(before, nodes.literal_block) or item[0].astext() not in before.astext():
+            head, _, tail = item[0].astext().partition(" ... ")
+            after = before.astext().partition(head)[2] if isinstance(before, nodes.literal_block) and head in before.astext() else None
+            if after is None or tail not in after:
                 logging.getLogger(__name__).warning("no code just above this note says %r", item[0].astext(), location=notes)
 
 

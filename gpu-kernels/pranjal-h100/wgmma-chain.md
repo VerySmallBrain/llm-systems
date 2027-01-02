@@ -380,7 +380,7 @@ wgmma_BMBK_shared += 64*BM; | **This skips to the next piece of the tile, when `
 
 :::{page} The schedule: each block works through a list of tiles
 :number: 7
-:intro: So far, a block computed one tile of C. In CUDA C++, that is all it ever does. Here it gets a list of tiles and works through them one by one. The code is page 6's again, with the new lines in green.
+:intro: So far, a block computed one tile of C. In CUDA C++, that is all it ever does. Here it gets a list of tiles and works through them one by one. The code is page 6's again, with the new lines in green. What page 6 already covered is left out, and a comment marks each gap.
 
 **CUDA C++**
 
@@ -393,9 +393,12 @@ gemm_v05_vectorized<T, BN, BM, BK, TN, TM>
         M, N, K, *alpha, A, lda, B, ldb, *beta, C, ldc);
 ```
 
-**Pranjal's `Schedule`** (lines [309–332](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L309-L332))
+**Pranjal's `Schedule` and kernel, with your names** (lines [309–332](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L309-L332) and [343–533](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L343-L533))
 
 ```{code-block} cuda
+:class: new
+:emphasize-lines: 1-24,34,36-39,41,50,52-54,62-69,74,81-84,93
+
 template<int NUM_SM, int BM, int BN, int TM, int TN>
 struct Schedule<2, NUM_SM, BM, BN, TM, TN> {
     int it;
@@ -420,150 +423,75 @@ struct Schedule<2, NUM_SM, BM, BN, TM, TN> {
         return true;
     }
 };
-```
 
-**Pranjal's kernel, with your names** (lines [356–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L356-L490). The `// ...` is where C is written, which comes later)
+// ... struct SMem: one block's shared memory, with room for this list
 
-```{code-block} cuda
-:class: new
-:emphasize-lines: 1,3-6,8,22,24-26,35-42,66,78-81,137
+template<int BM, int BN, int BK, int NUM_THREADS, int QSIZE, int NUM_SM, int CLUSTER_M, int CLUSTER_N>
+__global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CLUSTER_N, 1, 1)
+matmulKernel11(int M, int N, int K, const __grid_constant__ CUtensorMap tensorMapC,
+               const __grid_constant__ CUtensorMap tensorMapA,
+               const __grid_constant__ CUtensorMap tensorMapB, int* dspace) {
+    // ... sizes, and pointers into shared memory
+    int *space = s.space;
 
-int *space = s.space;
+    uint32_t rank;
+    asm volatile("mov.u32 %0, %clusterid.x;\n" : "=r"(rank) :);
+    // Load schedule for this SM
+    if (threadIdx.x < SPACE_LEN) space[threadIdx.x] = dspace[rank*SPACE_LEN+threadIdx.x];
 
-uint32_t rank;
-asm volatile("mov.u32 %0, %clusterid.x;\n" : "=r"(rank) :);
-// Load schedule for this SM
-if (threadIdx.x < SPACE_LEN) space[threadIdx.x] = dspace[rank*SPACE_LEN+threadIdx.x];
+    const int NK = K / BK;
+    int wg_idx = threadIdx.x / 128;
+    int warpgroup_linear_thread_idx = threadIdx.x % 128;
 
-const int NK = K / BK;
-int wg_idx = threadIdx.x / 128;
-int warpgroup_linear_thread_idx = threadIdx.x % 128;
-
-if (threadIdx.x == 0) {
-    for (int i = 0; i < QSIZE; ++i) {
-        init_barrier(&full[i], 0, 1);
-        init_barrier(&empty[i], 0, num_consumers*CLUSTERS);
-    }
-}
-asm volatile("barrier.cluster.arrive;\n" : :);
-asm volatile("barrier.cluster.wait;\n" : :);
+    // ... set up the barriers full and empty (page 6)
+    asm volatile("barrier.cluster.arrive;\n" : :);
+    asm volatile("barrier.cluster.wait;\n" : :);
 
 
-Schedule<2, NUM_SM/CLUSTERS, BM*CLUSTER_M, BN*CLUSTER_N, 16/CLUSTER_M, 8/CLUSTER_N> schedule(M, N, rank, &space[0]);
+    Schedule<2, NUM_SM/CLUSTERS, BM*CLUSTER_M, BN*CLUSTER_N, 16/CLUSTER_M, 8/CLUSTER_N> schedule(M, N, rank, &space[0]);
 
-asm volatile("mov.u32 %0, %cluster_ctarank;\n" : "=r"(rank) :);
-uint32_t rank_m = rank / CLUSTER_N;
-uint32_t rank_n = rank % CLUSTER_N;
+    asm volatile("mov.u32 %0, %cluster_ctarank;\n" : "=r"(rank) :);
+    uint32_t rank_m = rank / CLUSTER_N;
+    uint32_t rank_n = rank % CLUSTER_N;
 
-// Producer
-if (wg_idx == 0) {
-    constexpr int num_regs = (num_consumers <= 2 ? 24 : 32);
-    warpgroup_reg_dealloc<num_regs>();
-    if (warpgroup_linear_thread_idx == 0) {
+    // Producer
+    if (wg_idx == 0) {
+        // ... give registers back (page 6)
+        if (warpgroup_linear_thread_idx == 0) {
+            int p = 0;
+            int qidx = 0;
+            uint32_t col_mask = 0;
+            for (int i = 0; i < CLUSTER_M; ++i) {
+                col_mask |= (1 << (i * CLUSTER_N));
+            }
+            int grid_row_cuda_block_idx, grid_col_cuda_block_idx;
+            while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) {
+                grid_col_cuda_block_idx = grid_col_cuda_block_idx * CLUSTER_N + rank_n;
+                grid_row_cuda_block_idx = grid_row_cuda_block_idx * CLUSTER_M + rank_m;
+
+                for (int NK_iter = 0; NK_iter < NK; ++NK_iter, ++qidx) {
+                    // ... load this K tile of A and B (page 6)
+                }
+            }
+        }
+    } else {
+        // ... take more registers, and arrive on every empty barrier (page 6)
+        float TMTN_acc[WGM/WGMMA_M][WGMMA_N/16][8];
         int p = 0;
         int qidx = 0;
-        uint32_t col_mask = 0;
-        for (int i = 0; i < CLUSTER_M; ++i) {
-            col_mask |= (1 << (i * CLUSTER_N));
-        }
         int grid_row_cuda_block_idx, grid_col_cuda_block_idx;
         while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) {
             grid_col_cuda_block_idx = grid_col_cuda_block_idx * CLUSTER_N + rank_n;
             grid_row_cuda_block_idx = grid_row_cuda_block_idx * CLUSTER_M + rank_m;
-
-            for (int NK_iter = 0; NK_iter < NK; ++NK_iter, ++qidx) {
-                if (qidx == QSIZE) { qidx = 0; p ^= 1;}
-                wait(&empty[qidx], p);
-
-                expect_bytes(&full[qidx], (BK*BN+BK*BM)*sizeof(bf16));
-                if constexpr (CLUSTER_N > 1) {
-                    uint32_t mask = ((1 << CLUSTER_N) - 1) << (rank_m * CLUSTER_N);
-                    if (rank_n == 0) {
-                        load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM, mask);
-                    }
-                } else {
-                    load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM);
-                }
-
-                if constexpr (CLUSTER_M > 1) {
-                    if (rank_m == 0) {
-                        load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN, col_mask << rank_n);
-                    }
-                } else {
-                    load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN);
-                }
+            {
+                // ... multiply the first K tile (page 6)
+                ++qidx;
             }
-        }
-    }
-} else {
-    constexpr int num_regs = (num_consumers == 1 ? 256 : (num_consumers == 2 ? 240 : 160));
-    warpgroup_reg_alloc<num_regs>();
-    float TMTN_acc[WGM/WGMMA_M][WGMMA_N/16][8];
-    --wg_idx;
-    for (int qidx = 0; qidx < QSIZE; ++qidx) {
-        if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
-    }
-    int p = 0;
-    int qidx = 0;
-    int grid_row_cuda_block_idx, grid_col_cuda_block_idx;
-    while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) {
-        grid_col_cuda_block_idx = grid_col_cuda_block_idx * CLUSTER_N + rank_n;
-        grid_row_cuda_block_idx = grid_row_cuda_block_idx * CLUSTER_M + rank_m;
-        {
-            if (qidx == QSIZE) {qidx = 0; p ^= 1; };
-            wait(&full[qidx], p);
-            warpgroup_arrive();
-            #pragma unroll
-            for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
-                bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
-                bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
-                {
-                    wgmma<WGMMA_N, 0, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[0], &wgmma_BNBK_shared[0]);
-                    #pragma unroll
-                    for (int BK_wgmma_iter = 1; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
-                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
-                    }
-                    wgmma_BMBK_shared += 64*BM;
-                    wgmma_BNBK_shared += 64*BN;
-                }
-                #pragma unroll
-                for (int bk = 64; bk < BK; bk += 64) {
-                    #pragma unroll
-                    for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
-                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
-                    }
-                    wgmma_BMBK_shared += 64*BM;
-                    wgmma_BNBK_shared += 64*BN;
-                }
+            for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
+                // ... multiply this K tile (page 6)
             }
-            warpgroup_commit_batch();
-            warpgroup_wait();
-            if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
-            ++qidx;
+            // ... write the finished block tile to C (a later page)
         }
-        for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
-            if (qidx == QSIZE) {qidx = 0; p ^= 1; };
-            wait(&full[qidx], p);
-            warpgroup_arrive();
-            #pragma unroll
-            for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
-                bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
-                bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
-                #pragma unroll
-                for (int bk = 0; bk < BK; bk += 64) {
-                    #pragma unroll
-                    for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
-                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
-                    }
-                    wgmma_BMBK_shared += 64*BM;
-                    wgmma_BNBK_shared += 64*BN;
-                }
-            }
-            warpgroup_commit_batch();
-            warpgroup_wait();
-            if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
-        }
-        // ...
     }
 }
 ```
@@ -584,8 +512,25 @@ if (threadIdx.x < SPACE_LEN) space[threadIdx.x] = dspace[rank*SPACE_LEN+threadId
 
   **Both blocks of a pair read the same addresses.** They have the same `rank`, and each numbers its own threads from 0. So they read identical global memory addresses, and each fills its own shared memory.
 Schedule<2, NUM_SM/CLUSTERS, BM*CLUSTER_M, BN*CLUSTER_N, 16/CLUSTER_M, 8/CLUSTER_N> | **The tiles follow a Hilbert curve, so that SMs can share loads through the L2 cache.** On the CPU, before the kernel starts, [`createHilbert`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L563-L598) walks once along a curve that visits every 256 × 256 tile of C ({doc}`drawn on the Scheduler page <scheduler>`), and deals the tiles out to the 64 pairs like cards. So the first 64 on the curve run at about the same time, then the next 64, for 4 rounds. At this size, each round is an 8 × 8 square of tiles. The 8 in a row need the same rows of A, and the 8 in a column need the same columns of B. Pairs can't reach each other's shared memory, but all 128 SMs load through the one L2 cache. So once one SM has brought a tile of A or B in from global memory, the others can get it from L2, if they ask before it is pushed out. The 4 tiles on one SM are far apart, but that doesn't matter: a block loads new tiles of A and B for every tile of C anyway.
-while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) | **A block works through 4 tiles of C, not one.** In CUDA C++, each block computes the one tile that `blockIdx` points to, and then it ends. So a 4096 × 4096 C takes 32 × 16 = 512 blocks. Pranjal launches [128](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L608) and keeps them running, which is called a persistent kernel. Each has one of the H100's 132 SMs to itself, because one block takes nearly all of an SM's registers and shared memory. Each block goes round the `while` loop 4 times. Each time, `schedule.next` picks the tile of C in place of `blockIdx`, and `NK_iter` goes through all 64 K tiles for it.
-grid_row_cuda_block_idx = grid_row_cuda_block_idx * CLUSTER_M + rank_m; | **Each pair of blocks has one list of 4 tiles, and splits each tile in two.** The 128 blocks run as 64 pairs, called clusters. Each number in a list is a 256 × 256 tile of C: one block computes its upper 128 rows, the other its lower 128. So each block, on its own SM, computes 4 block tiles of 128 × 256, and together the pairs cover all 64 × 4 × 2 = 512. `rank` first says which pair this is, to find its list. It is then set again to say which block of the pair this is, 0 or 1, and here `rank_m` is the same number. Take pair 0's second tile, at row 0 and column 8. `grid_row_cuda_block_idx * CLUSTER_M + rank_m` is 0 for one block and 1 for the other, so they compute rows 0 to 127 and 128 to 255 of C. `grid_col_cuda_block_idx` is 8 for both, so they need the same tile of B, and one copy can go to both. `col_mask` says which blocks get it, with one bit each.
+%cluster_ctarank | **`rank` is set again, to say which block this is.** It first said which pair this is, to find its list. Now it is 0 or 1, for the two blocks of the pair, and here `rank_m` is the same number.
+while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) | **A block works through 4 tiles of C, not one.** In CUDA C++, each block computes the one tile that `blockIdx` points to, and then it ends. So a 4096 × 4096 C takes 32 × 16 = 512 blocks. Pranjal launches [128](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L608) and keeps them running, which is called a persistent kernel. Each has one of the H100's 132 SMs to itself, because one block takes nearly all of an SM's registers and shared memory. Each block goes round the `while` loop 4 times. Each time, `schedule.next` picks a tile of C for the pair, and the two lines under it turn that into this block's own tile, in place of `blockIdx`. Then `NK_iter` goes through all 64 K tiles for it.
+grid_col_cuda_block_idx = grid_col_cuda_block_idx * CLUSTER_N + rank_n; ... grid_row_cuda_block_idx = grid_row_cuda_block_idx * CLUSTER_M + rank_m; | **The list gives a tile for the pair. These two lines turn it into a tile for this block.** Each number in the list is a cluster tile, 256 × 256 of C, not a block tile. Both blocks of a pair have the same list, so `schedule.next` gives both of them the same row and column. But one block computes only 128 × 256. Without these lines, both blocks would compute the same block tile, and in the wrong place.
+
+  Multiplying by `CLUSTER_M` and `CLUSTER_N` gives the top left block tile of the cluster tile. Adding `rank_m` and `rank_n` then steps to this block's own. Take the last tile in pair 0's list, at row 15 and column 7:
+
+  | | Upper block | Lower block |
+  |---|---|---|
+  | From the list | row 15, column 7 | row 15, column 7 |
+  | Row: `* CLUSTER_M + rank_m` | 15 × 2 + 0 = 30 | 15 × 2 + 1 = 31 |
+  | Column: `* CLUSTER_N + rank_n` | 7 × 1 + 0 = 7 | 7 × 1 + 0 = 7 |
+  | Rows of C | 3840 to 3967 | 3968 to 4095 |
+  | Columns of C | 1792 to 2047 | 1792 to 2047 |
+
+  **Only the row changes, because the pair is split along M.** `CLUSTER_M` is 2 and `CLUSTER_N` is 1: two blocks down, one across. The column line is there for clusters that are split along N too. Here both blocks keep the same column, so they need the same tile of B, and one copy can go to both. `col_mask` says which blocks get it, with one bit each.
+
+  **The threads don't have to be synced to agree on a tile.** The loading thread and all 256 multiplying threads run these lines themselves. They read the same list in the same order, and `rank` says which block this is, not which thread, so they all get the same answer. Only two of them ever use it: thread 0, to load the right parts of A and B, and thread 128, to write the finished block tile to C. A `wgmma` never sees which tile of C it is for. Its warpgroup waits on `full[qidx]`, and then multiplies whatever the loader put there.
+
+  **Together, the pairs cover all of C.** The 128 blocks run as 64 pairs, called clusters. Each block, on its own SM, computes 4 block tiles of 128 × 256, which makes 64 × 4 × 2 = 512.
 float TMTN_acc[WGM/WGMMA_M][WGMMA_N/16][8]; | **The block stays, so the loader can start on the next tile early.** Each multiplying thread still computes 128 outputs of a block tile, as in CUDA C++, where they are 4 layers of 8 × 4. But there, an SM gets its next tile when the GPU starts a new block on it, and a new block has nothing in shared memory yet. Here, the same block stays and asks `schedule.next`, so each thread computes 4 × 128 = 512 outputs, reusing the same `TMTN_acc`. The loader can already be loading for the next tile of C while the other two warpgroups are still multiplying, and `qidx` and `p` just carry on.
 ```
 :::
