@@ -1,6 +1,6 @@
 # From CUDA C++ to `wgmma`
 
-<p class="map-key page-tabs"><a href="#page-1">1. Drawing: one wgmma</a> <a class="shade-pink" href="#page-2">2. Its code</a> <a href="#page-3">3. Drawing: 8 wgmma and TMA</a> <a class="shade-pink" href="#page-4">4. Multiplying</a> <a class="shade-blue" href="#page-5">5. Loading</a> <a href="#page-6">6. The swizzle</a> <a class="shade-orange" href="#page-7">7. The cluster</a> <a class="shade-green" href="#page-8">8. The pipeline</a> <a class="shade-yellow" href="#page-9">9. The schedule</a> <a class="shade-teal" href="#page-10">10. The epilogue</a> <a href="#page-11">11. The whole kernel</a></p>
+<p class="map-key page-tabs"><a href="#page-1">1. Drawing: one wgmma</a> <a class="shade-pink" href="#page-2">2. Its code</a> <a href="#page-3">3. Drawing: 8 wgmma and TMA</a> <a class="shade-pink" href="#page-4">4. Multiplying</a> <a class="shade-blue" href="#page-5">5. Loading</a> <a href="#page-6">6. The swizzle</a> <a class="shade-orange" href="#page-7">7. The cluster</a> <a class="shade-green" href="#page-8">8. The pipeline</a> <a class="shade-yellow" href="#page-9">9. The schedule</a> <a class="shade-teal" href="#page-10">10. The epilogue</a> <a href="#page-11">11. Drawing: backpressure</a> <a href="#page-12">12. The gaps</a> <a href="#page-13">13. The whole kernel</a></p>
 
 :::{page} One warpgroup: from CUDA C++ to `wgmma`
 :number: 1
@@ -1034,8 +1034,167 @@ store_async(&tensorMapC, (bf16*)&sC[0], grid_row_cuda_block_idx*BM, grid_col_cud
 ```
 :::
 
-:::{page} The whole kernel: every line in the colour of its page
+:::{page} Backpressure: where each wait sits on the pipeline
 :number: 11
+:intro: Page 9 listed every wait in the kernel. Here they are on the pipeline itself, in the way [your block-scaled chapter](../block-scaled/pipelines.md#backpressure) explains backpressure: when one part falls behind, the part before it has to stop too. Black arrows go forwards, and ask if the data is there. Red arrows go backwards, and ask if there is room.
+
+```{image} backpressure.svg
+:alt: The pipeline of one block, from left to right: the producer, the input ring with 3 places, consumers 0 and 1, sC with 1 place, and TMA, which copies to C. Forwards, the consumers wait on full, and bar.sync holds the copy until both halves of sC are written. Backwards, wait_group 0 waits for the copy before, the consumers arrive on empty, and the producer waits on empty. Below, both blocks of a pair are shown after the lower block's first copy gets stuck. Six numbers mark who stops, from TMA back to the producers of both blocks.
+:target: ../../_images/backpressure.svg
+```
+
+**The consumers link the two halves.** In your block-scaled kernel, pressure crosses from one pipeline to the next through a warp that takes from one and fills the other. Here that is consumers 0 and 1. They take K tiles out of the input ring, and they fill `sC`. So if they are stuck at `sC`, they can't take the next K tile either. There is one pipeline fewer than in your block-scaled kernel, because the totals stay in the consumers' own registers, in `TMTN_acc`.
+
+**Say TMA never finishes copying the lower block's first block tile.** Here is who stops, in order. The numbers are the ones in the drawing:
+
+1. TMA is still copying the first block tile out of `sC`. Nobody notices yet. The consumers multiply all 64 K tiles of the second block tile, because that only needs the ring and their registers.
+2. The second block tile is ready to go into `sC`, so thread 128 stops at `wait_group 0`.
+3. The other 255 threads don't stop there. They write over `sC`, which is the bug on page 12, and then stop at `bar.sync`, waiting for thread 128.
+4. So neither consumer starts on the third block tile. Its K tiles 0, 1 and 2 are already in the ring, and nobody takes them out.
+5. The producer stops at `wait(&empty[2], p)`. K tile 3 has to go where K tile 0 is, and that place isn't free.
+6. The upper block stops too, although its own copies are fine. Its consumers multiply K tiles 0, 1 and 2, but each place needs 4 arrives and only gets their 2. So its producer stops at the same wait, and its consumers run out of K tiles.
+
+**A copy that is only a bit late stops nobody.** Between TMA and the consumers there is a whole block tile of room: a copy has as long as 64 K tiles take. Between the consumers and the producer there are 3 K tiles of room, one for each place in the ring. The producer uses that room while the consumers write into `sC`: it can already load the first K tiles of the next block tile.
+
+**Two of the waits on page 9 aren't here.** `barrier.cluster.wait` and `warpgroup_reg_alloc` happen once, at the start, before anything is in the pipeline.
+:::
+
+:::{page} What the kernel leaves out: four gaps in the waits
+:number: 12
+:intro: Pranjal presents this kernel as working, and his test program compares every value of C with cuBLAS. But in four places nothing in the code makes sure that C comes out right. It relies on timing, or on how the kernel is launched. The grey lines aren't in his file. They are what would close each gap, and everything else is his. Each annotation is one gap: what could go wrong, what closes it, what hides it, and how sure that is. A comment marks each part that is left out.
+
+```{image} gaps.svg
+:alt: The pipeline from page 11 with four broken links, drawn as dashed arrows. 1: only thread 128 waits, and the other 255 write over the tile that TMA is still copying. 2: no fence, so TMA may not see what the threads just wrote. 3: no wait at the end, so the block can leave during its last copy. 4: no wait at the end, so the other block can leave before the last arrives get there.
+:target: ../../_images/gaps.svg
+```
+
+**Pranjal's kernel, with your names, and the missing lines in grey** (his lines are in [343–533](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L343-L533))
+
+```{code-block} cuda
+:class: not-his
+:emphasize-lines: 23,27,38-40
+
+template<int BM, int BN, int BK, int NUM_THREADS, int QSIZE, int NUM_SM, int CLUSTER_M, int CLUSTER_N>
+__global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CLUSTER_N, 1, 1)
+matmulKernel11(int M, int N, int K, const __grid_constant__ CUtensorMap tensorMapC,
+               const __grid_constant__ CUtensorMap tensorMapA,
+               const __grid_constant__ CUtensorMap tensorMapB, int* dspace) {
+    // ... sizes, pointers, barriers, the schedule and the cluster
+
+    // Producer
+    if (wg_idx == 0) {
+        // ... load the K tiles
+    } else {
+        // ... set up TMTN_acc, qidx and p
+        int grid_row_cuda_block_idx, grid_col_cuda_block_idx;
+        while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) {
+            // ... go from the pair's tile to this block's own
+            // ... multiply the first K tile
+            for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
+                // ... multiply this K tile
+                if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
+            }
+
+            asm volatile("cp.async.bulk.wait_group 0;");
+            asm volatile("bar.sync 1, 256;\n");
+
+            // ... every thread writes its totals into sC
+
+            asm volatile("fence.proxy.async.shared::cta;");
+            // Wait for all 256 consumer threads to reach here
+            asm volatile("bar.sync 1, 256;\n");
+
+            if (threadIdx.x == 128) {
+                store_async(&tensorMapC, (bf16*)&sC[0], grid_row_cuda_block_idx*BM, grid_col_cuda_block_idx*BN);
+                asm volatile("cp.async.bulk.commit_group;");
+            }
+        }
+    }
+
+    asm volatile("cp.async.bulk.wait_group 0;");
+    asm volatile("barrier.cluster.arrive;\n" : :);
+    asm volatile("barrier.cluster.wait;\n" : :);
+}
+```
+
+```{notes}
+asm volatile("cp.async.bulk.wait_group 0;"); ... asm volatile("bar.sync 1, 256;\n"); | **Gap 1: only thread 128 waits for TMA.** Every block tile goes out through the same `sC`. So before the second one goes in, TMA has to be done copying the first one out. All 256 multiplying threads run `wait_group 0`, but it only waits for copies that the same thread started, and only thread 128 started one. The other 255 go straight on and write.
+
+  **What could go wrong: a value that is too new.** Say one place in `sC` holds 5 for the first block tile, and should hold 9 for the second:
+
+  | | What should happen | What could happen |
+  |---|---|---|
+  | 1 | TMA reads the 5, and puts it in the first tile's place in C | a thread writes the 9 over the 5, before TMA gets there |
+  | 2 | a thread writes the 9 into `sC` | TMA reads the 9, and puts it in the first tile's place in C |
+  | 3 | TMA puts the 9 in the second tile's place in C | TMA puts the 9 in the second tile's place in C |
+  | The first tile has | 5 | 9, which is wrong |
+
+  Thread 128's own 128 outputs are always right, because it waits, and no other thread writes to its places. The other 255 × 128 = 32,640 could be wrong.
+
+  **What closes it: `bar.sync 1, 256`, straight after.** It takes both lines, because they wait for different things:
+
+  | Line | Who waits | For what |
+  |---|---|---|
+  | `cp.async.bulk.wait_group 0` | thread 128 | TMA, to finish copying |
+  | `bar.sync 1, 256` | the other 255 threads | thread 128 |
+
+  `bar.sync` on its own wouldn't help. It only makes threads wait for other threads, and TMA isn't a thread. It never arrives at a barrier. All 256 would line up, go on together, and write over `sC` while TMA may still be copying it. [NVIDIA's version](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/include/cutlass/epilogue/collective/sm90_epilogue_tma_warpspecialized.hpp#L869-L875) has both steps, in this order.
+
+  **What hides it: time.** With K = 4096, the multiplying in between takes very roughly 14 times as long as the copy, going by the H100's published speeds. With K = 256 they would take about as long as each other.
+
+  **How sure:** the rule is in [PTX](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html), under `cp.async.bulk.wait_group`. In the simulator, with the copies as late as the kernel allows, 119,666 of 262,144 values of C came out wrong, and none with this line.
+asm volatile("fence.proxy.async.shared::cta;"); | **Gap 2: nothing makes sure that TMA sees what the threads wrote.** Threads and TMA reach shared memory by two separate paths, which PTX calls the generic proxy and the async proxy. `bar.sync` says that every thread has got this far. It doesn't say that what they wrote can be seen from TMA's path yet.
+
+  **What could go wrong: a value that is too old.** It is gap 1 the other way round. Take the same place in `sC`, with 5 from the first block tile, where a thread has just written 9 for the second:
+
+  | | Gap 1 | Gap 2 |
+  |---|---|---|
+  | TMA is copying | the first block tile | the second block tile |
+  | It should read | 5 | 9 |
+  | It could read | 9, because a thread wrote it too early | 5, because it can't see the 9 yet |
+  | Wrong in C | the first block tile | the second block tile |
+
+  **What closes it: one fence, just before the barrier that is already there.** All 256 threads run it, and then they meet at `bar.sync`. So by the time thread 128 starts the copy, what every thread wrote is ready for TMA. NVIDIA's kernel has the fence in this place. Colfax's has it after the barrier, in the one thread that starts the copy. Either way, a fence and a barrier come between the writing and the copy.
+
+  **What hides it:** nothing in the code. If the kernel passed his test, the values landed in time on those runs.
+
+  **How sure:** the rule is in [PTX](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html), under proxies. PyTorch's developers [found the same fence missing](https://dev-discuss.pytorch.org/t/race-conditions-in-persistent-kernels/3355) in some of their own looping kernels, on the loading side, and there it did give wrong outputs. In the simulator, where TMA only sees a value after a fence, all 262,144 values of C are wrong without it, and none with it. That is the strictest reading of the rule, not a picture of what an H100 does.
+asm volatile("cp.async.bulk.commit_group;"); ... asm volatile("cp.async.bulk.wait_group 0;"); | **Gap 3: nobody waits for the last copy.** Each copy is waited for when the next block tile is finished. After the last one there is no next one. Thread 128 starts the copy, the `while` loop ends, and so does the block. TMA may still be reading its `sC`.
+
+  **What could go wrong: another block writes over the last tile.** Once a block has ended, its shared memory can go to a block that is waiting for the SM. If that one writes where `sC` was before TMA has read it, its values end up in C.
+
+  **What closes it: `wait_group 0` once more, at the very end.** Every thread runs it, but again only thread 128 has a copy to wait for.
+
+  **What hides it: nobody is waiting.** The kernel always starts 128 blocks. An H100 SXM has 132 SMs, so each block gets one to itself, and no other takes its place. The PCIe H100 has 114, so at least 14 blocks have to wait for one. Even then, a new block of this same kernel only writes into `sC` after 64 K tiles of its own.
+
+  **How sure:** this is the mildest of the four, and may be fine. PTX only says that shared memory lasts as long as its block. Colfax leaves this wait out, because its kernel ends right after the copy. NVIDIA's kernel has it.
+asm volatile("barrier.cluster.arrive;\n" : :); ... asm volatile("barrier.cluster.wait;\n" : :); | **Gap 4: nobody waits for the other block's last arrives.** Each consumer arrives on `empty` in both blocks, with the `arrive_cluster` line above (page 8). The producer waits for those arrives, but only when it wants to use a place again. After the last K tile it never does. So for the last 3 K tiles, one in each place, nobody checks that the other block's arrives have come.
+
+  **What could go wrong: an arrive lands in memory that isn't the block's any more.** The two blocks can be up to 3 K tiles apart. Say the upper block finishes and ends, while the lower one still has the last 3 to multiply:
+
+  | | |
+  |---|---|
+  | Arrives still on their way to the upper block | 3 K tiles × 2 consumers = 6 |
+  | Where they land | where the upper block's `empty` barriers were |
+  | If a new block of this kernel has that memory now | one of its own `empty` barriers could count an arrive too many. It would open after 3 of its 4 consumers, and its producer could load over a K tile that the fourth is still using |
+  | If nobody has it | nothing happens |
+
+  **What closes it: both blocks wait for each other before they end.** These are the same two lines as at the start of the kernel, where the blocks wait until both have set up their barriers (page 7). They come after gap 3's line. So thread 128 only arrives once its copy is done, and both blocks stay until both last copies are out.
+
+  **What hides it:** the same as gap 3. With 128 blocks on 132 SMs, nobody takes over the memory.
+
+  **How sure:** the rule is in [PTX](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html), under clusters: a block that uses another's shared memory has to make sure that the other one hasn't ended. Colfax's multicast kernel ends with the same barrier, and NVIDIA's waits for all its `empty` barriers. In a small model of the waits, with the lower block as slow as it can be, 4 to 6 of its arrives came after the upper one had ended, and none did with these lines.
+```
+
+**Two are in the loop, and two are at the end.** Gaps 1 and 2 come round with the block tiles, on either side of `sC`: one is about writing into it too early, the other about reading it too early. Gaps 3 and 4 are only there when a block ends, while its copy or its partner still needs it.
+
+**What was checked.** The kernel compiles with the five grey lines, and the waits come out in this order. The simulator is the one from [Beside NVIDIA's CuTe DSL](cute-dsl.md#both-kernels-in-a-simulator): it runs the compiled kernel on a CPU, for 512 × 512 matrices, and makes each copy as late as the rules allow. Nothing here ran on a GPU. So this doesn't show any of the four going wrong on a real H100, and it doesn't say what the grey lines cost in speed.
+
+**One difference that isn't a gap.** NVIDIA's kernel has a fence after it sets up its barriers, `fence.mbarrier_init`, and Pranjal's has none. But NVIDIA's `barrier.cluster.arrive` is marked `relaxed`, which orders nothing by itself. Pranjal's is the plain one, and that does the ordering as well.
+:::
+
+:::{page} The whole kernel: every line in the colour of its page
+:number: 13
 :intro: These are all the lines that this chapter explains, with nothing left out. Each colour is a page, and the number at the start of a colour says which one. The two lines with no colour are the start of the function, which every page shows.
 
 <p class="map-key"><a class="shade-pink" href="#page-4">4. Multiplying <b>60</b></a> <a class="shade-blue" href="#page-5">5. Loading <b>23</b></a> <a class="shade-orange" href="#page-7">7. The cluster <b>27</b></a> <a class="shade-green" href="#page-8">8. The pipeline <b>26</b></a> <a class="shade-yellow" href="#page-9">9. The schedule <b>32</b></a> <a class="shade-teal" href="#page-10">10. The epilogue <b>28</b></a></p>

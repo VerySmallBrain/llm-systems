@@ -247,6 +247,10 @@ html[data-theme="dark"] .highlight .hll.tma { background: #1c3550 !important; }
 .shade-green { --shade: #dff3e2; } html[data-theme="dark"] .shade-green { --shade: #1d3d2a; }
 .shade-yellow { --shade: #faf0b4; } html[data-theme="dark"] .shade-yellow { --shade: #433a10; }
 .shade-teal { --shade: #bfe9ea; } html[data-theme="dark"] .shade-teal { --shade: #123f45; }
+/* Lines that are not in the source. Grey, because a colour means that a page explains lines of the source */
+.not-his { --shade: #dedcd6; } html[data-theme="dark"] .not-his { --shade: #45443f; }
+html[data-theme] .page-box .not-his .highlight .hll, html[data-theme] .page-box .not-his.highlight .hll { background: var(--shade) !important; }
+@media screen { .page-box .not-his .highlight .hll { border-image: linear-gradient(var(--shade) 0 0) fill 0 / 0 / 0 300vw 0 0; } }
 html[data-theme] .page-box[class*="shade-"] .highlight .hll { background: var(--shade) !important; }
 /* Carry the shading on past the screen, for code that scrolls sideways */
 html[data-theme] .kernel-map .highlight .hll[class*="shade-"] { position: relative; background: var(--shade) !important; }
