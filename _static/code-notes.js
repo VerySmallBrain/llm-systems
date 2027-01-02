@@ -1,6 +1,6 @@
 // Notes on code. A "notes" block after a code block holds lines of "code | note". The code gets a number, and the note opens
-// in a box on hover, tap or keyboard focus. Paper gets the notes as a numbered list under the code, and without this script
-// they are a plain list.
+// in a box on hover, tap or keyboard focus. One button for the whole page also shows every note as a numbered list under its
+// code. Paper always gets the list, and without this script it is a plain list.
 (() => {
   const box = document.createElement("div");
   box.className = "code-note-box"; box.id = "code-note-box"; box.setAttribute("role", "tooltip"); box.hidden = true;
@@ -50,9 +50,28 @@
     const ends = [...document.querySelectorAll(".code-note[data-number]")];
     document.querySelectorAll(".code-note.in-front").forEach((p) => p.classList.remove("in-front"));
     ends.filter((e) => {
-      const pre = e.closest("pre"), r = [...e.getClientRects()].pop();
-      return r && r.right + pre.scrollLeft > pre.getBoundingClientRect().right - 4;
+      const pre = e.closest("pre"), box = e.closest("div.highlight") || pre, r = [...e.getClientRects()].pop();
+      return r && r.right + pre.scrollLeft + (box === pre ? 0 : box.scrollLeft) > box.getBoundingClientRect().right - 4;
     }).forEach((e) => parts(e.dataset.note).forEach((p) => p.classList.add("in-front")));
+  };
+  // One button for the whole page. It sits in the site's top bar, which stays on screen, or above the first page without one
+  const addSwitch = () => {
+    const root = document.documentElement, button = document.createElement("button"), bar = document.querySelector(".article-header-buttons");
+    const label = () => { const on = root.classList.contains("notes-list"); button.textContent = on ? "Hide annotations" : "Show annotations"; button.setAttribute("aria-pressed", on); };
+    button.type = "button"; button.className = "code-notes-switch";
+    button.addEventListener("click", (e) => {
+      e.stopPropagation(); hide();
+      // The lists push everything down, so keep what you are looking at where it is
+      const top = bar ? bar.getBoundingClientRect().bottom : button.getBoundingClientRect().bottom;
+      const room = (x) => { const r = x.getBoundingClientRect(); return Math.min(r.bottom, innerHeight) - Math.max(r.top, top); };
+      const seen = [...document.querySelectorAll(".page-box > .admonition-title, .page-box div.highlight, .page-box img, .page-box > p")].reduce((a, x) => (a && room(a) >= room(x) ? a : x), null);
+      const was = seen?.getBoundingClientRect().top;
+      root.style.overflowAnchor = "none"; root.classList.toggle("notes-list"); label();
+      if (seen) scrollBy({ top: seen.getBoundingClientRect().top - was, behavior: "instant" });
+      requestAnimationFrame(() => { root.style.overflowAnchor = ""; });
+    });
+    label();
+    if (bar) bar.prepend(button); else { button.classList.add("alone"); (document.querySelector(".page-box") || document.querySelector(".code-notes")).before(button); }
   };
   const start = () => {
     document.documentElement.classList.add("notes-js");
@@ -78,6 +97,7 @@
         }
       });
     });
+    if (document.querySelector(".code-notes")) addSwitch();
     place(); addEventListener("resize", place); addEventListener("load", place); document.fonts?.ready.then(place);
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();

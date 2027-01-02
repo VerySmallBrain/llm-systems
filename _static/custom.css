@@ -240,3 +240,14 @@ html[data-theme] .new .highlight .hll { background: #e3f5e6 !important; }
 html[data-theme="dark"] .new .highlight .hll { background: #1d3d2a !important; }
 html[data-theme] .highlight .hll.tma { background: #dcebfb !important; }
 html[data-theme="dark"] .highlight .hll.tma { background: #1c3550 !important; }
+/* ":shade: orange" on a page: its number and its shaded lines have one colour, the same as on the map of the whole kernel. Purple is for annotations */
+.shade-pink { --shade: #fce4ee; } html[data-theme="dark"] .shade-pink { --shade: #43202f; }
+.shade-blue { --shade: #dcebfb; } html[data-theme="dark"] .shade-blue { --shade: #1c3550; }
+.shade-orange { --shade: #fde4cb; } html[data-theme="dark"] .shade-orange { --shade: #4a2f17; }
+.shade-green { --shade: #dff3e2; } html[data-theme="dark"] .shade-green { --shade: #1d3d2a; }
+.shade-yellow { --shade: #faf0b4; } html[data-theme="dark"] .shade-yellow { --shade: #433a10; }
+.shade-teal { --shade: #bfe9ea; } html[data-theme="dark"] .shade-teal { --shade: #123f45; }
+html[data-theme] .page-box[class*="shade-"] .highlight .hll { background: var(--shade) !important; }
+/* Carry the shading on past the screen, for code that scrolls sideways */
+@media screen { .page-box[class*="shade-"] .highlight .hll { border-image: linear-gradient(var(--shade) 0 0) fill 0 / 0 / 0 300vw 0 0; } }
+.bd-article div.admonition.page-box[class*="shade-"] a.page-number, .bd-article div.admonition.page-box[class*="shade-"] a.page-number:hover { background: var(--shade); }

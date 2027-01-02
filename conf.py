@@ -75,7 +75,7 @@ def add_course_nav(app, pagename, templatename, context, doctree):
 # --- Pages: one complete idea in a box, with a label and its own number ---
 #     :::{page} The label
 #     :number: 12
-# A number belongs to one page for good. Using one twice stops the build.
+# Pages are numbered in reading order. Using a number twice stops the build.
 from docutils import nodes
 from docutils.parsers.rst import directives
 from docutils.parsers.rst.directives.admonitions import Admonition
@@ -83,12 +83,14 @@ from sphinx.util import logging
 
 
 class Page(Admonition):
-    option_spec = {"number": directives.positive_int, "intro": directives.unchanged}
+    SHADES = ("pink", "blue", "orange", "green", "yellow", "teal")
+    option_spec = {"number": directives.positive_int, "intro": directives.unchanged, "shade": lambda v: directives.choice(v, Page.SHADES)}
 
     def run(self):
         number = self.options.pop("number")
         intro = self.options.pop("intro", None)
-        self.options["class"] = ["page-box"]
+        shade = self.options.pop("shade", None)  # the page's own colour, for its number and its shaded lines
+        self.options["class"] = ["page-box"] + ([f"shade-{shade}"] if shade else [])
         box = super().run()[0]
         box["ids"].append(f"page-{number}")
         link = nodes.reference("", str(number), refid=f"page-{number}", classes=["page-number"])

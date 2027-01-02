@@ -1,4 +1,4 @@
-/* Notes on code: a number in the code, and a box that opens on hover or tap. On paper, a numbered list under the code */
+/* Notes on code: a number in the code, and a box that opens on hover or tap. The page's button, and paper, show a numbered list under the code */
 .code-note { cursor: help; }
 .code-note[data-first] { border-radius: 3px 0 0 3px; }
 .code-note[data-number] { border-radius: 0 3px 3px 0; }
@@ -26,11 +26,17 @@ html[data-theme="dark"] .code-note.on, html[data-theme="dark"] .code-note:focus-
 .code-notes p[data-number] { padding-left: 28px; }
 .code-notes p[data-number]::before { content: attr(data-number); float: left; min-width: 18px; margin: 3px 0 0 -28px; padding: 0 3px; box-sizing: border-box; border: 1px solid #7c5cd6; border-radius: 9px; color: #5b3cc4; font: 700 11px/15px sans-serif; text-align: center; }
 html[data-theme="dark"] .code-note[data-number]::after, html[data-theme="dark"] .code-note[data-first]::before, html[data-theme="dark"] .code-notes p[data-number]::before { color: #b8a2f5; }
-@media screen { html.notes-js .code-notes { display: none; } }
+@media screen { html.notes-js:not(.notes-list) .code-notes { display: none; } }
+.code-notes-switch { flex: none; align-self: center; margin: 0 6px 0 0; padding: 3px 10px; border: 1px solid #b9a6ec; border-radius: 6px; background: var(--pst-color-background); color: #5b3cc4; font: 600 13px/20px system-ui, sans-serif; white-space: nowrap; cursor: pointer; }
+.code-notes-switch:hover, .code-notes-switch[aria-pressed="true"] { background: #f1ecfd; }
+.code-notes-switch:focus-visible { outline: 2px solid #7c5cd6; outline-offset: 2px; }
+.code-notes-switch.alone { position: sticky; top: 8px; z-index: 20; display: block; margin: 0 0 12px auto; }
+html[data-theme="dark"] .code-notes-switch { border-color: #6b57a8; color: #b8a2f5; }
+html[data-theme="dark"] .code-notes-switch:is(:hover, [aria-pressed="true"]) { background: #2f2748; }
 @media screen { .code-note.in-front[data-number]::after { display: none; } }
 @media print {
   .code-note[data-first]::before { display: none; }
-  .code-note-box { display: none !important; }
+  .code-note-box, .code-notes-switch { display: none !important; }
   .code-notes p { font-size: 13px; line-height: 18px; break-inside: avoid; }
   .page-box div.highlight pre { white-space: pre-wrap !important; overflow: visible !important; overflow-wrap: anywhere; }
 }
