@@ -303,7 +303,7 @@ if (warpgroup_linear_thread_idx < CLUSTERS) | **The multiplying loop only notice
 
 ```{code-block} cuda
 :class: new
-:emphasize-lines: 8-9,11-18,24-25,27-28,54-62,64-95
+:emphasize-lines: 8-9,11-18,24-25,27-28,39-47,49-80
 
 template<int BM, int BN, int BK, int NUM_THREADS, int QSIZE, int NUM_SM, int CLUSTER_M, int CLUSTER_N>
 __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CLUSTER_N, 1, 1)
@@ -339,22 +339,7 @@ matmulKernel11(int M, int N, int K, const __grid_constant__ CUtensorMap tensorMa
                     wait(&empty[qidx], p);
 
                     expect_bytes(&full[qidx], (BK*BN+BK*BM)*sizeof(bf16));
-                    if constexpr (CLUSTER_N > 1) {
-                        uint32_t mask = ((1 << CLUSTER_N) - 1) << (rank_m * CLUSTER_N);
-                        if (rank_n == 0) {
-                            load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM, mask);
-                        }
-                    } else {
-                        load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM);
-                    }
-
-                    if constexpr (CLUSTER_M > 1) {
-                        if (rank_m == 0) {
-                            load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN, col_mask << rank_n);
-                        }
-                    } else {
-                        load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN);
-                    }
+                    // ... load this K tile of A and B (page 5)
                 }
         }
     } else {
@@ -403,22 +388,7 @@ matmulKernel11(int M, int N, int K, const __grid_constant__ CUtensorMap tensorMa
             for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
                 if (qidx == QSIZE) {qidx = 0; p ^= 1; };
                 wait(&full[qidx], p);
-                warpgroup_arrive();
-                #pragma unroll
-                for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
-                    bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
-                    bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
-                    #pragma unroll
-                    for (int bk = 0; bk < BK; bk += 64) {
-                        #pragma unroll
-                        for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
-                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
-                        }
-                        wgmma_BMBK_shared += 64*BM;
-                        wgmma_BNBK_shared += 64*BN;
-                    }
-                }
-                warpgroup_commit_batch();
+                // ... multiply this K tile with 4 wgmma (page 5)
                 warpgroup_wait();
                 if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
             }
@@ -453,7 +423,7 @@ wgmma_BMBK_shared += 64*BM; | **This skips to the next piece of the tile, when `
 
 :::{page} The schedule: each block works through a list of tiles
 :number: 7
-:intro: So far, a block computed one tile of C. In CUDA C++, that is all it ever does. Here it gets a list of tiles and works through them one by one. The code is page 6's again, with the new lines in green. What page 6 already covered is left out, and a comment marks each gap.
+:intro: So far, a block computed one tile of C. In CUDA C++, that is all it ever does. Here it gets a list of tiles and works through them one by one. The code is page 6's again, with the new lines in green. What pages 5 and 6 already covered is left out, and a comment marks each gap.
 
 **CUDA C++**
 
@@ -543,7 +513,7 @@ matmulKernel11(int M, int N, int K, const __grid_constant__ CUtensorMap tensorMa
                 grid_row_cuda_block_idx = grid_row_cuda_block_idx * CLUSTER_M + rank_m;
 
                 for (int NK_iter = 0; NK_iter < NK; ++NK_iter, ++qidx) {
-                    // ... load this K tile of A and B (page 6)
+                    // ... load this K tile of A and B (pages 5 and 6)
                 }
             }
         }
@@ -561,7 +531,7 @@ matmulKernel11(int M, int N, int K, const __grid_constant__ CUtensorMap tensorMa
                 ++qidx;
             }
             for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
-                // ... multiply this K tile (page 6)
+                // ... multiply this K tile (pages 5 and 6)
             }
             // ... write the finished block tile to C (a later page)
         }
