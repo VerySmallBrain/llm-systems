@@ -22,9 +22,14 @@
     box.style.top = `${below ? r.bottom + 8 : Math.max(edge, r.top - box.offsetHeight - 8)}px`;
   };
   const mark = (pre, from, to, key, note, number) => {
-    const walk = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT), hits = [];
+    const walk = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT), hits = [], lines = [];
+    let start = from;  // one unbroken stretch per line, without its indentation
+    pre.textContent.slice(from, to).split("\n").forEach((line) => {
+      if (line.trim()) lines.push([start + line.search(/\S/), start + line.trimEnd().length]);
+      start += line.length + 1;
+    });
     for (let at = 0, n; (n = walk.nextNode()); at += n.length)
-      if (at < to && at + n.length > from && n.textContent.slice(Math.max(0, from - at), to - at).trim()) hits.push([n, Math.max(0, from - at), Math.min(n.length, to - at)]);
+      lines.forEach(([a, b]) => { if (at < b && at + n.length > a) hits.push([n, Math.max(0, a - at), Math.min(n.length, b - at)]); });
     hits.forEach(([n, a, b], i) => {
       const range = document.createRange(); range.setStart(n, a); range.setEnd(n, b);
       const part = document.createElement("span"); part.className = "code-note"; part.dataset.note = key;

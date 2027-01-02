@@ -1,5 +1,8 @@
 /* Notes on code: a number in the code, and a box that opens on hover or tap. On paper, a numbered list under the code */
-.code-note { cursor: help; border-radius: 3px; }
+.code-note { cursor: help; }
+.code-note[data-first] { border-radius: 3px 0 0 3px; }
+.code-note[data-number] { border-radius: 0 3px 3px 0; }
+.code-note[data-first][data-number] { border-radius: 3px; }
 .code-note.on, .code-note:focus-visible { background: #e6defb; outline: none; }
 html[data-theme="dark"] .code-note.on, html[data-theme="dark"] .code-note:focus-visible { background: #46386e; }
 .code-note-box { position: fixed; z-index: 1080; width: max-content; max-width: min(600px, calc(100vw - 16px)); box-sizing: border-box; padding: 10px 13px; border: 1px solid var(--pst-color-border); border-radius: 8px; background: var(--pst-color-background); color: var(--pst-color-text-base); font-size: 14px; line-height: 21px; box-shadow: 0 4px 16px rgba(0, 0, 0, .14); }
