@@ -391,10 +391,10 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
             for (int i = 0; i < CLUSTER_M; ++i) {
                 col_mask |= (1 << (i * CLUSTER_N));
             }
-            int num_block_m, num_block_n;
-            while (schedule.next(num_block_m, num_block_n)) {
-                num_block_n = num_block_n * CLUSTER_N + rank_n;
-                num_block_m = num_block_m * CLUSTER_M + rank_m;
+            int grid_row_cuda_block_idx, grid_col_cuda_block_idx;
+            while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) {
+                grid_col_cuda_block_idx = grid_col_cuda_block_idx * CLUSTER_N + rank_n;
+                grid_row_cuda_block_idx = grid_row_cuda_block_idx * CLUSTER_M + rank_m;
                 
                 for (int NK_iter = 0; NK_iter < NK; ++NK_iter, ++qidx) {
                     if (qidx == QSIZE) { qidx = 0; p ^= 1;}
@@ -404,18 +404,18 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
                     if constexpr (CLUSTER_N > 1) {
                         uint32_t mask = ((1 << CLUSTER_N) - 1) << (rank_m * CLUSTER_N);
                         if (rank_n == 0) {
-                            load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, num_block_m*BM, mask);
+                            load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM, mask);
                         }
                     } else {
-                        load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, num_block_m*BM);
+                        load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM);
                     }
 
                     if constexpr (CLUSTER_M > 1) {
                         if (rank_m == 0) {
-                            load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, num_block_n*BN, col_mask << rank_n);
+                            load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN, col_mask << rank_n);
                         }
                     } else {
-                        load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, num_block_n*BN);
+                        load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN);
                     }
                 }
             }
@@ -430,10 +430,10 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
         }
         int p = 0;
         int qidx = 0;
-        int num_block_m, num_block_n;
-        while (schedule.next(num_block_m, num_block_n)) {
-            num_block_n = num_block_n * CLUSTER_N + rank_n;
-            num_block_m = num_block_m * CLUSTER_M + rank_m;
+        int grid_row_cuda_block_idx, grid_col_cuda_block_idx;
+        while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) {
+            grid_col_cuda_block_idx = grid_col_cuda_block_idx * CLUSTER_N + rank_n;
+            grid_row_cuda_block_idx = grid_row_cuda_block_idx * CLUSTER_M + rank_m;
             {
                 if (qidx == QSIZE) {qidx = 0; p ^= 1; };
                 wait(&full[qidx], p);
@@ -525,7 +525,7 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
             asm volatile("bar.sync 1, 256;\n");
 
             if (threadIdx.x == 128) {
-                store_async(&tensorMapC, (bf16*)&sC[0], num_block_m*BM, num_block_n*BN);
+                store_async(&tensorMapC, (bf16*)&sC[0], grid_row_cuda_block_idx*BM, grid_col_cuda_block_idx*BN);
                 asm volatile("cp.async.bulk.commit_group;");
             }
         }

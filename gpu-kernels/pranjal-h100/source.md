@@ -33,6 +33,7 @@ The rest, such as `qidx`, `p`, `full`, `empty` and `rank_m`, have nothing to mat
 
 | Pranjal | Here | What it is |
 |---|---|---|
+| `num_block_m`, `num_block_n` | `grid_row_cuda_block_idx`, `grid_col_cuda_block_idx` | which block tile of C this block is computing, counted down and across the grid. They do the job of `blockIdx.y` and `blockIdx.x` |
 | `tid` | `warpgroup_linear_thread_idx` | a thread's place in its warpgroup, counted straight through from 0 to 127. It is one level up from `warp_linear_thread_idx` |
 | `B_WG_M` | `WGM` | how many rows one warpgroup covers: `BM / 2 = 64`. It is one level up from `WM` |
 | `k_it` | `BK_wgmma_iter` | goes through `BK` one `wgmma` at a time, so 16 values of K at a time. `BK_iter` goes through it 1 value at a time |

@@ -1,5 +1,7 @@
 # Scheduler
 
+The code from Pranjal's `matmul_11.cuh` on this page uses your variable names: {doc}`all the changes <source>`.
+
 ## What one scheduler step is
 
 :::{admonition} Question
@@ -15,11 +17,11 @@ The code turns the cluster tile into this CTA's tile with its rank in the pair:
 [`matmul_11.cuh`, lines 434–436](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L434-L436). Comments marked `>>` are added here.
 
 ```cpp
-while (schedule.next(num_block_m, num_block_n)) {
+while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) {
     // >> CLUSTER_N = 1: rank_n is 0
-    num_block_n = num_block_n * CLUSTER_N + rank_n;
+    grid_col_cuda_block_idx = grid_col_cuda_block_idx * CLUSTER_N + rank_n;
     // >> rank_m 0 or 1: the upper or lower 128 rows of the cluster tile
-    num_block_m = num_block_m * CLUSTER_M + rank_m;
+    grid_row_cuda_block_idx = grid_row_cuda_block_idx * CLUSTER_M + rank_m;
 ```
 
 ## How the list is made
@@ -166,17 +168,17 @@ They share one `schedule` object in the source, but each thread has its own copy
 [`matmul_11.cuh`, lines 395–397](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L395-L397).
 
 ```cpp
-while (schedule.next(num_block_m, num_block_n)) {
-    num_block_n = num_block_n * CLUSTER_N + rank_n;
-    num_block_m = num_block_m * CLUSTER_M + rank_m;
+while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) {
+    grid_col_cuda_block_idx = grid_col_cuda_block_idx * CLUSTER_N + rank_n;
+    grid_row_cuda_block_idx = grid_row_cuda_block_idx * CLUSTER_M + rank_m;
 ```
 
 [`matmul_11.cuh`, lines 434–436](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L434-L436).
 
 ```cpp
-while (schedule.next(num_block_m, num_block_n)) {
-    num_block_n = num_block_n * CLUSTER_N + rank_n;
-    num_block_m = num_block_m * CLUSTER_M + rank_m;
+while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) {
+    grid_col_cuda_block_idx = grid_col_cuda_block_idx * CLUSTER_N + rank_n;
+    grid_row_cuda_block_idx = grid_row_cuda_block_idx * CLUSTER_M + rank_m;
 ```
 
 ## Static, not a queue

@@ -1,5 +1,7 @@
 # Sizes and buffers
 
+The code from Pranjal's `matmul_11.cuh` on this page uses your variable names: {doc}`all the changes <source>`.
+
 These pages take apart the last kernel of Pranjal Shankhdhar's article [Outperforming cuBLAS on H100: a Worklog](https://cudaforfun.substack.com/p/outperforming-cublas-on-h100-a-worklog), [`matmul_11.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh): first its sizes, then its tensors, its scheduler and its pipelines. They follow the code at commit `2dfe5e2`, not the article's description of it.
 
 The article builds up to it in eleven kernels, and the kernel numbers on these pages are the article's: kernel *n* is the file `matmul_n.cuh`. `matmul_11.cuh` is included from [`matmul.cu`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul.cu), which provides `bf16`, `CEIL_DIV`, `cudaCheck` and the CUDA headers. It has to be compiled with `-DNDEBUG`, as the repository's Makefile does. With asserts on, line 575 stops the build, because it checks a variable `loc` that the file never declares.
@@ -35,12 +37,12 @@ void runKernel11(int M, int N, int K, bf16 *A, bf16 *B, bf16 *C, int *DB) {
 | | In the code | Size |
 |---|---|---|
 | One CTA's output tile | `BM × BN` | 128 × 256 |
-| Each consumer's part of it | `B_WG_M × BN` | 64 × 256 |
+| Each consumer's part of it | `WGM × BN` | 64 × 256 |
 | One cluster's output tile | `BM·CLUSTER_M × BN·CLUSTER_N` | 256 × 256, the two CTAs stacked along M |
 | One K step | `BK` | 64, done as four `wgmma` of $k = 16$ |
-| K steps per output tile | `num_blocks_k = K / BK` | 4096 / 64 = 64 |
+| K steps per output tile | `NK = K / BK` | 4096 / 64 = 64 |
 | One `wgmma` | `m64n256k16` | $2 \cdot 64 \cdot 256 \cdot 16 = 524{,}288$ FLOP |
-| `wgmma` per consumer per tile | `num_blocks_k · BK / 16` | 256 |
+| `wgmma` per consumer per tile | `NK · BK / 16` | 256 |
 
 The tile counts for 4096:
 
@@ -108,7 +110,7 @@ The producer can be at most three K steps ahead of the slower of the two CTAs' c
 | Producer, after `setmaxnreg.dec` | 24 | 3,072 |
 | Each consumer, after `setmaxnreg.inc` | 240 | 30,720 |
 | Total for the CTA | | 64,512 of 65,536 |
-| Accumulator of one consumer thread, `d[1][16][8]` | 128 FP32 | |
+| Accumulator of one consumer thread, `TMTN_acc[1][16][8]` | 128 FP32 | |
 
 [`matmul_11.cuh`, lines 384–386](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L384-L386).
 
@@ -124,8 +126,8 @@ if (wg_idx == 0) {
 } else {
     constexpr int num_regs = (num_consumers == 1 ? 256 : (num_consumers == 2 ? 240 : 160));
     warpgroup_reg_alloc<num_regs>();
-    // >> B_WG_M / 64 = 1 by 256 / 16 = 16 by 8
-    float d[B_WG_M/WGMMA_M][WGMMA_N/16][8];
+    // >> WGM / 64 = 1 by 256 / 16 = 16 by 8
+    float TMTN_acc[WGM/WGMMA_M][WGMMA_N/16][8];
 ```
 
 The 128 accumulators are exactly what one `m64n256k16` writes: $64 \cdot 256 / 128$.
@@ -169,14 +171,14 @@ The `wgmma` wrapper only exists for $n = 128$, 192 and 256, and the register num
 
 ```cpp
 template<int WGMMA_N, int ScaleD, int ScaleA, int ScaleB, int TransA, int TransB>
-__device__ __forceinline__ void wgmma(float d[WGMMA_N/16][8], bf16* sA, bf16* sB) {
+__device__ __forceinline__ void wgmma(float TMTN_acc[WGMMA_N/16][8], bf16* BMBK_shared, bf16* BNBK_shared) {
     static_assert(WGMMA_N == 128 || WGMMA_N == 192 || WGMMA_N == 256);
     if  constexpr (WGMMA_N == 256)
-        wgmma256<ScaleD, ScaleA, ScaleB, TransA, TransB>(d, sA, sB);
+        wgmma256<ScaleD, ScaleA, ScaleB, TransA, TransB>(TMTN_acc, BMBK_shared, BNBK_shared);
     if  constexpr (WGMMA_N == 192)
-        wgmma192<ScaleD, ScaleA, ScaleB, TransA, TransB>(d, sA, sB);
+        wgmma192<ScaleD, ScaleA, ScaleB, TransA, TransB>(TMTN_acc, BMBK_shared, BNBK_shared);
     if  constexpr (WGMMA_N == 128)
-        wgmma128<ScaleD, ScaleA, ScaleB, TransA, TransB>(d, sA, sB);
+        wgmma128<ScaleD, ScaleA, ScaleB, TransA, TransB>(TMTN_acc, BMBK_shared, BNBK_shared);
 }
 ```
 

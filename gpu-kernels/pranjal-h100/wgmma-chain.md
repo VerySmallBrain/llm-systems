@@ -158,18 +158,18 @@ for (int NK_iter = 0; NK_iter < NK; ++NK_iter, ++qidx) {
     if constexpr (CLUSTER_N > 1) {
         uint32_t mask = ((1 << CLUSTER_N) - 1) << (rank_m * CLUSTER_N);
         if (rank_n == 0) {
-            load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, num_block_m*BM, mask);
+            load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM, mask);
         }
     } else {
-        load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, num_block_m*BM);
+        load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM);
     }
 
     if constexpr (CLUSTER_M > 1) {
         if (rank_m == 0) {
-            load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, num_block_n*BN, col_mask << rank_n);
+            load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN, col_mask << rank_n);
         }
     } else {
-        load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, num_block_n*BN);
+        load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN);
     }
 }
 
@@ -197,7 +197,7 @@ for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
 }
 ```
 
-**The first loop loads, and only needs the starting index of each tile.** One thread of the loading warpgroup runs it. In CUDA C++, every thread works out an index for each vector it loads: the start of the tile, plus an offset of its own. [TMA](../colfax/tma.md) copies a whole tile at once, so the code only has to give it the tile's top left index. The A tile starts at `num_block_m * BM` down M and `NK_iter * BK` along K, where `num_block_m` plays the part of `blockIdx.y`. The B tile starts at `NK_iter * BK` along K and `num_block_n * BN` across N.
+**The first loop loads, and only needs the starting index of each tile.** One thread of the loading warpgroup runs it. In CUDA C++, every thread works out an index for each vector it loads: the start of the tile, plus an offset of its own. [TMA](../colfax/tma.md) copies a whole tile at once, so the code only has to give it the tile's top left index. The A tile starts at `grid_row_cuda_block_idx * BM` down M and `NK_iter * BK` along K, where `grid_row_cuda_block_idx` plays the part of `blockIdx.y`. The B tile starts at `NK_iter * BK` along K and `grid_col_cuda_block_idx * BN` across N.
 
 **One pass of that loop feeds all 8 `wgmma`.** It loads the whole 128 × 64 A tile and the whole 64 × 256 B tile, and both warpgroups read from that one copy in shared memory. Each warpgroup does 4 of the 8. One uses the upper 64 rows of A, the other uses the lower 64, and both use all of B. The copy runs on its own, so a `__syncthreads()` couldn't tell you when the tiles have arrived: it waits for threads, and no thread is copying. Instead, `expect_bytes` keeps the barrier `full[qidx]` shut until all 49152 bytes are there.
 
@@ -273,18 +273,18 @@ if (wg_idx == 0) {
                 if constexpr (CLUSTER_N > 1) {
                     uint32_t mask = ((1 << CLUSTER_N) - 1) << (rank_m * CLUSTER_N);
                     if (rank_n == 0) {
-                        load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, num_block_m*BM, mask);
+                        load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM, mask);
                     }
                 } else {
-                    load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, num_block_m*BM);
+                    load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM);
                 }
 
                 if constexpr (CLUSTER_M > 1) {
                     if (rank_m == 0) {
-                        load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, num_block_n*BN, col_mask << rank_n);
+                        load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN, col_mask << rank_n);
                     }
                 } else {
-                    load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, num_block_n*BN);
+                    load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN);
                 }
             }
     }

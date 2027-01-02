@@ -1,5 +1,7 @@
 # Beside NVIDIA's CuTe DSL
 
+The code from Pranjal's `matmul_11.cuh` on this page uses your variable names: {doc}`all the changes <source>`.
+
 :::{admonition} Overview
 :class: overview
 
@@ -338,7 +340,7 @@ __device__ uint64_t make_smem_desc(bf16* ptr) {
 }
 ```
 
-The accumulator is a plain array, `float d[B_WG_M/WGMMA_M][WGMMA_N/16][8]`, that is $1 \times 16 \times 8 = 128$ floats per thread, and the multiply is `wgmma256`, the PTX instruction with its 128 accumulator registers written out one by one.
+The accumulator is a plain array, `float TMTN_acc[WGM/WGMMA_M][WGMMA_N/16][8]`, that is $1 \times 16 \times 8 = 128$ floats per thread, and the multiply is `wgmma256`, the PTX instruction with its 128 accumulator registers written out one by one.
 
 **The descriptors are the same bits.** In the compiled DSL kernel, the descriptor is the shifted address ORed with one constant, `4611686293305360384`. Taken apart by field:
 
@@ -354,7 +356,7 @@ Both are `0x4000004000010000` before the address is added. The steps match too. 
 
 **Where they differ.** NVIDIA zeroes the accumulators with `accumulators.fill(0.0)` and then always accumulates. Pranjal passes `ScaleD = 0` to the first wgmma of each tile, which ignores whatever the registers held, and `ScaleD = 1` after that. The result is the same.
 
-**Which values each thread holds.** Neither file says, because both leave it to the instruction. Colfax's WGMMA article gives the pattern: in every 8 columns, thread 0 holds rows 0 and 8, columns 0 and 1. Pranjal's epilogue spells it out for each 16 × 16 block starting at column `w`. With `row = warp × 16 + lane / 4` and `col = w + 2 × (lane mod 4)`, register 0 is (row, col), 1 is (row, col + 1), 2 is (row + 8, col) and 3 is (row + 8, col + 1), and registers 4 to 7 repeat that 8 columns on. Thread 256 is lane 0 of warp 0 of consumer 2, so it holds rows 192 and 200 of the output, at columns 0, 1, 8 and 9, then 16, 17, 24 and 25, and so on up to 248 and 249: 2 rows × 64 columns = 128 values. NVIDIA's `partition_C` gives the same layout, because it describes the same instruction, and its epilogue regroups it with `retile`.
+**Which values each thread holds.** Neither file says, because both leave it to the instruction. Colfax's WGMMA article gives the pattern: in every 8 columns, thread 0 holds rows 0 and 8, columns 0 and 1. Pranjal's epilogue spells it out for each 16 × 16 block starting at column `w`. With `row = warp × 16 + warp_linear_thread_idx / 4` and `col = w + 2 × (warp_linear_thread_idx mod 4)`, register 0 is (row, col), 1 is (row, col + 1), 2 is (row + 8, col) and 3 is (row + 8, col + 1), and registers 4 to 7 repeat that 8 columns on. Thread 256 is lane 0 of warp 0 of consumer 2, so it holds rows 192 and 200 of the output, at columns 0, 1, 8 and 9, then 16, 17, 24 and 25, and so on up to 248 and 249: 2 rows × 64 columns = 128 values. NVIDIA's `partition_C` gives the same layout, because it describes the same instruction, and its epilogue regroups it with `retile`.
 
 ## 4. Barriers and the pipeline
 
@@ -442,7 +444,7 @@ Both meet Colfax's rule that the producer has to start one phase ahead, in two w
 
 ```cpp
 for (int qidx = 0; qidx < QSIZE; ++qidx) {
-    if (tid < CLUSTERS) arrive_cluster(&empty[qidx], tid);   // >> empties every stage once, in both CTAs
+    if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);   // >> empties every stage once, in both CTAs
 }
 ```
 
@@ -519,7 +521,7 @@ for k_tile in range(k_tile_cnt):
 [`matmul_11.cuh`, lines 399–420](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L399-L420)
 
 ```cpp
-for (int block_k_iter = 0; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) {
+for (int NK_iter = 0; NK_iter < NK; ++NK_iter, ++qidx) {
     if (qidx == QSIZE) { qidx = 0; p ^= 1;}          // >> the state's index and phase
     wait(&empty[qidx], p);                             // >> producer_acquire, first half
 
@@ -527,23 +529,23 @@ for (int block_k_iter = 0; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) 
     if constexpr (CLUSTER_N > 1) {
         uint32_t mask = ((1 << CLUSTER_N) - 1) << (rank_m * CLUSTER_N);
         if (rank_n == 0) {
-            load_async_multicast(&sA[qidx*BK*BM], &tensorMapA, &full[qidx], block_k_iter*BK, num_block_m*BM, mask);
+            load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM, mask);
         }
     } else {
-        load_async(&sA[qidx*BK*BM], &tensorMapA, &full[qidx], block_k_iter*BK, num_block_m*BM);
+        load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM);
     }
 
     if constexpr (CLUSTER_M > 1) {
         if (rank_m == 0) {
-            load_async_multicast(&sB[qidx*BK*BN], &tensorMapB, &full[qidx], block_k_iter*BK, num_block_n*BN, col_mask << rank_n);
+            load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN, col_mask << rank_n);
         }
     } else {
-        load_async(&sB[qidx*BK*BN], &tensorMapB, &full[qidx], block_k_iter*BK, num_block_n*BN);
+        load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN);
     }
 }
 ```
 
-**How they line up.** `producer_acquire` is `wait(&empty)` and `expect_bytes(&full)` together. `mainloop_producer_state.index` and `.phase` are `qidx` and `p`. `producer_get_barrier` is `&full[qidx]`. `producer_commit` has no counterpart, as Colfax says. Pranjal's single thread is `tid == 0` of the producer warpgroup. In the DSL the whole of warp 0 runs the loop, and the library wraps each barrier arrive and each TMA copy in `elect.sync`, so one lane issues it.
+**How they line up.** `producer_acquire` is `wait(&empty)` and `expect_bytes(&full)` together. `mainloop_producer_state.index` and `.phase` are `qidx` and `p`. `producer_get_barrier` is `&full[qidx]`. `producer_commit` has no counterpart, as Colfax says. Pranjal's single thread is `warpgroup_linear_thread_idx == 0` of the producer warpgroup. In the DSL the whole of warp 0 runs the loop, and the library wraps each barrier arrive and each TMA copy in `elect.sync`, so one lane issues it.
 
 **Where they differ: who sends B.** In both kernels A is not multicast, because the two CTAs of a cluster need different rows of A, and B is, because they share the same 256 columns. But the work of sending B is split differently:
 
@@ -620,27 +622,27 @@ for k_tile in range(prologue_mma_cnt):
 [`matmul_11.cuh`, lines 469–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L469-L490)
 
 ```cpp
-for (int block_k_iter = 1; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) {
+for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
     if (qidx == QSIZE) {qidx = 0; p ^= 1; };
     wait(&full[qidx], p);                  // >> consumer_wait
     warpgroup_arrive();                    // >> wgmma.fence
     #pragma unroll
-    for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
-        bf16 *wgmma_sA = sA + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
-        bf16 *wgmma_sB = sB + qidx*BK*BN;
+    for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
+        bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
+        bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
         #pragma unroll
         for (int bk = 0; bk < BK; bk += 64) {
             #pragma unroll
-            for (int k_it = 0; k_it < 64/WGMMA_K; ++k_it) {
-                wgmma<WGMMA_N, 1, 1, 1, 0, 0>(d[m_it], &wgmma_sA[k_it*WGMMA_K], &wgmma_sB[k_it*WGMMA_K]);
+            for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
             }
-            wgmma_sA += 64*BM;
-            wgmma_sB += 64*BN;
+            wgmma_BMBK_shared += 64*BM;
+            wgmma_BNBK_shared += 64*BN;
         }
     }
     warpgroup_commit_batch();              // >> wgmma.commit_group
     warpgroup_wait();                      // >> wgmma.wait_group 0
-    if (tid < CLUSTERS) arrive_cluster(&empty[qidx], tid);   // >> consumer_release, this stage
+    if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);   // >> consumer_release, this stage
 }
 ```
 
@@ -650,10 +652,10 @@ for (int block_k_iter = 1; block_k_iter < num_blocks_k; ++block_k_iter, ++qidx) 
 |---|---|---|
 | `consumer_wait(read_state)` | `wait(&full[qidx], p)` | `mbarrier.try_wait.parity` |
 | `warpgroup.fence()`, once per tile | `warpgroup_arrive()`, once per stage | `wgmma.fence.sync.aligned` |
-| `cute.gemm(tiled_mma, acc, tCrA[...], tCrB[...], acc)`, 4 times | `wgmma<256, ...>(d[m_it], ...)`, 4 times | `wgmma.mma_async ... m64n256k16` |
+| `cute.gemm(tiled_mma, acc, tCrA[...], tCrB[...], acc)`, 4 times | `wgmma<256, ...>(TMTN_acc[m_it], ...)`, 4 times | `wgmma.mma_async ... m64n256k16` |
 | `warpgroup.commit_group()` | `warpgroup_commit_batch()` | `wgmma.commit_group.sync.aligned` |
 | `warpgroup.wait_group(1)` | `warpgroup_wait()` | `wgmma.wait_group.sync.aligned 1`, against `0` |
-| `consumer_release(release_state)` | `arrive_cluster(&empty[qidx], tid)` | `mapa` and `mbarrier.arrive.shared::cluster` |
+| `consumer_release(release_state)` | `arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx)` | `mapa` and `mbarrier.arrive.shared::cluster` |
 
 **Where they differ.**
 
@@ -796,19 +798,19 @@ for epi_idx in cutlass.range_constexpr(epi_tile_num):     # >> 256 / 32 = 8 piec
 ```cpp
 asm volatile("cp.async.bulk.wait_group 0;");   // >> the previous tile's store is finished
 
-int lane = tid % 32, warp = tid / 32;
-int row = warp*16 + lane / 4;
+int warp_linear_thread_idx = warpgroup_linear_thread_idx % 32, warp = warpgroup_linear_thread_idx / 32;
+int row = warp*16 + warp_linear_thread_idx / 4;
 
-bf16* block_sC = sC + wg_idx*B_WG_M*BN;
+bf16* block_sC = sC + wg_idx*WGM*BN;
 #pragma unroll
-for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
+for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
     int yo = m_it*WGMMA_M;
     #pragma unroll
     for (int w = 0; w < WGMMA_N; w+=16) {
-        int col = w + 2*(tid % 4);
-        #define ST(i, j, v) block_sC[(j)*B_WG_M + (i) + yo] = v
-        ST(row, col, d[m_it][w/16][0]);
-        ST(row+8, col, d[m_it][w/16][2]);
+        int col = w + 2*(warpgroup_linear_thread_idx % 4);
+        #define ST(i, j, v) block_sC[(j)*WGM + (i) + yo] = v
+        ST(row, col, TMTN_acc[m_it][w/16][0]);
+        ST(row+8, col, TMTN_acc[m_it][w/16][2]);
         // >> ... six more, one for each register of the 16 x 16 block
         #undef ST
     }
@@ -817,7 +819,7 @@ for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
 asm volatile("bar.sync 1, 256;\n");
 
 if (threadIdx.x == 128) {
-    store_async(&tensorMapC, (bf16*)&sC[0], num_block_m*BM, num_block_n*BN);
+    store_async(&tensorMapC, (bf16*)&sC[0], grid_row_cuda_block_idx*BM, grid_col_cuda_block_idx*BN);
     asm volatile("cp.async.bulk.commit_group;");
 }
 ```
@@ -846,7 +848,7 @@ if (threadIdx.x == 128) {
 
 | | `matmul_11.cuh` | `dense_gemm_persistent.py` |
 |---|---|---|
-| Register | `d[0][0][5]`: row 192, column 0 + 9 | the same one, now one of the 16 that belong to piece 0 |
+| Register | `TMTN_acc[0][0][5]`: row 192, column 0 + 9 | the same one, now one of the 16 that belong to piece 0 |
 | Becomes 16 bits | on its own, as it is assigned | two at a time, `cvt.rn.f16x2.f32` |
 | Written by | one `st.shared` of 2 bytes | one `stmatrix`, which all 32 lanes run together to store four 8 × 8 fragments |
 | Lands in shared memory at | $147{,}456 + (16{,}384 + 9 \times 64 + 0) \times 2 = 181{,}376$ | $197{,}632 + (2{,}048 + 64 + 512) \times 2 = 202{,}880$, which the swizzle moves to 202,896 |
@@ -986,7 +988,7 @@ PTX's own rules make bugs of rows 1, 2 and 4, and each is of a type that is easy
 asm volatile("bar.sync 1, 256;\n");     // >> orders the threads, not the two paths to memory
 
 if (threadIdx.x == 128) {
-    store_async(&tensorMapC, (bf16*)&sC[0], num_block_m*BM, num_block_n*BN);
+    store_async(&tensorMapC, (bf16*)&sC[0], grid_row_cuda_block_idx*BM, grid_col_cuda_block_idx*BN);
     asm volatile("cp.async.bulk.commit_group;");
 }
 ```
@@ -1019,7 +1021,7 @@ asm volatile("cp.async.bulk.wait_group 0;");      // >> run by all 256 threads
 // ... the ST stores to sC ...
 
 if (threadIdx.x == 128) {                         // >> but only this one has a copy to wait for
-    store_async(&tensorMapC, (bf16*)&sC[0], num_block_m*BM, num_block_n*BN);
+    store_async(&tensorMapC, (bf16*)&sC[0], grid_row_cuda_block_idx*BM, grid_col_cuda_block_idx*BN);
     asm volatile("cp.async.bulk.commit_group;");
 }
 ```
@@ -1048,7 +1050,7 @@ At fault are [the last lines of the kernel](https://github.com/pranjalssh/fast.c
 
 ```cpp
             if (threadIdx.x == 128) {
-                store_async(&tensorMapC, (bf16*)&sC[0], num_block_m*BM, num_block_n*BN);
+                store_async(&tensorMapC, (bf16*)&sC[0], grid_row_cuda_block_idx*BM, grid_col_cuda_block_idx*BN);
                 asm volatile("cp.async.bulk.commit_group;");
             }
         }       // >> after the last tile the loop ends
