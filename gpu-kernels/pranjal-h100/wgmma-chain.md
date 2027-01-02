@@ -304,6 +304,21 @@ while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) | **If `
   **The price is longer code.** With the `memset`, every `wgmma` could have a 1. Then the first K tile wouldn't have to be written out separately, because `NK_iter` could start at 0.
 
   **Having two warpgroups changes nothing here.** `TMTN_acc` is in registers, so each of the 256 multiplying threads has its own. They would all run the same line, and each one would set its own 128 totals to zero. No loop over warps or warpgroups is needed.
+warpgroup_arrive(); | **This line protects an old total until it has been saved.** Say one place in `TMTN_acc` holds 5, which is a finished total of the first block tile. Now the second block tile starts:
+
+  | Step | Who | What happens to the 5 |
+  |---|---|---|
+  | 1 | the thread | copies it into `sC` (page 10) |
+  | 2 | `warpgroup_arrive()` | step 1 has to be over before step 3 can begin |
+  | 3 | the first `wgmma` | writes a new value over it |
+
+  Without this line, nothing promises that order. Step 3 could write over the 5 before it has been copied.
+
+  **Why does that need its own line?** In CUDA C++, one thread would do steps 1 and 3 itself, one after the other. Here the thread only starts the `wgmma`, and separate hardware writes into `TMTN_acc`. So the two have to be told who goes first.
+
+  **The name is misleading.** It doesn't arrive at a barrier, as `arrive_cluster` does. It is one instruction, `wgmma.fence`.
+
+  **Only the first K tile of each block tile needs it.** For the other 63, no thread touches `TMTN_acc` in between. It is one `wgmma` after another, and [PTX](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) says that those stay in order by themselves. Pranjal runs the line for every K tile anyway. [NVIDIA's version](https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/examples/python/CuTeDSL/cute/hopper/kernel/dense_gemm/dense_gemm_persistent.py#L858) runs it once for each block tile.
 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M | **This is the starting index of each warpgroup's `wgmma` in the A tile.** The brackets count how many `wgmma` come before this one down M. `WGMMA_M` turns that count into rows, and the 64 in front turns the rows into values.
 
   | Part | What it gives | Here |
@@ -1053,6 +1068,8 @@ store_async(&tensorMapC, (bf16*)&sC[0], grid_row_cuda_block_idx*BM, grid_col_cud
 4. So neither consumer starts on the third block tile. Its K tiles 0, 1 and 2 are already in the ring, and nobody takes them out.
 5. The producer stops at `wait(&empty[2], p)`. K tile 3 has to go where K tile 0 is, and that place isn't free.
 6. The upper block stops too, although its own copies are fine. Its consumers multiply K tiles 0, 1 and 2, but each place needs 4 arrives and only gets their 2. So its producer stops at the same wait, and its consumers run out of K tiles.
+
+**What travels back is a missing arrive.** A stuck consumer doesn't send a "stop". It just never says that it is done with a place. So the producer carries on until it wants that place again, and only then does it stop.
 
 **A copy that is only a bit late stops nobody.** Between TMA and the consumers there is a whole block tile of room: a copy has as long as 64 K tiles take. Between the consumers and the producer there are 3 K tiles of room, one for each place in the ring. The producer uses that room while the consumers write into `sC`: it can already load the first K tiles of the next block tile.
 
