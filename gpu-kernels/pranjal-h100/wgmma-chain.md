@@ -417,7 +417,7 @@ struct Schedule<2, NUM_SM, BM, BN, TM, TN> {
 };
 ```
 
-**Pranjal's kernel, with your names** (lines [356–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L356-L490). The `// ...` is where C is written, which comes next)
+**Pranjal's kernel, with your names** (lines [356–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L356-L490). The `// ...` is where C is written, which comes later)
 
 ```{code-block} cuda
 :class: new
@@ -570,4 +570,34 @@ if (wg_idx == 0) {
 **Each pair of blocks has one list of 4 tiles, and splits each tile in two.** The 128 blocks run as 64 pairs, called clusters. Each number in a list is a 256 × 256 tile of C: one block computes its upper 128 rows, the other its lower 128. So each block, on its own SM, computes 4 block tiles of 128 × 256, and together the pairs cover all 64 × 4 × 2 = 512. `rank` first says which pair this is, to find its list. It is then set again to say which block of the pair this is, 0 or 1, and here `rank_m` is the same number. Take pair 0's second tile, at row 0 and column 8. `grid_row_cuda_block_idx * CLUSTER_M + rank_m` is 0 for one block and 1 for the other, so they compute rows 0 to 127 and 128 to 255 of C. `grid_col_cuda_block_idx` is 8 for both, so they need the same tile of B, and one copy can go to both. `col_mask` says which blocks get it, with one bit each.
 
 **The tiles follow a Hilbert curve, so that SMs can share loads through the L2 cache.** On the CPU, before the kernel starts, [`createHilbert`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L563-L598) walks once along a curve that visits every 256 × 256 tile of C ({doc}`drawn on the Scheduler page <scheduler>`), and deals the tiles out to the 64 pairs like cards. So the first 64 on the curve run at about the same time, then the next 64, for 4 rounds. At this size, each round is an 8 × 8 square of tiles. The 8 in a row need the same rows of A, and the 8 in a column need the same columns of B. Pairs can't reach each other's shared memory, but all 128 SMs load through the one L2 cache. So once one SM has brought a tile of A or B in from global memory, the others can get it from L2, if they ask before it is pushed out. The 4 tiles on one SM are far apart, but that doesn't matter: a block loads new tiles of A and B for every tile of C anyway.
+:::
+
+:::{page} Copying the list: each block keeps its own copy
+:number: 8
+:intro: Page 7 works through a list of tiles. These lines bring that list from global memory into shared memory, once, at the start of the kernel.
+
+**Pranjal's kernel, with your names** (lines [356–361](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L356-L361))
+
+```{code-block} cuda
+int *space = s.space;
+
+uint32_t rank;
+asm volatile("mov.u32 %0, %clusterid.x;\n" : "=r"(rank) :);
+// Load schedule for this SM
+if (threadIdx.x < SPACE_LEN) space[threadIdx.x] = dspace[rank*SPACE_LEN+threadIdx.x];
+```
+
+**It is a block-local operation using a cluster-level index.** Each block runs these lines on its own, before the producer and consumer warpgroups separate. All 384 threads reach the `if`, but only threads 0 to 127 do the copy.
+
+| Variable | Meaning | Range or value |
+|---|---|---|
+| `rank` | cluster index | 0 to 63 |
+| `SPACE_LEN` | maximum schedule capacity per cluster | 128 |
+| `threadIdx.x` | thread index, local to each block | 0 to 383 |
+| `dspace` | global memory, containing all 64 cluster schedules | 128 entries per cluster |
+| `space` | shared memory, containing this cluster's schedule. **Duplicated across both blocks in the pair, each holding an identical, physically separate copy** | 128 entries per block (512 bytes) |
+| `space[0]` to `space[3]` | valid packed cluster tile coordinates | 4 entries, for a 4096 × 4096 C |
+| `space[4]` to `space[127]` | unused schedule entries | all -1 |
+
+**Both blocks of a pair read the same addresses.** They have the same `rank`, and each numbers its own threads from 0. So they read identical global memory addresses, and each fills its own shared memory.
 :::
