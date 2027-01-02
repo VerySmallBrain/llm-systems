@@ -3,7 +3,9 @@ project = "LLM Systems"          # shown at the top of the sidebar
 author = "VerySmallBrain"
 copyright = "2026, VerySmallBrain"
 
-extensions = ["myst_parser", "sphinx_copybutton"]
+import pathlib, sys
+sys.path.insert(0, str(pathlib.Path(__file__).parent / "_ext"))
+extensions = ["code_notes", "myst_parser", "sphinx_copybutton"]
 myst_enable_extensions = ["dollarmath", "amsmath", "colon_fence", "deflist"]
 myst_heading_anchors = 4
 # Equations: Sphinx loads this script on pages with maths; it draws them with KaTeX (bundled)

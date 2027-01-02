@@ -197,6 +197,28 @@ for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
 }
 ```
 
+```{notes}
+for (int NK_iter = 0; NK_iter < NK; ++NK_iter, ++qidx) | One thread of the loading warpgroup runs this loop. One pass loads the K tile for all 8 `wgmma`, and both multiplying warpgroups read from that one copy in shared memory.
+expect_bytes(&full[qidx], (BK*BN+BK*BM)*sizeof(bf16)); | Keeps the barrier `full[qidx]` shut until all 49152 bytes are there. A `__syncthreads()` couldn't tell you that: it waits for threads, and no thread is copying.
+load_async(&BMBK_shared[qidx*BK*BM] | Each block loads its own A. TMA copies the whole 128 × 64 tile at once, so the code only gives it the tile's top left index.
+NK_iter*BK, grid_row_cuda_block_idx*BM); | Where the A tile starts: `NK_iter * BK` along K and `grid_row_cuda_block_idx * BM` down M. `grid_row_cuda_block_idx` plays the part of `blockIdx.y`.
+if (rank_m == 0) | Only this block of the pair loads B. In CUDA C++, every block loads its own B.
+load_async_multicast(&BNBK_shared[qidx*BK*BN] | Loads the whole 64 × 256 B tile once, into the shared memory of both blocks. They work on two block tiles of C, one above the other, so they need different rows of A but the same tile of B.
+NK_iter*BK, grid_col_cuda_block_idx*BN, | Where the B tile starts: `NK_iter * BK` along K and `grid_col_cuda_block_idx * BN` across N.
+for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) | All 256 threads of the two multiplying warpgroups run this loop. It starts at 1 because Pranjal writes the first K tile out separately, just before it.
+wait(&full[qidx], p); | Takes the place of your first `__syncthreads()`. It lets the threads through once the K tile has arrived.
+for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) | Another way to cover 128 rows, with one warpgroup doing both halves in turn. Here each half has its own warpgroup, so it runs once.
+64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M | Moves to this warpgroup's first row of A, `wg_idx * 64`. `wg_idx` is 0 or 1, just like `cuda_block_row_warp_idx`. The jumps for `NLM_iter` and `layer_row_thread_idx` are gone, because one `wgmma` covers all 64 rows.
+BNBK_shared + qidx*BK*BN; | No `wg_idx` here, because both warpgroups need all 256 columns of B.
+for (int bk = 0; bk < BK; bk += 64) | For K tiles longer than 64. Here `BK` is 64, so it runs once.
+for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) | Takes the place of `BK_iter`. It goes through the K tile 16 values at a time, in 4 passes, instead of 1 value at a time in 64. Each pass is one `wgmma`.
+wgmma<WGMMA_N, 1, 1, 1, 0, 0> | The second number is `ScaleD`. With 1, it adds to `TMTN_acc`, like `+=`. With 0, it overwrites it, like `=`, and only the very first `wgmma` of a block tile needs that.
+wgmma_BMBK_shared += 64*BM; | This line and the next one move on to the next `bk` pass. Here there isn't one.
+warpgroup_commit_batch(); | Puts all 4 `wgmma` in one group, so there is one `warpgroup_wait()` for all of them.
+if (warpgroup_linear_thread_idx < CLUSTERS) | Threads 0 and 1 of each multiplying warpgroup run this line: thread 0 tells one block of the pair, and thread 1 tells the other. So each block's `empty[qidx]` gets 4 arrives.
+arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx); | Takes the place of your second `__syncthreads()`: this warpgroup has finished with the K tile. It reports to both blocks, because the next B tile will be written over this one in both at once.
+```
+
 **The first loop loads, and only needs the starting index of each tile.** One thread of the loading warpgroup runs it. In CUDA C++, every thread works out an index for each vector it loads: the start of the tile, plus an offset of its own. [TMA](../colfax/tma.md) copies a whole tile at once, so the code only has to give it the tile's top left index. The A tile starts at `grid_row_cuda_block_idx * BM` down M and `NK_iter * BK` along K, where `grid_row_cuda_block_idx` plays the part of `blockIdx.y`. The B tile starts at `NK_iter * BK` along K and `grid_col_cuda_block_idx * BN` across N.
 
 **One pass of that loop feeds all 8 `wgmma`.** It loads the whole 128 × 64 A tile and the whole 64 × 256 B tile, and both warpgroups read from that one copy in shared memory. Each warpgroup does 4 of the 8. One uses the upper 64 rows of A, the other uses the lower 64, and both use all of B. The copy runs on its own, so a `__syncthreads()` couldn't tell you when the tiles have arrived: it waits for threads, and no thread is copying. Instead, `expect_bytes` keeps the barrier `full[qidx]` shut until all 49152 bytes are there.
@@ -358,6 +380,33 @@ if (wg_idx == 0) {
 }
 ```
 
+```{notes}
+int wg_idx = threadIdx.x / 128; | Sends each warpgroup to its job: 0 loads, 1 and 2 multiply. Those 2 already cover every output. Pranjal adds the third on purpose, so that loading can carry on while they multiply.
+init_barrier(&full[i], 0, 1); | Sets up `full`. It holds back the multiplying until all the bytes of a K tile have arrived, which TMA reports by itself.
+init_barrier(&empty[i], 0, num_consumers*CLUSTERS); | Sets up `empty`. It holds back the loading until every consumer, which is a multiplying warpgroup, has finished with the K tile. That is 2 × 2 = 4: 2 in this block and 2 in the other, because B is loaded into both blocks at once.
+(num_consumers <= 2 ? 24 : 32) | 24 registers per thread, because the loader needs very few. `128 * 24 + 256 * 240 = 64512`, which just fits in the SM's 65536.
+if (warpgroup_linear_thread_idx == 0) | Only the first thread of the loading warpgroup has anything to do.
+qidx == QSIZE | This block's shared memory holds 3 tiles of A and 3 of B, and `qidx` is the index of one. It goes back to 0 after 2. It is not the number of the K tile: `NK_iter` is, and it keeps counting up.
+p ^= 1; | Flips `p` each time `qidx` goes back to 0. `p` says which lap this is, because the same barriers are used again every 3 K tiles. Its 0 and 1 only tell one lap from the next, and don't mean empty and full.
+wait(&empty[qidx], p); | Waits for all 4 consumers. If the loader waited only for its own 2, it could load over a tile that the other block's 2 are still reading.
+load_async(&BMBK_shared[qidx*BK*BM] | To get to tile `qidx`, you skip `qidx` whole tiles. One tile of A is 64 × 128 = 8192 values, so the 3 tiles start at 0, 8192 and 16384.
+(num_consumers == 2 ? 240 : 160) | 240 registers per thread, because a multiplying thread has to hold 128 totals in `TMTN_acc`.
+--wg_idx; | The loader has taken number 0, so this turns 1 and 2 back into page 5's 0 and 1, for the upper and lower 64 rows of A.
+for (int qidx = 0; qidx < QSIZE; ++qidx) | Every `qidx` starts out empty, so the consumers arrive on all 3 `empty` barriers before their loop. Without that, the loader would wait forever to load K tile 0.
+arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx); | Every consumer arrives on `empty[qidx]` in both blocks: its thread 0 arrives in one, and its thread 1 in the other. The loading warpgroups never arrive on it, because they are the ones waiting.
+wait(&full[qidx], p); | Waits until all the bytes of this K tile have arrived.
+for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) | Runs once: `WGM/WGMMA_M` is 1, so `m_it` is only ever 0. With `BM` = 256, each warpgroup would have 128 rows, and `m_it` would run 0 and 1.
++ 64* | From the 128-byte swizzle: the tile is stored as rows of 64 values. So skipping 64 rows skips 64 × 64 = 4096 values.
+(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M | The rows to skip: 0 or 64. `WGMMA_M` is the hardware's number, the 64 rows one `wgmma` always covers. `WGM` is user-defined, the rows each warpgroup gets, here `BM / 2` = 64. So this comes to `wg_idx * 64`.
+wgmma<WGMMA_N, 0, 1, 1, 0, 0> | The very first `wgmma` of a block tile. `ScaleD`, the second number, is 0, so it overwrites `TMTN_acc`, like `=`, and `TMTN_acc` never has to be set to zero. The number is fixed when the code is compiled, which is why the first K tile is written out separately.
+for (int BK_wgmma_iter = 1; | Starts at 1, because the line above already did step 0. It adds the other 3.
+wgmma<WGMMA_N, 1, 1, 1, 0, 0> | With `ScaleD` at 1, it adds to `TMTN_acc`, like `+=`.
+wgmma_BMBK_shared += 64*BM; | Skips a whole piece of the tile, `BM` rows of 64 values, and lands on the same rows of the piece below. With `BK` = 64 there is only one piece, so there is nothing to skip to.
+warpgroup_wait(); | A `wgmma` can't signal a barrier, so the code does it: it waits here first, and then arrives.
+for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) | Every later K tile. Each one adds all 4 `wgmma`.
+for (int bk = 0; bk < BK; bk += 64) | One pass per piece of the tile. With `BK` = 128, the tile would be stored as two pieces, each `BM` rows of 64 values, one below the other. With 64 it is a single piece, so this runs once.
+```
+
 **Pranjal adds 128 threads on purpose.** The block tile only needs 256: 2 warpgroups already cover every output, just as they do in CUDA C++. But he launches 384, with [`NUM_THREADS = 128*3`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L604). The extra warpgroup computes no outputs. It is there only to load, so that loading can carry on while the other two multiply. `wg_idx` sends each warpgroup to its job. Warpgroup 0 goes into the `if` and loads, and only its first thread has anything to do. Warpgroups 1 and 2 go into the `else` and multiply. The loader also needs very few registers, while a multiplying thread has to hold 128 totals in `TMTN_acc`. So it drops to 24 per thread, and the others go up to 240. That makes `128 * 24 + 256 * 240 = 64512`, which just fits in the SM's 65536.
 
 **`wg_idx` picks each warpgroup's rows of A.** The loader has taken number 0, so `--wg_idx` turns 1 and 2 back into page 5's 0 and 1, for the upper and lower 64 rows. Both run the same `else` code at the same time, and `64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M` moves each one to its own rows of the A tile. `WGMMA_M` is the hardware's number: one `wgmma` always covers 64 rows. `WGM` is user-defined: it is the number of output values each warpgroup gets along the M axis, here `BM / 2` = 64. So one `wgmma` covers all of a warpgroup's rows: `WGM/WGMMA_M` is 1, `m_it` is only ever 0, and the jump is `wg_idx * 64` rows. The warpgroup with `wg_idx` 0 starts at value 0 of the tile, and the one with `wg_idx` 1 starts at 64 × 64 = 4096, which is row 64. With BM = 256, each warpgroup would have 128 rows, so `WGM/WGMMA_M` would be 2 and `m_it` would run 0 and 1.
@@ -386,6 +435,10 @@ dim3 const grid_dim{(static_cast<unsigned int>(N) + BN - 1U) / BN,
 gemm_v05_vectorized<T, BN, BM, BK, TN, TM>
     <<<grid_dim, block_dim, 0U, stream>>>(
         M, N, K, *alpha, A, lda, B, ldb, *beta, C, ldc);
+```
+
+```{notes}
+<<<grid_dim, block_dim, 0U, stream>>> | A 4096 × 4096 C takes 32 × 16 = 512 blocks. Each one computes the one tile that `blockIdx` points to, and then it ends.
 ```
 
 **Pranjal's `Schedule`** (lines [309–332](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L309-L332))
@@ -563,6 +616,35 @@ if (wg_idx == 0) {
 }
 ```
 
+```{notes}
+%clusterid.x | Sets `rank` to the cluster index, 0 to 63. A cluster is a pair of blocks, and each pair has one list.
+if (threadIdx.x < SPACE_LEN) space[threadIdx.x] = dspace[rank*SPACE_LEN+threadIdx.x]; | Brings the list of tiles from global memory into shared memory, once, at the start of the kernel.
+  **It is a block-local operation using a cluster-level index.** Each block runs these lines on its own, before the producer and consumer warpgroups separate. All 384 threads reach the `if`, but only threads 0 to 127 do the copy.
+
+  | Variable | Meaning | Range or value |
+  |---|---|---|
+  | `rank` | cluster index | 0 to 63 |
+  | `SPACE_LEN` | maximum schedule capacity per cluster | 128 |
+  | `threadIdx.x` | thread index, local to each block | 0 to 383 |
+  | `dspace` | global memory, containing all 64 cluster schedules | 128 entries per cluster |
+  | `space` | shared memory, containing this cluster's schedule. **Duplicated across both blocks in the pair, each holding an identical, physically separate copy** | 128 entries per block (512 bytes) |
+  | `space[0]` to `space[3]` | valid packed cluster tile coordinates | 4 entries, for a 4096 × 4096 C |
+  | `space[4]` to `space[127]` | unused schedule entries | all -1 |
+
+  **Both blocks of a pair read the same addresses.** They have the same `rank`, and each numbers its own threads from 0. So they read identical global memory addresses, and each fills its own shared memory.
+NUM_SM/CLUSTERS | The 128 blocks run as 64 pairs, called clusters. Each block has an SM to itself.
+BM*CLUSTER_M, BN*CLUSTER_N | Each number in a list is a 256 × 256 tile of C. One block computes its upper 128 rows, the other its lower 128.
+schedule(M, N, rank, &space[0]); | The tiles in the list follow a Hilbert curve, made on the CPU before the kernel starts. Pairs that run at about the same time often need the same rows of A or the same columns of B, so their SMs can share the loads through the L2 cache.
+%cluster_ctarank | Sets `rank` again. Now it says which block of the pair this is, 0 or 1.
+rank_m = rank / CLUSTER_N; | The same number as `rank` here, because `CLUSTER_N` is 1.
+col_mask |= (1 << (i * CLUSTER_N)); | Says which blocks get the shared tile of B, with one bit each.
+int grid_row_cuda_block_idx, grid_col_cuda_block_idx; | The loader and the multiplying warpgroups each keep their own, because the loader can already be loading for the next tile of C while the others are still multiplying.
+while (schedule.next(grid_row_cuda_block_idx, grid_col_cuda_block_idx)) | Goes round 4 times, once for each tile in the list. `schedule.next` picks the tile of C in place of `blockIdx`, and `NK_iter` goes through all 64 K tiles for it.
+grid_col_cuda_block_idx * CLUSTER_N + rank_n; | The same for both blocks, so they need the same tile of B, and one copy can go to both. For pair 0's second tile, at row 0 and column 8, it is 8.
+grid_row_cuda_block_idx * CLUSTER_M + rank_m; | Splits the pair's tile in two. For pair 0's second tile, at row 0 and column 8, it is 0 for one block and 1 for the other, so they compute rows 0 to 127 and 128 to 255 of C.
+float TMTN_acc[WGM/WGMMA_M][WGMMA_N/16][8]; | Holds the 128 outputs each multiplying thread computes for a block tile. The block stays for all 4 tiles, so the same `TMTN_acc` is reused: 4 × 128 = 512 outputs.
+```
+
 **A block works through 4 tiles of C, not one.** In CUDA C++, each block computes the one tile that `blockIdx` points to, and then it ends. So a 4096 × 4096 C takes 32 × 16 = 512 blocks. Pranjal launches [128](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L608) and keeps them running, which is called a persistent kernel. Each has one of the H100's 132 SMs to itself, because one block takes nearly all of an SM's registers and shared memory. Each block goes round the `while` loop 4 times. Each time, `schedule.next` picks the tile of C in place of `blockIdx`, and `NK_iter` goes through all 64 K tiles for it.
 
 **The block stays, so the loader can start on the next tile early.** Each multiplying thread still computes 128 outputs of a block tile, as in CUDA C++, where they are 4 layers of 8 × 4. But there, an SM gets its next tile when the GPU starts a new block on it, and a new block has nothing in shared memory yet. Here, the same block stays and asks `schedule.next`, so each thread computes 4 × 128 = 512 outputs, reusing the same `TMTN_acc`. The loader can already be loading for the next tile of C while the other two warpgroups are still multiplying, and `qidx` and `p` just carry on.
@@ -570,34 +652,4 @@ if (wg_idx == 0) {
 **Each pair of blocks has one list of 4 tiles, and splits each tile in two.** The 128 blocks run as 64 pairs, called clusters. Each number in a list is a 256 × 256 tile of C: one block computes its upper 128 rows, the other its lower 128. So each block, on its own SM, computes 4 block tiles of 128 × 256, and together the pairs cover all 64 × 4 × 2 = 512. `rank` first says which pair this is, to find its list. It is then set again to say which block of the pair this is, 0 or 1, and here `rank_m` is the same number. Take pair 0's second tile, at row 0 and column 8. `grid_row_cuda_block_idx * CLUSTER_M + rank_m` is 0 for one block and 1 for the other, so they compute rows 0 to 127 and 128 to 255 of C. `grid_col_cuda_block_idx` is 8 for both, so they need the same tile of B, and one copy can go to both. `col_mask` says which blocks get it, with one bit each.
 
 **The tiles follow a Hilbert curve, so that SMs can share loads through the L2 cache.** On the CPU, before the kernel starts, [`createHilbert`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L563-L598) walks once along a curve that visits every 256 × 256 tile of C ({doc}`drawn on the Scheduler page <scheduler>`), and deals the tiles out to the 64 pairs like cards. So the first 64 on the curve run at about the same time, then the next 64, for 4 rounds. At this size, each round is an 8 × 8 square of tiles. The 8 in a row need the same rows of A, and the 8 in a column need the same columns of B. Pairs can't reach each other's shared memory, but all 128 SMs load through the one L2 cache. So once one SM has brought a tile of A or B in from global memory, the others can get it from L2, if they ask before it is pushed out. The 4 tiles on one SM are far apart, but that doesn't matter: a block loads new tiles of A and B for every tile of C anyway.
-:::
-
-:::{page} Copying the list: each block keeps its own copy
-:number: 8
-:intro: Page 7 works through a list of tiles. These lines bring that list from global memory into shared memory, once, at the start of the kernel.
-
-**Pranjal's kernel, with your names** (lines [356–361](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L356-L361))
-
-```{code-block} cuda
-int *space = s.space;
-
-uint32_t rank;
-asm volatile("mov.u32 %0, %clusterid.x;\n" : "=r"(rank) :);
-// Load schedule for this SM
-if (threadIdx.x < SPACE_LEN) space[threadIdx.x] = dspace[rank*SPACE_LEN+threadIdx.x];
-```
-
-**It is a block-local operation using a cluster-level index.** Each block runs these lines on its own, before the producer and consumer warpgroups separate. All 384 threads reach the `if`, but only threads 0 to 127 do the copy.
-
-| Variable | Meaning | Range or value |
-|---|---|---|
-| `rank` | cluster index | 0 to 63 |
-| `SPACE_LEN` | maximum schedule capacity per cluster | 128 |
-| `threadIdx.x` | thread index, local to each block | 0 to 383 |
-| `dspace` | global memory, containing all 64 cluster schedules | 128 entries per cluster |
-| `space` | shared memory, containing this cluster's schedule. **Duplicated across both blocks in the pair, each holding an identical, physically separate copy** | 128 entries per block (512 bytes) |
-| `space[0]` to `space[3]` | valid packed cluster tile coordinates | 4 entries, for a 4096 × 4096 C |
-| `space[4]` to `space[127]` | unused schedule entries | all -1 |
-
-**Both blocks of a pair read the same addresses.** They have the same `rank`, and each numbers its own threads from 0. So they read identical global memory addresses, and each fills its own shared memory.
 :::
