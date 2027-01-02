@@ -2,7 +2,7 @@
 
 ## Pranjal's `matmul_11.cuh`, with your names
 
-This is Pranjal Shankhdhar's [`matmul_11.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh) at commit `2dfe5e2`, complete, copyright (c) 2024 Pranjal Shankhdhar, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-fast-cu). Only the names of some variables are changed, to the ones in {doc}`Variable name changes <../cuda-gemm/names>`. No line was added or moved, so line numbers are the same as in his file.
+This is Pranjal Shankhdhar's [`matmul_11.cuh`](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh) at commit `2dfe5e2`, complete, copyright (c) 2024 Pranjal Shankhdhar, used under its [MIT licence](https://github.com/VerySmallBrain/llm-systems/blob/main/LICENSE-fast-cu). Only the names of some variables are changed, most of them to the ones in {doc}`Variable name changes <../cuda-gemm/names>`. No line was added or moved, so line numbers are the same as in his file.
 
 **The names that changed.** These mean the same thing in both kernels:
 
@@ -15,9 +15,9 @@ This is Pranjal Shankhdhar's [`matmul_11.cuh`](https://github.com/pranjalssh/fas
 | `sB` | `BNBK_shared` | the tiles of B in shared memory, `BN` columns with `BK` values each |
 | `lane` | `warp_linear_thread_idx` | a thread's place in its warp |
 
-All of them are in that table except `BNBK_shared`. In CUDA C++ the B tile is `BKBN_shared`, and the letters are swapped here because this one is stored the other way round. `M`, `N`, `K`, `BM`, `BN` and `BK` were already the same.
+All of these new names are on the Variable name changes page, except `BNBK_shared`. In CUDA C++ the B tile is `BKBN_shared`, and the letters are swapped here because this one is stored the other way round. `M`, `N`, `K`, `BM`, `BN` and `BK` were already the same.
 
-**The names that stay his.** Some come close to one of yours, but aren't the same thing, so renaming them would be misleading:
+**The names that stay his.** This is the starting list. Each one comes close to one of yours, but isn't the same thing, so your name would be misleading here:
 
 | Pranjal | Closest in CUDA C++ | The difference |
 |---|---|---|
@@ -27,7 +27,14 @@ All of them are in that table except `BNBK_shared`. In CUDA C++ the B tile is `B
 | `tid` | `cuda_block_linear_thread_idx` | the thread's place in its warpgroup, not in the block |
 | `k_it` | `BK_iter` | each step is 16 values of K, not 1 |
 
-The rest, such as `wgmma_sA` and `wgmma_sB` (where one `wgmma` starts in the tiles of A and B), `qidx`, `p`, `full`, `empty` and `rank_m`, have nothing to match in CUDA C++.
+The rest, such as `qidx`, `p`, `full`, `empty` and `rank_m`, have nothing to match in CUDA C++.
+
+**The names that were his, but now we changed.** These are new names, made the same way as yours:
+
+| Pranjal | Here | What it is |
+|---|---|---|
+| `tid` | `warpgroup_linear_thread_idx` | a thread's place in its warpgroup, counted straight through from 0 to 127. It is one level up from `warp_linear_thread_idx` |
+| `wgmma_sA`, `wgmma_sB` | `wgmma_BMBK_shared`, `wgmma_BNBK_shared` | where one `wgmma` starts in the tiles of A and B |
 
 **How the change was checked.** Both files were compiled for the H100 (`sm_90a`) with NVIDIA's `nvcc` 13.5, and the machine code is identical, byte for byte. It hasn't been run on a GPU.
 
