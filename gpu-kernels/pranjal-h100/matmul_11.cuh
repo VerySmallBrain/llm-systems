@@ -344,7 +344,7 @@ template<int BM, int BN, int BK, int NUM_THREADS, int QSIZE, int NUM_SM, int CLU
 __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CLUSTER_N, 1, 1) matmulKernel11(int M, int N, int K, const __grid_constant__ CUtensorMap tensorMapC, const __grid_constant__ CUtensorMap tensorMapA, const __grid_constant__ CUtensorMap tensorMapB, int* dspace) {
     constexpr int WGMMA_M = 64, WGMMA_K = 16, WGMMA_N=BN;
     constexpr int num_consumers = (NUM_THREADS / 128) - 1;
-    constexpr int B_WG_M = BM / num_consumers;
+    constexpr int WGM = BM / num_consumers;
     constexpr int CLUSTERS = CLUSTER_M * CLUSTER_N;
     assert((M / BM) % CLUSTER_M == 0);
     assert((N / BN) % CLUSTER_N == 0);
@@ -423,7 +423,7 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
     } else {
         constexpr int num_regs = (num_consumers == 1 ? 256 : (num_consumers == 2 ? 240 : 160));
         warpgroup_reg_alloc<num_regs>();
-        float TMTN_acc[B_WG_M/WGMMA_M][WGMMA_N/16][8];
+        float TMTN_acc[WGM/WGMMA_M][WGMMA_N/16][8];
         --wg_idx;
         for (int qidx = 0; qidx < QSIZE; ++qidx) {
             if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
@@ -439,8 +439,8 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
                 wait(&full[qidx], p);
                 warpgroup_arrive();
                 #pragma unroll
-                for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
-                    bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
+                for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
+                    bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
                     bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
                     {
                         wgmma<WGMMA_N, 0, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[0], &wgmma_BNBK_shared[0]);
@@ -471,8 +471,8 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
                 wait(&full[qidx], p);
                 warpgroup_arrive();
                 #pragma unroll
-                for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
-                    bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
+                for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
+                    bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
                     bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
                     #pragma unroll
                     for (int bk = 0; bk < BK; bk += 64) {
@@ -494,14 +494,14 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
             int warp_linear_thread_idx = warpgroup_linear_thread_idx % 32, warp = warpgroup_linear_thread_idx / 32;
             int row = warp*16 + warp_linear_thread_idx / 4;
 
-            bf16* block_sC = sC + wg_idx*B_WG_M*BN;
+            bf16* block_sC = sC + wg_idx*WGM*BN;
             #pragma unroll
-            for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
+            for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
                 int yo = m_it*WGMMA_M;
                 #pragma unroll
                 for (int w = 0; w < WGMMA_N; w+=16) {
                     int col = w + 2*(warpgroup_linear_thread_idx % 4);
-                    #define ST(i, j, v) block_sC[(j)*B_WG_M + (i) + yo] = v
+                    #define ST(i, j, v) block_sC[(j)*WGM + (i) + yo] = v
                     
                     ST(row, col, TMTN_acc[m_it][w/16][0]);
                     ST(row+8, col, TMTN_acc[m_it][w/16][2]);

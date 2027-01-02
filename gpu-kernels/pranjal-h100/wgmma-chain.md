@@ -178,8 +178,8 @@ for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
     wait(&full[qidx], p);
     warpgroup_arrive();
     #pragma unroll
-    for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
-        bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
+    for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
+        bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
         bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
         #pragma unroll
         for (int bk = 0; bk < BK; bk += 64) {
@@ -291,7 +291,7 @@ if (wg_idx == 0) {
 } else {
     constexpr int num_regs = (num_consumers == 1 ? 256 : (num_consumers == 2 ? 240 : 160));
     warpgroup_reg_alloc<num_regs>();
-    float TMTN_acc[B_WG_M/WGMMA_M][WGMMA_N/16][8];
+    float TMTN_acc[WGM/WGMMA_M][WGMMA_N/16][8];
     --wg_idx;
     for (int qidx = 0; qidx < QSIZE; ++qidx) {
         if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
@@ -304,8 +304,8 @@ if (wg_idx == 0) {
             wait(&full[qidx], p);
             warpgroup_arrive();
             #pragma unroll
-            for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
-                bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
+            for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
+                bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
                 bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
                 {
                     wgmma<WGMMA_N, 0, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[0], &wgmma_BNBK_shared[0]);
@@ -336,8 +336,8 @@ if (wg_idx == 0) {
             wait(&full[qidx], p);
             warpgroup_arrive();
             #pragma unroll
-            for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
-                bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
+            for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
+                bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
                 bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
                 #pragma unroll
                 for (int bk = 0; bk < BK; bk += 64) {
