@@ -26,8 +26,13 @@ All of these new names are on the Variable name changes page, except `BNBK_share
 | `B_WG_M` | `WM` | the rows of a warpgroup, not of a warp |
 | `tid` | `cuda_block_linear_thread_idx` | the thread's place in its warpgroup, not in the block |
 | `k_it` | `BK_iter` | each step is 16 values of K, not 1 |
-
-The rest, such as `qidx`, `p`, `full`, `empty` and `rank_m`, have nothing to match in CUDA C++.
+| `bk` | `BK_iter` | each step is 64 values of K, not 1. `BK` is 64, so it takes one step |
+| `m_it` | `NLM_iter` | goes down the 64 rows of a warpgroup one `wgmma` at a time, not down a warp one layer at a time. One `wgmma` covers all 64 rows, so it takes one step and is always 0 |
+| `warp` | `cuda_block_linear_warp_idx` | the warp's place in its warpgroup, 0 to 3, not in the block |
+| `row` | `cuda_block_row_idx` | the row of a thread's output inside its warpgroup's 64 rows, not inside the block's 128 |
+| `col` | `cuda_block_col_idx` | the same idea: the column of a thread's output inside the block. It is only the first of four: the thread also holds the columns 1, 8 and 9 further on |
+| `w` | `NLN_iter` | each step moves 16 columns across the block, and it holds the column itself: 0, 16, 32, up to 240 |
+| `WGMMA_M`, `WGMMA_N`, `WGMMA_K` | `WM`, `WN` | the size of one `wgmma`: 64 × 256, and 16 values of K |
 
 **The names that were his, but now we changed.** These are new names, made the same way as yours:
 
@@ -38,6 +43,30 @@ The rest, such as `qidx`, `p`, `full`, `empty` and `rank_m`, have nothing to mat
 | `B_WG_M` | `WGM` | how many rows one warpgroup covers: `BM / 2 = 64`. It is one level up from `WM` |
 | `k_it` | `BK_wgmma_iter` | goes through `BK` one `wgmma` at a time, so 16 values of K at a time. `BK_iter` goes through it 1 value at a time |
 | `wgmma_sA`, `wgmma_sB` | `wgmma_BMBK_shared`, `wgmma_BNBK_shared` | where one `wgmma` starts in the tiles of A and B |
+
+**The names with nothing to match.** These come with the tensor cores, TMA, the pipeline and the schedule, so CUDA C++ has nothing like them:
+
+| Pranjal | What it is |
+|---|---|
+| `qidx`, `QSIZE` | which space in shared memory a K tile is in, and how many spaces there are: 3 |
+| `full`, `empty` | the two barriers of each space |
+| `p` | which lap of the spaces this is, 0 or 1 in turn |
+| `num_consumers` | how many warpgroups multiply: 2 |
+| `num_regs` | registers per thread: 24 for the loading warpgroup, 240 for the multiplying ones |
+| `CLUSTER_M`, `CLUSTER_N`, `CLUSTERS` | how many blocks a cluster has down M, across N, and in total: 2, 1 and 2 |
+| `rank` | first which cluster this is, then which block of the cluster |
+| `rank_m`, `rank_n` | the block's place in its cluster, down M and across N |
+| `col_mask` | which blocks of the cluster get a multicast tile of B, one bit each |
+| `mask` | the same for a tile of A. It isn't used here, because `CLUSTER_N` is 1 |
+| `tensorMapA`, `tensorMapB`, `tensorMapC` | describe A, B and C in global memory to TMA |
+| `smem`, `s` | all of the block's shared memory, and the same memory with named parts |
+| `sC` | the block's tile of C in shared memory, before TMA stores it |
+| `block_sC` | where one warpgroup's half of `sC` starts |
+| `yo` | the row where step `m_it` starts inside that half. Always 0 here |
+| `dspace`, `space` | the lists of tiles for every cluster, in global memory, and this cluster's own list, in shared memory |
+| `schedule` | reads the next tile from that list |
+
+`i` is only a loop counter.
 
 **How the change was checked.** Both files were compiled for the H100 (`sm_90a`) with NVIDIA's `nvcc` 13.5, and the machine code is identical, byte for byte. It hasn't been run on a GPU.
 
