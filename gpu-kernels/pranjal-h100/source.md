@@ -13,10 +13,9 @@ This is Pranjal Shankhdhar's [`matmul_11.cuh`](https://github.com/pranjalssh/fas
 | `d` | `TMTN_acc` | the running totals in a thread's registers |
 | `sA` | `BMBK_shared` | the tiles of A in shared memory, `BM` rows with `BK` values each |
 | `sB` | `BNBK_shared` | the tiles of B in shared memory, `BN` columns with `BK` values each |
-| `wgmma_sA`, `wgmma_sB` | `wgmma_BMBK_shared`, `wgmma_BNBK_shared` | where one `wgmma` starts in those tiles |
 | `lane` | `warp_linear_thread_idx` | a thread's place in its warp |
 
-`M`, `N`, `K`, `BM`, `BN` and `BK` were already the same.
+All of them are in that table except `BNBK_shared`. In CUDA C++ the B tile is `BKBN_shared`, and the letters are swapped here because this one is stored the other way round. `M`, `N`, `K`, `BM`, `BN` and `BK` were already the same.
 
 **The names that stay his.** Some come close to one of yours, but aren't the same thing, so renaming them would be misleading:
 
@@ -28,7 +27,7 @@ This is Pranjal Shankhdhar's [`matmul_11.cuh`](https://github.com/pranjalssh/fas
 | `tid` | `cuda_block_linear_thread_idx` | the thread's place in its warpgroup, not in the block |
 | `k_it` | `BK_iter` | each step is 16 values of K, not 1 |
 
-The rest, such as `qidx`, `p`, `full`, `empty` and `rank_m`, have nothing to match in CUDA C++.
+The rest, such as `wgmma_sA` and `wgmma_sB` (where one `wgmma` starts in the tiles of A and B), `qidx`, `p`, `full`, `empty` and `rank_m`, have nothing to match in CUDA C++.
 
 **How the change was checked.** Both files were compiled for the H100 (`sm_90a`) with NVIDIA's `nvcc` 13.5, and the machine code is identical, byte for byte. It hasn't been run on a GPU.
 

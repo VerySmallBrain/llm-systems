@@ -440,25 +440,25 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
                 warpgroup_arrive();
                 #pragma unroll
                 for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
-                    bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
-                    bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
+                    bf16 *wgmma_sA = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
+                    bf16 *wgmma_sB = BNBK_shared + qidx*BK*BN;
                     {
-                        wgmma<WGMMA_N, 0, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[0], &wgmma_BNBK_shared[0]);
+                        wgmma<WGMMA_N, 0, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_sA[0], &wgmma_sB[0]);
                         #pragma unroll
                         for (int k_it = 1; k_it < 64/WGMMA_K; ++k_it) {
-                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[k_it*WGMMA_K], &wgmma_BNBK_shared[k_it*WGMMA_K]);
+                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_sA[k_it*WGMMA_K], &wgmma_sB[k_it*WGMMA_K]);
                         }
-                        wgmma_BMBK_shared += 64*BM;
-                        wgmma_BNBK_shared += 64*BN;
+                        wgmma_sA += 64*BM;
+                        wgmma_sB += 64*BN;
                     }
                     #pragma unroll
                     for (int bk = 64; bk < BK; bk += 64) {
                         #pragma unroll
                         for (int k_it = 0; k_it < 64/WGMMA_K; ++k_it) {
-                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[k_it*WGMMA_K], &wgmma_BNBK_shared[k_it*WGMMA_K]);
+                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_sA[k_it*WGMMA_K], &wgmma_sB[k_it*WGMMA_K]);
                         }
-                        wgmma_BMBK_shared += 64*BM;
-                        wgmma_BNBK_shared += 64*BN;
+                        wgmma_sA += 64*BM;
+                        wgmma_sB += 64*BN;
                     }
                 }
                 warpgroup_commit_batch();
@@ -472,16 +472,16 @@ __global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CL
                 warpgroup_arrive();
                 #pragma unroll
                 for (int m_it = 0; m_it < B_WG_M/WGMMA_M; ++m_it) {
-                    bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
-                    bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
+                    bf16 *wgmma_sA = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*B_WG_M/WGMMA_M)*WGMMA_M;
+                    bf16 *wgmma_sB = BNBK_shared + qidx*BK*BN;
                     #pragma unroll
                     for (int bk = 0; bk < BK; bk += 64) {
                         #pragma unroll
                         for (int k_it = 0; k_it < 64/WGMMA_K; ++k_it) {
-                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[k_it*WGMMA_K], &wgmma_BNBK_shared[k_it*WGMMA_K]);
+                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_sA[k_it*WGMMA_K], &wgmma_sB[k_it*WGMMA_K]);
                         }
-                        wgmma_BMBK_shared += 64*BM;
-                        wgmma_BNBK_shared += 64*BN;
+                        wgmma_sA += 64*BM;
+                        wgmma_sB += 64*BN;
                     }
                 }
                 warpgroup_commit_batch();
