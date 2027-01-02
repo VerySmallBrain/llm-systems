@@ -1049,33 +1049,42 @@ store_async(&tensorMapC, (bf16*)&sC[0], grid_row_cuda_block_idx*BM, grid_col_cud
 ```
 :::
 
-:::{page} Backpressure: two loops that meet at the `wgmma`
+:::{page} Backpressure: data goes down, and room comes back up
 :number: 11
-:intro: Page 9 listed every wait in the kernel. Here they are around the `wgmma`, because everything else either feeds it or carries its totals away. The left loop goes round once for every K tile, and the right one once for every block tile. Each box says what happens, its line of code, and then who does it. A red outline is a wait, where somebody can stop, so there the last line says what for. Your [block-scaled chapter](../block-scaled/pipelines.md#backpressure) explains the same idea for its kernel: when one part falls behind, the part before it has to stop too.
+:intro: Page 9 listed every wait in the kernel. Here they are on the path that the data takes. The boxes are the memory of both blocks of a pair, side by side: the 3 places in shared memory, the registers and `sC`, with global memory above and below. The steps in the middle are the same for both. Black arrows are data moving down. Red arrows go back up, and say that there is room again. A red ring is a wait, where somebody can stop. Your [block-scaled chapter](../block-scaled/pipelines.md#backpressure) explains the same idea for its kernel: when one part falls behind, the part before it has to stop too.
 
 ```{image} wgmma-loops.svg
-:alt: Consumers 0 and 1 multiply in the middle, with two loops around them. Left, after each K tile: wait until it is finished with warpgroup_wait, say that the place is free with arrive_cluster, the producer waits for 4 reports on empty, loads the next K tile, the consumers wait on full until it is here, and multiply it. Right, after all 64 K tiles: wait for the previous copy with wait_group 0, write the totals into sC, wait for both halves with bar.sync, copy sC to C, and go straight back to multiply.
+:alt: The two blocks of a pair side by side, each with its own shared memory, registers and sC. Global memory with A and B is above both, and C is below both. Each producer waits on its own empty until there is room. Each block loads its own A, and one B goes to both. This happens for each K tile, in the NK_iter loop from 0 to 63, where NK is K / BK = 4096 / 64 = 64. The consumers wait on full, and multiply into TMTN_acc in their registers. Then warpgroup_wait and arrive_cluster send 2 reports up to empty in their own block, and 2 across to empty in the other block. Once for each block tile, after the NK_iter loop, thread 128 waits with wait_group 0 until there is room in sC, all 256 threads write their totals, bar.sync waits for both halves, and TMA copies sC out to C. When the copy is done, sC has room again.
 :target: ../../_images/wgmma-loops.svg
 ```
 
-**Start at the `wgmma`, and go round the left loop.** Each consumer does this on its own. It runs its 4 `wgmma`, waits for just those with `warpgroup_wait()`, and reports with `arrive_cluster`. It doesn't wait for the other consumer. So a K tile gets 2 reports from each block. The producer needs all 4 before it loads into that place again, because one load of B goes into both blocks (page 7). Then the new K tile arrives, and the consumers are back at the `wgmma`. That happens 64 times.
+**Every wait asks one of two questions: is it full here, or is there room there?** Before data can move from one box to the next, the box it leaves has to be full, and the box it goes to has to have room. That is all that the waits are for:
 
-**Then the same consumers go round the right loop, once.** They write the finished block tile into `sC`, thread 128 starts the copy, and they go straight back to the `wgmma`. This is how pressure gets from one loop to the other: while they are on the right, they don't multiply, so they don't report on the left. In your block-scaled kernel, other warps write the totals out, so the multiplying can carry on. Here the totals are in the consumers' own registers, `TMTN_acc`, so they have to write them out themselves.
+| Data moves from | Is it full here? | Is there room there? |
+|---|---|---|
+| global memory to place `qidx` | always | `wait(&empty[qidx], p)` |
+| place `qidx` to the registers | `wait(&full[qidx], p)` | always: the same threads have already written the old totals out |
+| the registers to `sC` | `warpgroup_wait()` | `cp.async.bulk.wait_group 0` |
+| `sC` to global memory | `bar.sync 1, 256` | always |
 
-**Say one copy never finishes.** Nothing stops straight away. This is the same picture, for the lower block of a pair, at the moment when everyone has come to a stop. The boxes filled with red have stopped, and nothing comes along a dashed arrow any more. The numbers show how it got there:
+**Each block has its own shared memory, but it can reach into the other's to report on `empty`.** After each K tile, each consumer waits for its own 4 `wgmma` with `warpgroup_wait()`. Then it reports with `arrive_cluster`, twice: its thread 0 to one block, and its thread 1 to the other. So `empty[qidx]` gets 2 reports from its own block and 2 from across. It needs all 4, because one load of B goes into both blocks (page 7). Only the reports and B cross over. Everything from the registers down is each block's own.
+
+**The consumers do two of the four moves, and that links them.** They empty the places, and after 64 K tiles they also fill `sC`. They can't do both at once. So while they are stuck at `sC`, nobody empties the places. In your block-scaled kernel, the totals are in tensor memory, and other warps write them out, so the multiplying can carry on. Here they are in the consumers' own registers, `TMTN_acc`, so the consumers have to do it themselves.
+
+**Say one copy never finishes.** Nothing stops straight away. This is the same picture when it happens in the lower block, at the moment when everyone has come to a stop. You can see what each memory holds. Nothing comes along a dashed arrow any more. The numbers show how it got there, from the bottom up:
 
 ```{image} wgmma-stuck.svg
-:alt: The same two loops with one copy stuck. 1: TMA never finishes the first block tile. 2: thread 128 stops at wait_group 0. 3: the other 255 threads write into sC and stop at bar.sync. 4: neither consumer gets back to the wgmma. 5: no report from this block. 6: the producer stops with 2 of 4 reports. 7: the other block's producer stops too.
+:alt: The same two blocks with one copy stuck in the lower block. 1, at the bottom: TMA never finishes copying the lower block's first block tile out of sC. 2: its thread 128 stops at wait_group 0. 3: its other 255 threads write over sC and stop at bar.sync. 4: its registers hold the finished second block tile, and the third can't start. 5: it sends no more reports, to either block. 6, at the top: its producer stops, because its 3 places hold K tiles 0, 1 and 2 with 2 of 4 reports each. 7: the upper block's producer stops for the same reason, 3 K tiles into its third block tile.
 :target: ../../_images/wgmma-stuck.svg
 ```
 
 1. TMA never finishes copying the first block tile out of `sC`. Nobody notices yet. The consumers carry on and multiply all 64 K tiles of the second one, because those totals go into their registers, `TMTN_acc`, and not into `sC`.
 2. Now those totals have to go into `sC`, so thread 128 stops at `wait_group 0`.
 3. The other 255 threads don't stop. They write their totals over `sC` anyway, which is the bug on page 12. Then they stop at `bar.sync`, waiting for thread 128.
-4. So neither consumer gets back to the `wgmma` for the third block tile.
-5. Without a `wgmma` there is nothing to report.
+4. So neither consumer gets back to the `wgmma` for the third block tile. The second one is still in their registers.
+5. Without a `wgmma` there is nothing to report, to either block.
 6. The producer has loaded K tiles 0, 1 and 2, one into each place. K tile 3 has to go where K tile 0 is, and that place never gets its 4 reports. So the producer stops.
-7. The other block stops too, although its own copies are fine. Its consumers multiply those 3 K tiles and report, but each place still needs the 2 reports from this block.
+7. The upper block stops too, although its own copies are fine. Its consumers multiply those 3 K tiles and report, but each place still needs the 2 reports from the lower block.
 
 **What travels back is a missing report.** A stuck consumer doesn't send a "stop". It just never says that it is done with a place. So the producer carries on until it wants that place again, and only then does it stop.
 
@@ -1089,7 +1098,7 @@ store_async(&tensorMapC, (bf16*)&sC[0], grid_row_cuda_block_idx*BM, grid_col_cud
 :intro: Pranjal presents this kernel as working, and his test program compares every value of C with cuBLAS. But in four places nothing in the code makes sure that C comes out right. It relies on timing, or on how the kernel is launched. The grey lines aren't in his file. They are what would close each gap, and everything else is his. Each annotation is one gap: what could go wrong, what closes it, what hides it, and how sure that is. A comment marks each part that is left out.
 
 ```{image} gaps.svg
-:alt: The two loops from page 11, with a number at each of the four gaps. 1: at wait_group 0, only thread 128 waits and the other 255 go past. 2: TMA may not see what the threads have just written. 3: nobody waits for the last copy. 4: the other block can be gone before the last reports get there.
+:alt: The memory and the moves from page 11, with a number at each of the four gaps. 1: at wait_group 0, only thread 128 waits and the other 255 go past. 2: TMA may not see what the threads have just written. 3: nobody waits for the last copy. 4: the other block can be gone before the last reports get there.
 :target: ../../_images/gaps.svg
 ```
 
