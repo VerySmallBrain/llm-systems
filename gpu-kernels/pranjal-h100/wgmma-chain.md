@@ -154,78 +154,110 @@ __global__ void gemm_v06_vectorized(
 
 :::{page} Two warpgroups in code: TMA loads, 8 `wgmma` multiply
 :number: 5
-:intro: On page 1, with `BM = 64` and `BK = 16`, the K tile took one `wgmma`. Here `BM = 128` and `BK = 64`, so it takes 8 of the same `wgmma`: 2 down M and 4 along K. `cuda_block_row_warp_idx` is now 0 or 1, and picks the upper or lower 64 rows. Pranjal's code uses your names where there is one, such as `NK_iter` and `TMTN_acc` ({doc}`all the changes <source>`). Blue is the loading and pink is the multiplying. The `// ...` is the pink loops from page 4.
+:intro: On page 1, with `BM = 64` and `BK = 16`, the K tile took one `wgmma`. Here `BM = 128` and `BK = 64`, so it takes 8 of the same `wgmma`: 2 down M and 4 along K. `cuda_block_row_warp_idx` is now 0 or 1, and picks the upper or lower 64 rows. Pranjal's code uses your names where there is one, such as `NK_iter` and `TMTN_acc` ({doc}`all the changes <source>`). Blue is the loading and pink is the multiplying. A comment marks each part that is left out.
 
 **CUDA C++**
 
 ```{code-block} cuda
-:class: tma-1-4 tma-8-8
-:emphasize-lines: 2-5,7-9,11
+:class: tma-1-4 tma-9-9
+:emphasize-lines: 14-17,19-23
 
-for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
-    load_data_to_shared_memory_transposed_vectorized<T, BN, BM, BK>(
-        A, lda, B, ldb, BKBM_shared, BKBN_shared, NK_iter,
-        cuda_block_linear_thread_idx, M, N, K);
-    __syncthreads();
+template <typename T, size_t BN, size_t BM, size_t BK, size_t WN, size_t WM,
+          size_t TN, size_t TM, size_t NT_PER_WN, size_t NT_PER_WM>
+__global__ void gemm_v06_vectorized(
+    size_t M, size_t N, size_t K, T alpha, T const* A, size_t lda,
+    T const* B, size_t ldb, T beta, T* C, size_t ldc)
+{
+    // ... sizes and thread indices
 
-    for (size_t BK_iter{0U}; BK_iter < 64; ++BK_iter) {
-        // ...
+    __shared__ T BKBM_shared[BK][BM];
+    __shared__ T BKBN_shared[BK][BN];
+    // ... TMTN_acc and the register caches
+
+    for (size_t NK_iter{0U}; NK_iter < NK; ++NK_iter) {
+        load_data_to_shared_memory_transposed_vectorized<T, BN, BM, BK>(
+            A, lda, B, ldb, BKBM_shared, BKBN_shared, NK_iter,
+            cuda_block_linear_thread_idx, M, N, K);
+        __syncthreads();
+
+#pragma unroll
+        for (size_t BK_iter{0U}; BK_iter < BK; ++BK_iter) {
+            // ... the pink loops from page 4
+        }
+        __syncthreads();
     }
 
-    __syncthreads();
+    // ... write TMTN_acc to C
 }
 ```
 
-**Pranjal's kernel, with your names** (lines [399–420](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L399-L420) and [469–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L469-L490))
+**Pranjal's kernel, with your names** (lines [343–533](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L343-L533). The two loops are lines [399–420](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L399-L420) and [469–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L469-L490))
 
 ```{code-block} cuda
 :class: tma-1-20 tma-28-28
-:emphasize-lines: 3-21,26-27,34-37,42-44
+:emphasize-lines: 14-32,40-41,48-51,56-58
 
-for (int NK_iter = 0; NK_iter < NK; ++NK_iter, ++qidx) {
-    if (qidx == QSIZE) { qidx = 0; p ^= 1;}
-    wait(&empty[qidx], p);
+template<int BM, int BN, int BK, int NUM_THREADS, int QSIZE, int NUM_SM, int CLUSTER_M, int CLUSTER_N>
+__global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CLUSTER_N, 1, 1)
+matmulKernel11(int M, int N, int K, const __grid_constant__ CUtensorMap tensorMapC,
+               const __grid_constant__ CUtensorMap tensorMapA,
+               const __grid_constant__ CUtensorMap tensorMapB, int* dspace) {
+    // ... sizes, pointers into shared memory, the barriers (page 6) and the schedule (page 7)
 
-    expect_bytes(&full[qidx], (BK*BN+BK*BM)*sizeof(bf16));
-    if constexpr (CLUSTER_N > 1) {
-        uint32_t mask = ((1 << CLUSTER_N) - 1) << (rank_m * CLUSTER_N);
-        if (rank_n == 0) {
-            load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM, mask);
+    // Producer
+    if (wg_idx == 0) {
+        if (warpgroup_linear_thread_idx == 0) {
+            // ... set up qidx and p (page 6), then loop over the tiles of C (page 7)
+                for (int NK_iter = 0; NK_iter < NK; ++NK_iter, ++qidx) {
+                    if (qidx == QSIZE) { qidx = 0; p ^= 1;}
+                    wait(&empty[qidx], p);
+
+                    expect_bytes(&full[qidx], (BK*BN+BK*BM)*sizeof(bf16));
+                    if constexpr (CLUSTER_N > 1) {
+                        uint32_t mask = ((1 << CLUSTER_N) - 1) << (rank_m * CLUSTER_N);
+                        if (rank_n == 0) {
+                            load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM, mask);
+                        }
+                    } else {
+                        load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM);
+                    }
+
+                    if constexpr (CLUSTER_M > 1) {
+                        if (rank_m == 0) {
+                            load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN, col_mask << rank_n);
+                        }
+                    } else {
+                        load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN);
+                    }
+                }
         }
     } else {
-        load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM);
-    }
-
-    if constexpr (CLUSTER_M > 1) {
-        if (rank_m == 0) {
-            load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN, col_mask << rank_n);
-        }
-    } else {
-        load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN);
-    }
-}
-
-for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
-    if (qidx == QSIZE) {qidx = 0; p ^= 1; };
-    wait(&full[qidx], p);
-    warpgroup_arrive();
-    #pragma unroll
-    for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
-        bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
-        bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
-        #pragma unroll
-        for (int bk = 0; bk < BK; bk += 64) {
-            #pragma unroll
-            for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
-                wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
+        // ... set up TMTN_acc, qidx and p (page 6), then loop over the tiles of C (page 7)
+            // ... multiply the first K tile (page 6)
+            for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
+                if (qidx == QSIZE) {qidx = 0; p ^= 1; };
+                wait(&full[qidx], p);
+                warpgroup_arrive();
+                #pragma unroll
+                for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
+                    bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
+                    bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
+                    #pragma unroll
+                    for (int bk = 0; bk < BK; bk += 64) {
+                        #pragma unroll
+                        for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
+                        }
+                        wgmma_BMBK_shared += 64*BM;
+                        wgmma_BNBK_shared += 64*BN;
+                    }
+                }
+                warpgroup_commit_batch();
+                warpgroup_wait();
+                if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
             }
-            wgmma_BMBK_shared += 64*BM;
-            wgmma_BNBK_shared += 64*BN;
-        }
+            // ... write the finished block tile to C (a later page)
     }
-    warpgroup_commit_batch();
-    warpgroup_wait();
-    if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
 }
 ```
 
@@ -265,124 +297,133 @@ if (warpgroup_linear_thread_idx < CLUSTERS) | **The multiplying loop only notice
 
 :::{page} The pipeline: two loops, kept in step by `full` and `empty`
 :number: 6
-:intro: In CUDA C++, one loop loads a K tile and then multiplies it. Here each job has its own loop, and the two run at the same time. The code is page 5's again, with the new lines in green.
+:intro: In CUDA C++, one loop loads a K tile and then multiplies it. Here each job has its own loop, and the two run at the same time. The code is page 5's again, with the new lines in green. A comment marks each part that is left out.
 
-**Pranjal's kernel, with your names** (lines [364–490](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L364-L490). Each `// ...` is where the schedule and the cluster are set up, which comes later)
+**Pranjal's kernel, with your names** (lines [343–533](https://github.com/pranjalssh/fast.cu/blob/2dfe5e26aecfd9e5f27bf9d5837deea01acda24b/h100/matmul/matmul_11.cuh#L343-L533))
 
 ```{code-block} cuda
 :class: new
-:emphasize-lines: 1-2,4-11,15-21,45-55,57-88,111
+:emphasize-lines: 8-9,11-18,24-25,27-28,54-62,64-95
 
-int wg_idx = threadIdx.x / 128;
-int warpgroup_linear_thread_idx = threadIdx.x % 128;
+template<int BM, int BN, int BK, int NUM_THREADS, int QSIZE, int NUM_SM, int CLUSTER_M, int CLUSTER_N>
+__global__  __launch_bounds__(NUM_THREADS) void  __cluster_dims__(CLUSTER_M * CLUSTER_N, 1, 1)
+matmulKernel11(int M, int N, int K, const __grid_constant__ CUtensorMap tensorMapC,
+               const __grid_constant__ CUtensorMap tensorMapA,
+               const __grid_constant__ CUtensorMap tensorMapB, int* dspace) {
+    // ... sizes, pointers into shared memory, and the copy of the schedule (page 7)
 
-if (threadIdx.x == 0) {
-    for (int i = 0; i < QSIZE; ++i) {
-        init_barrier(&full[i], 0, 1);
-        init_barrier(&empty[i], 0, num_consumers*CLUSTERS);
+    int wg_idx = threadIdx.x / 128;
+    int warpgroup_linear_thread_idx = threadIdx.x % 128;
+
+    if (threadIdx.x == 0) {
+        for (int i = 0; i < QSIZE; ++i) {
+            init_barrier(&full[i], 0, 1);
+            init_barrier(&empty[i], 0, num_consumers*CLUSTERS);
+        }
     }
-}
-asm volatile("barrier.cluster.arrive;\n" : :);
-asm volatile("barrier.cluster.wait;\n" : :);
+    asm volatile("barrier.cluster.arrive;\n" : :);
+    asm volatile("barrier.cluster.wait;\n" : :);
 
-// ...
+    // ... set up the schedule and the cluster (page 7)
 
-// Producer
-if (wg_idx == 0) {
-    constexpr int num_regs = (num_consumers <= 2 ? 24 : 32);
-    warpgroup_reg_dealloc<num_regs>();
-    if (warpgroup_linear_thread_idx == 0) {
+    // Producer
+    if (wg_idx == 0) {
+        constexpr int num_regs = (num_consumers <= 2 ? 24 : 32);
+        warpgroup_reg_dealloc<num_regs>();
+        if (warpgroup_linear_thread_idx == 0) {
+            int p = 0;
+            int qidx = 0;
+            // ... loop over the tiles of C (page 7)
+                for (int NK_iter = 0; NK_iter < NK; ++NK_iter, ++qidx) {
+                    if (qidx == QSIZE) { qidx = 0; p ^= 1;}
+                    wait(&empty[qidx], p);
+
+                    expect_bytes(&full[qidx], (BK*BN+BK*BM)*sizeof(bf16));
+                    if constexpr (CLUSTER_N > 1) {
+                        uint32_t mask = ((1 << CLUSTER_N) - 1) << (rank_m * CLUSTER_N);
+                        if (rank_n == 0) {
+                            load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM, mask);
+                        }
+                    } else {
+                        load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM);
+                    }
+
+                    if constexpr (CLUSTER_M > 1) {
+                        if (rank_m == 0) {
+                            load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN, col_mask << rank_n);
+                        }
+                    } else {
+                        load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN);
+                    }
+                }
+        }
+    } else {
+        constexpr int num_regs = (num_consumers == 1 ? 256 : (num_consumers == 2 ? 240 : 160));
+        warpgroup_reg_alloc<num_regs>();
+        float TMTN_acc[WGM/WGMMA_M][WGMMA_N/16][8];
+        --wg_idx;
+        for (int qidx = 0; qidx < QSIZE; ++qidx) {
+            if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
+        }
         int p = 0;
         int qidx = 0;
-            // ...
-            for (int NK_iter = 0; NK_iter < NK; ++NK_iter, ++qidx) {
-                if (qidx == QSIZE) { qidx = 0; p ^= 1;}
-                wait(&empty[qidx], p);
-
-                expect_bytes(&full[qidx], (BK*BN+BK*BM)*sizeof(bf16));
-                if constexpr (CLUSTER_N > 1) {
-                    uint32_t mask = ((1 << CLUSTER_N) - 1) << (rank_m * CLUSTER_N);
-                    if (rank_n == 0) {
-                        load_async_multicast(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM, mask);
-                    }
-                } else {
-                    load_async(&BMBK_shared[qidx*BK*BM], &tensorMapA, &full[qidx], NK_iter*BK, grid_row_cuda_block_idx*BM);
-                }
-
-                if constexpr (CLUSTER_M > 1) {
-                    if (rank_m == 0) {
-                        load_async_multicast(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN, col_mask << rank_n);
-                    }
-                } else {
-                    load_async(&BNBK_shared[qidx*BK*BN], &tensorMapB, &full[qidx], NK_iter*BK, grid_col_cuda_block_idx*BN);
-                }
-            }
-    }
-} else {
-    constexpr int num_regs = (num_consumers == 1 ? 256 : (num_consumers == 2 ? 240 : 160));
-    warpgroup_reg_alloc<num_regs>();
-    float TMTN_acc[WGM/WGMMA_M][WGMMA_N/16][8];
-    --wg_idx;
-    for (int qidx = 0; qidx < QSIZE; ++qidx) {
-        if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
-    }
-    int p = 0;
-    int qidx = 0;
-        // ...
-        {
-            if (qidx == QSIZE) {qidx = 0; p ^= 1; };
-            wait(&full[qidx], p);
-            warpgroup_arrive();
-            #pragma unroll
-            for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
-                bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
-                bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
-                {
-                    wgmma<WGMMA_N, 0, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[0], &wgmma_BNBK_shared[0]);
-                    #pragma unroll
-                    for (int BK_wgmma_iter = 1; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
-                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
-                    }
-                    wgmma_BMBK_shared += 64*BM;
-                    wgmma_BNBK_shared += 64*BN;
-                }
+        // ... loop over the tiles of C (page 7)
+            {
+                if (qidx == QSIZE) {qidx = 0; p ^= 1; };
+                wait(&full[qidx], p);
+                warpgroup_arrive();
                 #pragma unroll
-                for (int bk = 64; bk < BK; bk += 64) {
-                    #pragma unroll
-                    for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
-                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
+                for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
+                    bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
+                    bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
+                    {
+                        wgmma<WGMMA_N, 0, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[0], &wgmma_BNBK_shared[0]);
+                        #pragma unroll
+                        for (int BK_wgmma_iter = 1; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
+                        }
+                        wgmma_BMBK_shared += 64*BM;
+                        wgmma_BNBK_shared += 64*BN;
                     }
-                    wgmma_BMBK_shared += 64*BM;
-                    wgmma_BNBK_shared += 64*BN;
+                    #pragma unroll
+                    for (int bk = 64; bk < BK; bk += 64) {
+                        #pragma unroll
+                        for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
+                        }
+                        wgmma_BMBK_shared += 64*BM;
+                        wgmma_BNBK_shared += 64*BN;
+                    }
                 }
+                warpgroup_commit_batch();
+                warpgroup_wait();
+                if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
+                ++qidx;
             }
-            warpgroup_commit_batch();
-            warpgroup_wait();
-            if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
-            ++qidx;
-        }
-        for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
-            if (qidx == QSIZE) {qidx = 0; p ^= 1; };
-            wait(&full[qidx], p);
-            warpgroup_arrive();
-            #pragma unroll
-            for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
-                bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
-                bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
+            for (int NK_iter = 1; NK_iter < NK; ++NK_iter, ++qidx) {
+                if (qidx == QSIZE) {qidx = 0; p ^= 1; };
+                wait(&full[qidx], p);
+                warpgroup_arrive();
                 #pragma unroll
-                for (int bk = 0; bk < BK; bk += 64) {
+                for (int m_it = 0; m_it < WGM/WGMMA_M; ++m_it) {
+                    bf16 *wgmma_BMBK_shared = BMBK_shared + qidx*BK*BM + 64*(m_it + wg_idx*WGM/WGMMA_M)*WGMMA_M;
+                    bf16 *wgmma_BNBK_shared = BNBK_shared + qidx*BK*BN;
                     #pragma unroll
-                    for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
-                        wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
+                    for (int bk = 0; bk < BK; bk += 64) {
+                        #pragma unroll
+                        for (int BK_wgmma_iter = 0; BK_wgmma_iter < 64/WGMMA_K; ++BK_wgmma_iter) {
+                            wgmma<WGMMA_N, 1, 1, 1, 0, 0>(TMTN_acc[m_it], &wgmma_BMBK_shared[BK_wgmma_iter*WGMMA_K], &wgmma_BNBK_shared[BK_wgmma_iter*WGMMA_K]);
+                        }
+                        wgmma_BMBK_shared += 64*BM;
+                        wgmma_BNBK_shared += 64*BN;
                     }
-                    wgmma_BMBK_shared += 64*BM;
-                    wgmma_BNBK_shared += 64*BN;
                 }
+                warpgroup_commit_batch();
+                warpgroup_wait();
+                if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
             }
-            warpgroup_commit_batch();
-            warpgroup_wait();
-            if (warpgroup_linear_thread_idx < CLUSTERS) arrive_cluster(&empty[qidx], warpgroup_linear_thread_idx);
-        }
+            // ... write the finished block tile to C (a later page)
+    }
 }
 ```
 
